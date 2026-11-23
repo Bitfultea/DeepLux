@@ -16499,9 +16499,15 @@ void TestMainWindow::testDirtyStateInvalidatesDownstreamResults() {
     QVERIFY(!engine.moduleOutput(QStringLiteral("source")).isValid());
     QVERIFY(!engine.moduleOutput(QStringLiteral("downstream")).isValid());
     QVERIFY(imageWidget->hasImage());
-    auto* results = window.findChild<QTableWidget*>(QStringLiteral("InspectorResultsTable"));
-    QVERIFY(results != nullptr);
-    QCOMPARE(results->rowCount(), 0);
+    // 结果页是分组卡片：参数变脏后不应残留任何字段（fieldLabel 是卡片字段的定位属性）。
+    int inspectorFieldCount = 0;
+    const QList<QLabel*> inspectorLabels = window.findChildren<QLabel*>();
+    for (QLabel* label : inspectorLabels) {
+        if (!label->property("fieldLabel").toString().isEmpty()) {
+            ++inspectorFieldCount;
+        }
+    }
+    QCOMPARE(inspectorFieldCount, 0);
 
     engine.clearModules();
     project->removeModule(QStringLiteral("source"));
@@ -17227,18 +17233,39 @@ void TestMainWindow::testMainWindowLayoutKeepsConfirmedWorkflowTabsAndReadableTh
     QVERIFY(dataSourcePanel != nullptr);
     QCOMPARE(processTabs->indexOf(dataSourcePanel), tabTexts.indexOf(QStringLiteral("数据源")));
 
-    QVERIFY2(window.styleSheet().contains(QStringLiteral("QWidget#MainContentWidget { background-color: #f5f5f5; }")),
-             "Main content gutter should match the light MainWindow background instead of showing a dark default fill");
-    QVERIFY2(window.styleSheet().contains(QStringLiteral("QSplitter#MainSplitter { background-color: #f5f5f5; }")),
-             "Main splitter gutter should match the light left outer gutter color");
+    // 判据不写死色值：v2.5 起浅色主题的间隙色由 workspace token 决定，
+    // 硬编码 #f5f5f5 会让「间隙必须是浅色、不能是深色默认填充」这条契约在换色后误报。
+    const QString lightGutter = ThemeManager::tokens(false).workspace;
+    QVERIFY2(!lightGutter.isEmpty(), "Light theme should define a workspace gutter color");
     QVERIFY2(window.styleSheet().contains(
-                 QStringLiteral("QSplitter#MainSplitter::handle { background-color: #f5f5f5; border: none; }")),
+                 QStringLiteral("QWidget#MainContentWidget { background-color: %1; }").arg(lightGutter)),
+             "Main content gutter should match the light MainWindow background instead of showing a dark default fill");
+    QVERIFY2(window.styleSheet().contains(
+                 QStringLiteral("QSplitter#MainSplitter { background-color: %1; }").arg(lightGutter)),
+             "Main splitter gutter should match the light left outer gutter color");
+    // handle 规则改成通用选择器（QSplitter::handle）并多了 width/height/margin，
+    // 不再写死整段文本；这里只校验「这条规则里的底色就是间隙色」，判据等价。
+    const auto ruleBody = [&window](const QString& selector) {
+        const QString sheet = window.styleSheet();
+        const int start = sheet.indexOf(selector + QStringLiteral(" {"));
+        if (start < 0) {
+            return QString();
+        }
+        const int brace = sheet.indexOf(QLatin1Char('{'), start);
+        const int end = sheet.indexOf(QLatin1Char('}'), brace);
+        return (brace < 0 || end < 0) ? QString() : sheet.mid(brace, end - brace);
+    };
+    QVERIFY2(ruleBody(QStringLiteral("QSplitter::handle"))
+                 .contains(QStringLiteral("background-color: %1;").arg(lightGutter)),
              "Main splitter handle should use the same light gutter fill as the left outer margin");
     QVERIFY(QMetaObject::invokeMethod(&window, "onToggleTheme", Qt::DirectConnection));
+    // 深色主题下工具按钮的前景色由 text-2 token 决定（v2.5 不再写死 #ffffff）；
+    // 契约仍是「必须显式给出可读前景色，不能留默认黑」。
+    const QString darkToolbarFg = ThemeManager::tokens(true).text2;
     QVERIFY2(window.styleSheet().contains(
-                 QStringLiteral("QToolBar QToolButton { background-color: transparent; color: #ffffff;")),
+                 QStringLiteral("QToolBar QToolButton { background-color: transparent; color: %1;").arg(darkToolbarFg)),
              "Dark theme toolbar buttons need an explicit readable foreground color");
-    QVERIFY2(window.styleSheet().contains(QStringLiteral("#1e1e1e")),
+    QVERIFY2(window.styleSheet().contains(ThemeManager::tokens(true).page),
              "Dark theme should apply dark background color to stylesheet");
 
     QList<QPlainTextEdit*> plainTextEdits = window.findChildren<QPlainTextEdit*>();
@@ -17320,13 +17347,15 @@ void TestMainWindow::testMainWindowLayoutKeepsConfirmedWorkflowTabsAndReadableTh
     QVERIFY2(!rightTopSplitter->childrenCollapsible(),
              "Process and display panels should not collapse accidentally while dragging");
     const QString mainStyle = window.styleSheet();
-    QVERIFY2(mainStyle.contains(QStringLiteral("QWidget#MainContentWidget { background-color: #1e1e1e; }")),
+    const QString darkGutter = ThemeManager::tokens(true).workspace;
+    QVERIFY2(!darkGutter.isEmpty(), "Dark theme should define a workspace gutter color");
+    QVERIFY2(mainStyle.contains(QStringLiteral("QWidget#MainContentWidget { background-color: %1; }").arg(darkGutter)),
              "Main content gutter should match the dark MainWindow background instead of showing a black default fill");
-    QVERIFY2(mainStyle.contains(QStringLiteral("QSplitter#MainSplitter { background-color: #1e1e1e; }")),
+    QVERIFY2(mainStyle.contains(QStringLiteral("QSplitter#MainSplitter { background-color: %1; }").arg(darkGutter)),
              "Main splitter gutter should match the dark left outer gutter color");
-    QVERIFY2(mainStyle.contains(
-                 QStringLiteral("QSplitter#MainSplitter::handle { background-color: #1e1e1e; border: none; }")),
-             "Main splitter handle should use the same dark gutter fill as the left outer margin");
+    QVERIFY2(
+        ruleBody(QStringLiteral("QSplitter::handle")).contains(QStringLiteral("background-color: %1;").arg(darkGutter)),
+        "Main splitter handle should use the same dark gutter fill as the left outer margin");
     QVERIFY2(mainStyle.contains(QStringLiteral("QWidget#ProcessPanelWidget")),
              "Process panel needs an explicit boundary style");
     QVERIFY2(mainStyle.contains(QStringLiteral("QWidget#ImageDisplayWidget")),
@@ -17362,9 +17391,12 @@ void TestMainWindow::testMainWindowLayoutKeepsConfirmedWorkflowTabsAndReadableTh
     QTreeWidget* processTreeForHighlight = window.findChild<QTreeWidget*>("ProcessTree");
     QVERIFY(processTreeForHighlight != nullptr);
     // Tree widget 样式现在由 ThemeManager 统一管理，检查全局样式表
+    // v2.5：流程树选中改为「主色淡底 + 主色文字」，不再用旧的整行实心高亮。
+    const ThemeTokens selectedTokens = ThemeManager::tokens(true);
     QVERIFY2(window.styleSheet().contains(
-                 QStringLiteral("QTreeWidget#ProcessTree::item:selected { background-color: #0078d7; }")),
-             "Process tree mouse selection should use the same deep highlight as run completion");
+                 QStringLiteral("QTreeWidget#ProcessTree::item:selected { background-color: %1; color: %2; }")
+                     .arg(selectedTokens.accentDim, selectedTokens.accent)),
+             "Process tree mouse selection should use the accent tint plus accent text");
 
     QWidget* processTabContent = window.findChild<QWidget*>("ProcessTabContent");
     QVERIFY(processTabContent != nullptr);
@@ -17429,14 +17461,18 @@ void TestMainWindow::testMainWindowLayoutKeepsConfirmedWorkflowTabsAndReadableTh
     QVERIFY2(mainStyle.contains(QStringLiteral("QTabWidget#ProcessTabWidget QTabBar::tab")) &&
                  mainStyle.contains(QStringLiteral("font-size: 14px")),
              "Process tabs should use a more readable workflow tab font size");
-    QVERIFY2(mainStyle.contains(QStringLiteral("QTabWidget#ProcessTabWidget::tab-bar { left: 8px; }")),
+    QVERIFY2(mainStyle.contains(QStringLiteral("QTabWidget#ProcessTabWidget::tab-bar { left: %1px; }")
+                                    .arg(ThemeManager::layoutMetrics().baseSpacing)),
              "Process tabs should be inset from the left edge");
     const int processTabTextHeight = processTabs->tabBar()->fontMetrics().height();
     QVERIFY2(processTabs->tabBar()->tabRect(0).height() >= processTabTextHeight + 14,
              qPrintable(QString("Process tab height %1 is too tight for text height %2")
                             .arg(processTabs->tabBar()->tabRect(0).height())
                             .arg(processTabTextHeight)));
-    QVERIFY2(logTabs->styleSheet().contains(QStringLiteral("font-size: 13px")),
+    // 底部页签不再保留局部样式表，字号统一由全局 QTabBar::tab 规则给出，
+    // 判据改为「全局规则里用的是基础字号」，仍然锁住『与其他面板页签同号』这条契约。
+    QVERIFY2(ruleBody(QStringLiteral("QTabBar::tab"))
+                 .contains(QStringLiteral("font-size: %1px").arg(ThemeManager::layoutMetrics().baseFontSize)),
              "Bottom tabs should use the shared panel tab font size");
     const int logTabTextHeight = logTabs->tabBar()->fontMetrics().height();
     QVERIFY2(logTabs->tabBar()->tabRect(0).height() >= logTabTextHeight + 10,
@@ -17655,11 +17691,19 @@ void TestMainWindow::testMainToolbarCheckedStateFitsItsBottomIndicator() {
 
     QToolButton* button = qobject_cast<QToolButton*>(toolbar->widgetForAction(quickMeasureAction));
     QVERIFY(button != nullptr);
-    QVERIFY2(button->geometry().bottom() + 2 <= toolbar->contentsRect().bottom(),
-             qPrintable(QString("Toolbar bottom indicator is clipped: buttonBottom=%1 toolbarBottom=%2")
-                            .arg(button->geometry().bottom())
-                            .arg(toolbar->contentsRect().bottom())));
-    QVERIFY(window.styleSheet().contains(QStringLiteral("border-bottom: 2px solid transparent")));
+    // v2.5：选中态从「底部 2px 指示条」改成「主色淡底 + 主色文字」，不再需要给指示条留 2px。
+    // 保留下来的契约是「按钮自身必须完整落在工具栏内，不能被上下裁切」。
+    QTRY_VERIFY2(button->geometry().bottom() <= toolbar->contentsRect().bottom(),
+                 qPrintable(QString("Toolbar button is clipped: buttonBottom=%1 toolbarBottom=%2")
+                                .arg(button->geometry().bottom())
+                                .arg(toolbar->contentsRect().bottom())));
+    QVERIFY2(button->geometry().top() >= toolbar->contentsRect().top(),
+             "Toolbar button should not overflow the toolbar top edge");
+    const ThemeTokens checkedTokens = ThemeManager::tokens(false);
+    QVERIFY2(
+        window.styleSheet().contains(QStringLiteral("QToolBar QToolButton:checked { background-color: %1; color: %2;")
+                                         .arg(checkedTokens.accentDim, checkedTokens.accent)),
+        "Checked toolbar buttons should use the accent tint plus accent text");
 }
 
 void TestMainWindow::testMeasurementPickingUpdatesInputAndClipboard() {

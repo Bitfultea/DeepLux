@@ -8,6 +8,7 @@
 #include <QBrush>
 #include <QCheckBox>
 #include <QFont>
+#include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -159,19 +160,133 @@ void ModuleInspectorPanel::setupResultsTab() {
     m_resultsTab = new QWidget();
     auto* resultsLayout = new QVBoxLayout(m_resultsTab);
     resultsLayout->setContentsMargins(0, 0, 0, 0);
+    resultsLayout->setSpacing(0);
 
-    m_resultsTable = new QTableWidget();
-    m_resultsTable->setObjectName("InspectorResultsTable");
-    m_resultsTable->setColumnCount(2);
-    m_resultsTable->setHorizontalHeaderLabels(QStringList() << tr("名称") << tr("值"));
-    m_resultsTable->horizontalHeader()->setStretchLastSection(true);
-    m_resultsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    m_resultsTable->verticalHeader()->setVisible(false);
-    m_resultsTable->verticalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    m_resultsTable->setWordWrap(true);
-    m_resultsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_resultsTable->setSelectionBehavior(QAbstractItemView::SelectRows);
-    resultsLayout->addWidget(m_resultsTable);
+    // 设计稿：检查器用「分组卡片 + 大号结果卡」，不是一行行的表格。
+    m_resultsScroll = new QScrollArea(m_resultsTab);
+    m_resultsScroll->setObjectName(QStringLiteral("InspectorResultsScroll"));
+    m_resultsScroll->setWidgetResizable(true);
+    m_resultsScroll->setFrameShape(QFrame::NoFrame);
+    m_resultsScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_resultsScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+
+    m_resultsContent = new QWidget();
+    m_resultsContent->setObjectName(QStringLiteral("InspectorResultsContent"));
+    m_resultsLayout = new QVBoxLayout(m_resultsContent);
+    m_resultsLayout->setContentsMargins(10, 10, 10, 10);
+    m_resultsLayout->setSpacing(10);
+    m_resultsLayout->addStretch(1);
+
+    m_resultsScroll->setWidget(m_resultsContent);
+    resultsLayout->addWidget(m_resultsScroll);
+}
+
+void ModuleInspectorPanel::clearResultCards() {
+    if (!m_resultsLayout) {
+        return;
+    }
+    // 保留末尾弹簧，其余全部立即移除并销毁。
+    // 不能只 deleteLater：同一轮里紧接着就要重建卡片，延迟删除会让新旧卡片并存，
+    // 按字段名查询会命中上一轮的旧值。
+    while (m_resultsLayout->count() > 1) {
+        QLayoutItem* item = m_resultsLayout->takeAt(0);
+        if (!item) {
+            break;
+        }
+        if (QWidget* widget = item->widget()) {
+            widget->setParent(nullptr);
+            delete widget;
+        }
+        delete item;
+    }
+}
+
+QWidget* ModuleInspectorPanel::createResultFieldRow(const QString& label, const QString& value) {
+    QWidget* row = new QWidget(m_resultsContent);
+    row->setObjectName(QStringLiteral("InspectorFieldRow"));
+    auto* rowLayout = new QHBoxLayout(row);
+    rowLayout->setContentsMargins(0, 0, 0, 0);
+    rowLayout->setSpacing(10);
+
+    QLabel* nameLabel = new QLabel(label, row);
+    nameLabel->setObjectName(QStringLiteral("InspectorFieldLabel"));
+    nameLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+
+    QLabel* valueLabel = new QLabel(value, row);
+    valueLabel->setObjectName(QStringLiteral("InspectorFieldValue"));
+    valueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    valueLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    valueLabel->setWordWrap(true);
+    valueLabel->setToolTip(value);
+    // 测试与无障碍都靠这两个属性定位字段，避免依赖脆弱的控件树顺序。
+    valueLabel->setProperty("fieldLabel", label);
+
+    rowLayout->addWidget(nameLabel);
+    rowLayout->addStretch(1);
+    rowLayout->addWidget(valueLabel);
+    return row;
+}
+
+QWidget* ModuleInspectorPanel::createPrimaryResultCard(const QString& label, const QString& value,
+                                                       const QString& unit) {
+    QFrame* card = new QFrame(m_resultsContent);
+    card->setObjectName(QStringLiteral("InspectorPrimaryResult"));
+    auto* cardLayout = new QHBoxLayout(card);
+    cardLayout->setContentsMargins(12, 9, 12, 9);
+    cardLayout->setSpacing(8);
+
+    QLabel* keyLabel = new QLabel(label, card);
+    keyLabel->setObjectName(QStringLiteral("InspectorPrimaryKey"));
+    keyLabel->setProperty("fieldLabel", label);
+
+    QLabel* valueLabel = new QLabel(value, card);
+    valueLabel->setObjectName(QStringLiteral("InspectorPrimaryValue"));
+    valueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    valueLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    valueLabel->setProperty("fieldLabel", label);
+
+    cardLayout->addWidget(keyLabel);
+    cardLayout->addStretch(1);
+    cardLayout->addWidget(valueLabel);
+    if (!unit.isEmpty()) {
+        QLabel* unitLabel = new QLabel(unit, card);
+        unitLabel->setObjectName(QStringLiteral("InspectorPrimaryUnit"));
+        unitLabel->setAlignment(Qt::AlignBottom | Qt::AlignLeft);
+        cardLayout->addWidget(unitLabel);
+    }
+    return card;
+}
+
+QWidget* ModuleInspectorPanel::createResultVerdictRow(const QString& verdict, bool pass) {
+    QWidget* row = new QWidget(m_resultsContent);
+    row->setObjectName(QStringLiteral("InspectorVerdictRow"));
+    auto* rowLayout = new QHBoxLayout(row);
+    rowLayout->setContentsMargins(0, 0, 0, 0);
+    rowLayout->setSpacing(10);
+
+    QLabel* nameLabel = new QLabel(tr("判定"), row);
+    nameLabel->setObjectName(QStringLiteral("InspectorFieldLabel"));
+
+    QLabel* verdictLabel = new QLabel(verdict, row);
+    verdictLabel->setObjectName(QStringLiteral("InspectorVerdictBadge"));
+    verdictLabel->setAlignment(Qt::AlignCenter);
+    verdictLabel->setProperty("fieldLabel", QStringLiteral("判定"));
+    // 判定语义与配色都以属性暴露，测试用等值断言校验，不依赖像素。
+    const ThemeTokens tokens = ThemeManager::tokens(m_isDarkTheme);
+    const LayoutMetrics metrics = ThemeManager::layoutMetrics();
+    const QString verdictColor = pass ? tokens.green : tokens.red;
+    verdictLabel->setProperty("verdict", verdict);
+    verdictLabel->setProperty("verdictColor", verdictColor);
+    verdictLabel->setProperty("verdictPass", pass);
+    verdictLabel->setStyleSheet(QStringLiteral("color: %1; border: 1px solid %1; border-radius: %2px; "
+                                               "padding: 1px 9px; font-size: %3px; font-weight: 600;")
+                                    .arg(verdictColor, QString::number(metrics.badgeRadius))
+                                    .arg(metrics.baseFontSize - 1));
+
+    rowLayout->addWidget(nameLabel);
+    rowLayout->addStretch(1);
+    rowLayout->addWidget(verdictLabel);
+    return row;
 }
 
 void ModuleInspectorPanel::setupBottomBar() {
@@ -328,7 +443,7 @@ void ModuleInspectorPanel::setModule(IModule* module, const QString& instanceId,
     m_propertyPanel->setModule(module, instanceId);
 
     // 清空结果
-    m_resultsTable->setRowCount(0);
+    clearResultCards();
 }
 
 void ModuleInspectorPanel::setOutput(const ImageData& output, bool success, int elapsedMs) {
@@ -352,20 +467,49 @@ void ModuleInspectorPanel::setOutput(const ImageData& output, bool success, int 
 
     if (!success) {
         // P1: 模块失败时显示错误原因
-        m_resultsTable->setRowCount(0);
+        clearResultCards();
         const QMap<QString, QVariant> all = output.allData();
         QString errorMsg = all.value("error").toString();
         if (errorMsg.isEmpty())
             errorMsg = all.value("error_message").toString();
         if (errorMsg.isEmpty())
             errorMsg = tr("执行失败，请查看日志获取详细信息");
-        m_resultsTable->insertRow(0);
-        m_resultsTable->setItem(0, 0, new QTableWidgetItem(tr("错误")));
-        auto* errorItem = new QTableWidgetItem(errorMsg);
-        errorItem->setForeground(QColor(tokens.red));
-        errorItem->setToolTip(errorMsg);
-        m_resultsTable->setItem(0, 1, errorItem);
-        m_resultsTable->resizeRowsToContents();
+
+        QFrame* group = new QFrame(m_resultsContent);
+        group->setObjectName(QStringLiteral("InspectorGroup"));
+        auto* groupLayout = new QVBoxLayout(group);
+        groupLayout->setContentsMargins(0, 0, 0, 0);
+        groupLayout->setSpacing(0);
+        QLabel* groupHeader = new QLabel(tr("错误"), group);
+        groupHeader->setObjectName(QStringLiteral("InspectorGroupHeader"));
+        groupLayout->addWidget(groupHeader);
+        QWidget* groupBody = new QWidget(group);
+        groupBody->setObjectName(QStringLiteral("InspectorGroupBody"));
+        auto* bodyLayout = new QVBoxLayout(groupBody);
+        bodyLayout->setContentsMargins(11, 10, 11, 11);
+        bodyLayout->setSpacing(6);
+        groupLayout->addWidget(groupBody);
+
+        // 失败原因作为字段值暴露，保持「值都在 InspectorFieldValue 上」的统一查询方式。
+        QWidget* row = new QWidget(groupBody);
+        auto* rowLayout = new QVBoxLayout(row);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        rowLayout->setSpacing(2);
+        QLabel* nameLabel = new QLabel(tr("错误"), row);
+        nameLabel->setObjectName(QStringLiteral("InspectorFieldLabel"));
+        QLabel* errorLabel = new QLabel(errorMsg, row);
+        errorLabel->setObjectName(QStringLiteral("InspectorFieldValue"));
+        errorLabel->setWordWrap(true);
+        errorLabel->setToolTip(errorMsg);
+        errorLabel->setProperty("fieldLabel", tr("错误"));
+        errorLabel->setStyleSheet(QStringLiteral("color: %1;").arg(tokens.red));
+        rowLayout->addWidget(nameLabel);
+        rowLayout->addWidget(errorLabel);
+        bodyLayout->addWidget(row);
+
+        if (m_resultsLayout) {
+            m_resultsLayout->insertWidget(m_resultsLayout->count() - 1, group);
+        }
     } else {
         refreshResults(output);
     }
@@ -381,7 +525,7 @@ void ModuleInspectorPanel::setDirty(bool dirty) {
         m_statusLabel->clear();
         m_statusLabel->setStyleSheet(QString());
         m_elapsedLabel->clear();
-        m_resultsTable->setRowCount(0);
+        clearResultCards();
     }
 }
 
@@ -399,7 +543,7 @@ void ModuleInspectorPanel::clear() {
     m_statusLabel->setStyleSheet(QString());
     m_elapsedLabel->clear();
     m_iconLabel->clear();
-    m_resultsTable->setRowCount(0);
+    clearResultCards();
     setDirty(false);
 
     m_propertyPanel->clear();
@@ -467,14 +611,30 @@ void ModuleInspectorPanel::applyTheme(bool isDark) {
     m_isDarkTheme = isDark;
     const ThemeTokens tokens = ThemeManager::tokens(isDark);
     const LayoutMetrics metrics = ThemeManager::layoutMetrics();
-    if (m_resultsTable) {
-        m_resultsTable->setStyleSheet(
-            QString("QTableWidget { background-color: %1; color: %2; border: 1px solid %3; border-radius: %4px; "
-                    "gridline-color: %5; }"
-                    "QTableWidget::item { border-bottom: 1px solid %5; }"
-                    "QHeaderView::section { background-color: %6; color: %7; padding: 4px; border: none; }")
-                .arg(tokens.panel, tokens.text1, tokens.border, QString::number(metrics.controlRadius),
-                     tokens.borderSoft, tokens.raised, tokens.text2));
+    if (m_resultsContent) {
+        // 设计稿 .group / .result：分组卡片带 raised 底、1px 描边与控件圆角；
+        // 主结果用 panel 底 + 琥珀描边，与普通字段行区分。
+        m_resultsContent->setStyleSheet(
+            QString(
+                "QScrollArea#InspectorResultsScroll, QWidget#InspectorResultsContent { background: transparent; "
+                "border: none; }"
+                "QFrame#InspectorGroup { background-color: %1; border: 1px solid %2; border-radius: %3px; }"
+                "QLabel#InspectorGroupHeader { color: %4; font-size: %5px; font-weight: 600; "
+                "padding: 8px 12px; border-bottom: 1px solid %6; background: transparent; }"
+                "QWidget#InspectorGroupBody { background: transparent; }"
+                "QLabel#InspectorFieldLabel { color: %7; font-size: %8px; background: transparent; }"
+                "QLabel#InspectorFieldValue { color: %4; font-family: %9; font-size: %8px; background: transparent; }")
+                .arg(tokens.raised, tokens.border, QString::number(metrics.controlRadius), tokens.text1,
+                     QString::number(metrics.baseFontSize - 1), tokens.borderSoft, tokens.text2,
+                     QString::number(metrics.baseFontSize - 1), ThemeManager::monoFamily()) +
+            QString("QFrame#InspectorPrimaryResult { background-color: %1; border: 1px solid %2; "
+                    "border-radius: %3px; }"
+                    "QLabel#InspectorPrimaryKey { color: %4; font-size: %5px; background: transparent; }"
+                    "QLabel#InspectorPrimaryValue { color: %6; font-family: %7; font-size: 22px; font-weight: 600; "
+                    "background: transparent; }"
+                    "QLabel#InspectorPrimaryUnit { color: %4; font-size: %5px; background: transparent; }")
+                .arg(tokens.panel, tokens.amberBorder, QString::number(metrics.controlRadius), tokens.text2,
+                     QString::number(metrics.baseFontSize - 1), tokens.amber, ThemeManager::monoFamily()));
     }
     if (m_dirtyDot) {
         m_dirtyDot->setStyleSheet(QStringLiteral("background-color: %1; border-radius: 5px;").arg(tokens.amber));
@@ -538,8 +698,8 @@ void ModuleInspectorPanel::refreshFromModule() {
 }
 
 void ModuleInspectorPanel::refreshResults(const ImageData& output) {
-    m_resultsTable->setRowCount(0);
-    if (!output.isValid()) {
+    clearResultCards();
+    if (!output.isValid() || !m_resultsLayout) {
         return;
     }
 
@@ -571,32 +731,38 @@ void ModuleInspectorPanel::refreshResults(const ImageData& output) {
     }
     sortedKeys.append(unordered);
 
-    int row = 0;
-    const ThemeTokens tokens = ThemeManager::tokens(m_isDarkTheme);
-    const auto styleValueItem = [&tokens](QTableWidgetItem* item, bool isMeasurement) {
-        const int pointSize = ThemeManager::layoutMetrics().baseFontSize - 2;
-        item->setFont(QFont(ThemeManager::monoFamily(), isMeasurement ? 22 : pointSize));
-        item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        if (isMeasurement) {
-            item->setForeground(QColor(tokens.amber));
-        }
-        item->setToolTip(item->text());
+    // 设计稿 .group：一张带标题的分组卡片包住字段行。
+    QFrame* group = new QFrame(m_resultsContent);
+    group->setObjectName(QStringLiteral("InspectorGroup"));
+    auto* groupLayout = new QVBoxLayout(group);
+    groupLayout->setContentsMargins(0, 0, 0, 0);
+    groupLayout->setSpacing(0);
+
+    QLabel* groupHeader = new QLabel(tr("运行结果"), group);
+    groupHeader->setObjectName(QStringLiteral("InspectorGroupHeader"));
+    groupLayout->addWidget(groupHeader);
+
+    QWidget* groupBody = new QWidget(group);
+    groupBody->setObjectName(QStringLiteral("InspectorGroupBody"));
+    auto* bodyLayout = new QVBoxLayout(groupBody);
+    bodyLayout->setContentsMargins(11, 10, 11, 11);
+    bodyLayout->setSpacing(8);
+    groupLayout->addWidget(groupBody);
+    // 插到末尾弹簧之前，保证内容从顶部开始堆叠。
+    m_resultsLayout->insertWidget(m_resultsLayout->count() - 1, group);
+
+    const auto addField = [this, bodyLayout](const QString& label, const QString& value) {
+        bodyLayout->addWidget(createResultFieldRow(label, value));
     };
-    const auto addResultRow = [this, &row, &styleValueItem](const QString& label, const QString& value) {
-        m_resultsTable->insertRow(row);
-        m_resultsTable->setItem(row, 0, new QTableWidgetItem(label));
-        auto* valueItem = new QTableWidgetItem(value);
-        styleValueItem(valueItem, false);
-        m_resultsTable->setItem(row, 1, valueItem);
-        ++row;
-    };
+    bool primaryShown = false;
+
     if (m_currentModule && m_currentModule->moduleId() == QLatin1String("com.deeplux.plugin.grabimage")) {
-        addResultRow(tr("图像尺寸"), tr("%1 × %2").arg(output.width()).arg(output.height()));
-        addResultRow(tr("通道数"), QString::number(output.channels()));
+        addField(tr("图像尺寸"), tr("%1 × %2").arg(output.width()).arg(output.height()));
+        addField(tr("通道数"), QString::number(output.channels()));
 
         const auto cloud = MeasurementData::pointCloud(output, nullptr);
         if (cloud) {
-            addResultRow(tr("3D 点数"), QString::number(cloud->points.size()));
+            addField(tr("3D 点数"), QString::number(cloud->points.size()));
             Eigen::Vector3d minimum;
             Eigen::Vector3d maximum;
             bool hasFinitePoint = false;
@@ -618,10 +784,10 @@ void ModuleInspectorPanel::refreshResults(const ImageData& output) {
                         .arg(point.y(), 0, 'g', 15)
                         .arg(point.z(), 0, 'g', 15);
                 };
-                addResultRow(tr("3D AABB 最小值"), formatPoint(minimum));
-                addResultRow(tr("3D AABB 最大值"), formatPoint(maximum));
+                addField(tr("3D AABB 最小值"), formatPoint(minimum));
+                addField(tr("3D AABB 最大值"), formatPoint(maximum));
             } else {
-                addResultRow(tr("3D AABB"), tr("无有效点"));
+                addField(tr("3D AABB"), tr("无有效点"));
             }
         }
     }
@@ -634,10 +800,11 @@ void ModuleInspectorPanel::refreshResults(const ImageData& output) {
 
         // 获取元数据描述
         QJsonObject meta = uiResults.value(key).toObject();
-        QString labelText = meta.value("label").toString(key);
-        QString unit = meta.value("unit").toString();
+        const QString rawLabel = meta.value("label").toString(key);
+        const QString unit = meta.value("unit").toString();
+        QString labelText = rawLabel;
         if (!unit.isEmpty()) {
-            labelText = QString("%1 (%2)").arg(labelText, unit);
+            labelText = QString("%1 (%2)").arg(rawLabel, unit);
         }
 
         // 格式化值
@@ -653,13 +820,16 @@ void ModuleInspectorPanel::refreshResults(const ImageData& output) {
             valueText = value.toString();
         }
 
-        m_resultsTable->insertRow(row);
-        m_resultsTable->setItem(row, 0, new QTableWidgetItem(labelText));
-        auto* valueItem = new QTableWidgetItem(valueText);
-        styleValueItem(valueItem, value.canConvert<double>() && precision >= 0);
-        m_resultsTable->setItem(row, 1, valueItem);
-        row++;
+        const bool isMeasurement = value.canConvert<double>() && precision >= 0;
+        // 设计稿 .result：首个测量值放大号结果卡，其余作为字段行。
+        if (isMeasurement && !primaryShown) {
+            bodyLayout->addWidget(createPrimaryResultCard(rawLabel, valueText, unit));
+            primaryShown = true;
+        } else {
+            addField(labelText, valueText);
+        }
     }
+
     // 公差与 OK/NG 只取模块真实数据：ui.parameters 中的规格参数当前值 + 输出中的 is_pass。
     // 没有真实数据时两组都不显示，绝不编造公差范围。
     const QJsonObject specParams = m_currentInfo.ui.value(QStringLiteral("parameters")).toObject();
@@ -667,6 +837,7 @@ void ModuleInspectorPanel::refreshResults(const ImageData& output) {
     if (m_currentModule) {
         currentParams = m_currentModule->currentParams();
     }
+    const ThemeTokens tokens = ThemeManager::tokens(m_isDarkTheme);
     for (auto it = specParams.constBegin(); it != specParams.constEnd(); ++it) {
         const QString key = it.key();
         const QString lowered = key.toLower();
@@ -682,36 +853,15 @@ void ModuleInspectorPanel::refreshResults(const ImageData& output) {
         }
         const QString label = it.value().toObject().value(QStringLiteral("label")).toString(key);
         const QString toleranceText = QStringLiteral("≤ %1  %2").arg(QString::number(value.toDouble(), 'f', 3), label);
-        m_resultsTable->insertRow(row);
-        m_resultsTable->setItem(row, 0, new QTableWidgetItem(tr("公差")));
-        auto* toleranceItem = new QTableWidgetItem(toleranceText);
-        toleranceItem->setFont(QFont(ThemeManager::monoFamily(), ThemeManager::layoutMetrics().baseFontSize - 2));
-        toleranceItem->setForeground(QColor(tokens.text2));
-        toleranceItem->setToolTip(toleranceText);
-        m_resultsTable->setItem(row, 1, toleranceItem);
-        ++row;
+        addField(tr("公差"), toleranceText);
         break;
     }
+    Q_UNUSED(tokens)
 
     if (all.contains(QStringLiteral("is_pass"))) {
         const bool pass = all.value(QStringLiteral("is_pass")).toBool();
-        const QString verdict = pass ? QStringLiteral("OK") : QStringLiteral("NG");
-        const QString verdictFg = pass ? tokens.green : tokens.red;
-        QColor verdictBg(verdictFg);
-        verdictBg.setAlphaF(0.14);
-        m_resultsTable->insertRow(row);
-        m_resultsTable->setItem(row, 0, new QTableWidgetItem(tr("判定")));
-        auto* verdictItem = new QTableWidgetItem(verdict);
-        verdictItem->setFont(QFont(ThemeManager::monoFamily(), ThemeManager::layoutMetrics().baseFontSize));
-        verdictItem->setForeground(QColor(verdictFg));
-        verdictItem->setBackground(QBrush(verdictBg));
-        verdictItem->setTextAlignment(Qt::AlignCenter);
-        verdictItem->setToolTip(verdict);
-        m_resultsTable->setItem(row, 1, verdictItem);
-        ++row;
+        bodyLayout->addWidget(createResultVerdictRow(pass ? QStringLiteral("OK") : QStringLiteral("NG"), pass));
     }
-
-    m_resultsTable->resizeRowsToContents();
 }
 
 void ModuleInspectorPanel::updateCollapsedState() {

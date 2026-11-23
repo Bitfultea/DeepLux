@@ -15,6 +15,8 @@
 #include <QWidget>
 
 class QGridLayout;
+class QVBoxLayout;
+class QScrollArea;
 
 namespace DeepLux {
 
@@ -194,9 +196,15 @@ private:
     class PropertyPanel* m_propertyPanel = nullptr;
     QWidget* m_paramsTab = nullptr;
 
-    // 结果页
-    QTableWidget* m_resultsTable = nullptr;
+    // 结果页（设计稿 .group / .result：分组卡片 + 大号结果卡，取代原来的两列表格）
     QWidget* m_resultsTab = nullptr;
+    QScrollArea* m_resultsScroll = nullptr;
+    QWidget* m_resultsContent = nullptr;
+    QVBoxLayout* m_resultsLayout = nullptr;
+    QWidget* createResultFieldRow(const QString& label, const QString& value);
+    QWidget* createPrimaryResultCard(const QString& label, const QString& value, const QString& unit);
+    QWidget* createResultVerdictRow(const QString& verdict, bool pass);
+    void clearResultCards();
 
     // 底部按钮栏
     QWidget* m_bottomBar = nullptr;

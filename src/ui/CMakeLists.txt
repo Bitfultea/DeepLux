@@ -19,6 +19,7 @@ set(UI_SOURCES
     widgets/AgentToolPreviewCard.cpp
     widgets/AppIconProvider.cpp
     widgets/ToolBox.cpp
+    widgets/UiDelegates.cpp
     dialogs/AgentSettingsDialog.cpp
     dialogs/KnowledgeBaseDialog.cpp
     widgets/ViewportWidget.cpp

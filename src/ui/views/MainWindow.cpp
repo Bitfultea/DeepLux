@@ -21,6 +21,7 @@
 #include "../widgets/PluginDragPayload.h"
 #include "../widgets/TerminalWidget.h"
 #include "../widgets/TopArcDecoration.h"
+#include "../widgets/UiDelegates.h"
 #include "../widgets/ViewportWidget.h"
 #include "CameraSetView.h"
 #include "CommunicationSetView.h"
@@ -106,6 +107,7 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPixmap>
 #include <QPointer>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -819,7 +821,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), m_displayManager(
             }
             // 使用 data role 替代 setBackground，蓝色点=运行中
             setProcessItemStatus(item, QStringLiteral("running"), tr("执行中..."));
+            m_currentExecutingName = item->text(0);
         }
+        updateRunStateChip();
     });
 
     connect(&RunEngine::instance(), &RunEngine::moduleFinished, this,
@@ -889,6 +893,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), m_displayManager(
         if (m_runStatusLabel) {
             m_runStatusLabel->setText(tr("断点暂停：%1").arg(moduleName));
         }
+        m_currentExecutingName = moduleName;
+        m_runStatePaused = true;
+        updateRunStateChip();
         Logger::instance().info(tr("断点暂停：%1，点击运行继续").arg(moduleName), "Run");
     });
 
@@ -912,6 +919,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), m_displayManager(
         if (m_runStatusLabel) {
             m_runStatusLabel->setText(tr("用户暂停：%1").arg(moduleName));
         }
+        m_currentExecutingName = moduleName;
+        m_runStatePaused = true;
+        updateRunStateChip();
         Logger::instance().info(tr("用户暂停：%1，点击运行继续").arg(moduleName), "Run");
     });
 
@@ -923,6 +933,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), m_displayManager(
             m_runStatusLabel->setText(tr("最近运行：%1 ms").arg(result.elapsedMs));
         }
         m_currentExecutingItem = nullptr;
+        m_currentExecutingName.clear();
+        m_runStatePaused = false;
+        updateRunStateChip();
 
         // 追加测量结果摘要到日志并更新叠加层
         const ImageData& lastOut = RunEngine::instance().lastOutput();
@@ -1502,6 +1515,10 @@ void MainWindow::setupToolBar() {
         m_mainToolbar->addAction(AppIconProvider::icon(AppIconProvider::Icon::Play, 24, QColor("#16A34A")),
                                  tr("单次运行"), this, &MainWindow::onRunOnce);
     runOnceAction->setObjectName(QStringLiteral("RunOnceAction"));
+    // 设计稿 .tbtn.primary：运行是主操作，用绿色实心按钮把它从一排次要按钮里区分出来。
+    if (QToolButton* runButton = qobject_cast<QToolButton*>(m_mainToolbar->widgetForAction(runOnceAction))) {
+        runButton->setObjectName(QStringLiteral("RunOnceButton"));
+    }
     m_mainToolbar->addAction(AppIconProvider::icon(AppIconProvider::Icon::Step, 24, QColor("#0F766E")), tr("单步"),
                              this, &MainWindow::onStepRun);
     m_mainToolbar->addAction(AppIconProvider::icon(AppIconProvider::Icon::Cycle, 24, QColor("#2563EB")), tr("循环运行"),
@@ -1523,6 +1540,28 @@ void MainWindow::setupToolBar() {
                              tr("快速标注"), this, &MainWindow::onQuickAnnotate);
     // 方案列表和主题切换保留在菜单中，避免低频命令挤占主工具栏。
 
+    // 设计稿 .runstate：右侧常驻运行状态胶囊，让「现在在跑什么」不必去日志里找。
+    QWidget* toolbarSpacer = new QWidget(m_mainToolbar);
+    toolbarSpacer->setObjectName(QStringLiteral("MainToolBarSpacer"));
+    toolbarSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    m_mainToolbar->addWidget(toolbarSpacer);
+
+    m_runStateChip = new QFrame(m_mainToolbar);
+    m_runStateChip->setObjectName(QStringLiteral("RunStateChip"));
+    m_runStateChip->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+    QHBoxLayout* chipLayout = new QHBoxLayout(m_runStateChip);
+    chipLayout->setContentsMargins(10, 3, 12, 3);
+    chipLayout->setSpacing(8);
+    m_runStateDot = new QLabel(m_runStateChip);
+    m_runStateDot->setObjectName(QStringLiteral("RunStateDot"));
+    m_runStateDot->setFixedSize(8, 8);
+    m_runStateText = new QLabel(m_runStateChip);
+    m_runStateText->setObjectName(QStringLiteral("RunStateText"));
+    chipLayout->addWidget(m_runStateDot);
+    chipLayout->addWidget(m_runStateText);
+    m_mainToolbar->addWidget(m_runStateChip);
+    updateRunStateChip();
+
     // 顶栏两端外卷弧：透明、鼠标穿透，几何由 updateTopArcGeometry() 统一维护。
     m_topArcDecoration = new TopArcDecoration(this);
     m_topArcDecoration->setObjectName(QStringLiteral("TopArcDecoration"));
@@ -1532,6 +1571,12 @@ void MainWindow::setupToolBar() {
 void MainWindow::setupStatusBar() {
     QStatusBar* status = statusBar();
     status->setSizeGripEnabled(false); // 禁用右下角 resize grip，避免黑块
+
+    // 设计稿 .statusbar：相机连接数是常驻全局信息；没有相机时不占位。
+    m_cameraStatusLabel = new QLabel();
+    m_cameraStatusLabel->setObjectName("CameraStatusLabel");
+    m_cameraStatusLabel->hide();
+    status->addPermanentWidget(m_cameraStatusLabel);
 
     m_runStatusLabel = new QLabel(tr("最近运行：—"));
     m_runStatusLabel->setObjectName("RunStatusLabel");
@@ -1561,6 +1606,35 @@ void MainWindow::setupStatusBar() {
             [this]() { m_timeLabel->setText(QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss")); });
     timer->start(1000);
     status->showMessage(tr("就绪"));
+
+    // 相机连接数只在状态真的变化时刷新，避免轮询设备列表。
+    auto refreshCameraStatus = [this]() {
+        if (!m_cameraStatusLabel) {
+            return;
+        }
+        const QList<CameraStatus> cameras = CameraManager::instance().knownCameras();
+        if (cameras.isEmpty()) {
+            m_cameraStatusLabel->hide();
+            return;
+        }
+        int connected = 0;
+        for (const CameraStatus& camera : cameras) {
+            if (camera.state == CameraState::Connected || camera.state == CameraState::Grabbing) {
+                ++connected;
+            }
+        }
+        m_cameraStatusLabel->setText(tr("相机 %1/%2 已连接").arg(connected).arg(cameras.size()));
+        m_cameraStatusLabel->show();
+    };
+    connect(&CameraManager::instance(), &CameraManager::cameraConnected, this,
+            [refreshCameraStatus](const QString&) { refreshCameraStatus(); });
+    connect(&CameraManager::instance(), &CameraManager::cameraDisconnected, this,
+            [refreshCameraStatus](const QString&) { refreshCameraStatus(); });
+    connect(&CameraManager::instance(), &CameraManager::cameraStateChanged, this,
+            [refreshCameraStatus](const QString&, CameraState) { refreshCameraStatus(); });
+    connect(&CameraManager::instance(), &CameraManager::cameraDiscovered, this,
+            [refreshCameraStatus](const QString&, const QString&) { refreshCameraStatus(); });
+    refreshCameraStatus();
 }
 
 void MainWindow::setupMainLayout() {
@@ -1608,6 +1682,12 @@ void MainWindow::setupMainLayout() {
     m_toolBoxTree->setMouseTracking(true);
     m_toolBoxTree->setAcceptDrops(false); // 禁用工具箱内部拖放，防止生成嵌套菜单
     m_toolBoxTree->setObjectName("ToolBoxTree");
+    // 设计稿 .cat-h .n：分类右侧的等宽数量。用独立列才能右对齐，附加列不参与拖拽与过滤。
+    m_toolBoxTree->setColumnCount(2);
+    m_toolBoxTree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_toolBoxTree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    // 默认 stretchLastSection 会让数量列吃掉整行宽度，把工具名挤成省略号。
+    m_toolBoxTree->header()->setStretchLastSection(false);
 
     // 搜索框（带清除按钮）
     m_toolSearchEdit = new QLineEdit();
@@ -1627,6 +1707,11 @@ void MainWindow::setupMainLayout() {
         item->setData(0, Qt::UserRole + 4, category);
         item->setFlags(item->flags() & ~Qt::ItemIsDragEnabled);
         item->setIcon(0, ModuleIconProvider::instance().iconFor(category, category));
+        // 数量先占位为 0，addToolBoxItem 每加一项就刷新，避免二次遍历整棵树。
+        item->setText(1, QStringLiteral("0"));
+        item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
+        item->setFont(1, QFont(ThemeManager::monoFamily(), qMax(9, metrics.baseFontSize - 3)));
+        item->setForeground(1, QColor(ThemeManager::tokens(m_isDarkTheme).text3));
         return item;
     };
 
@@ -1875,6 +1960,13 @@ void MainWindow::setupMainLayout() {
     m_processTree->header()->setHidden(true);
     m_processTree->setUniformRowHeights(true);
     m_processTree->setIconSize(QSize(20, 20));
+    // 流程是单层线性链路（无子节点），去掉缩进后委托画的竖条才能贴住行左边界。
+    m_processTree->setIndentation(0);
+    m_processTree->setRootIsDecorated(false);
+    // 设计稿 .node：最左状态点与选中竖条必须画在图标外侧，QSS 无法表达，交由自绘委托。
+    m_processNodeDelegate = new ProcessNodeDelegate(m_processTree);
+    m_processNodeDelegate->setTheme(ThemeManager::tokens(m_isDarkTheme), ThemeManager::layoutMetrics());
+    m_processTree->setItemDelegateForColumn(0, m_processNodeDelegate);
     m_processTree->viewport()->installEventFilter(this);
     m_processTree->installEventFilter(this);
     connect(m_processTree, &QTreeWidget::itemClicked, this,
@@ -1967,20 +2059,28 @@ void MainWindow::setupMainLayout() {
     // 提示标签（由控制器管理）
     m_processTreeController->showHintLabel();
 
-    // 流程状态栏
+    // 流程状态栏：上行运行统计，下行四态图例。
+    // 图例不跟「总耗时」挤同一行——面板窄于约 300px 时 QLabel 会被压到单字宽，
+    // 现场表现是「总耗时：13 ms 成 运 失 未」，色点也一并被挤掉。
     m_processStatusWidget = new QWidget();
     m_processStatusWidget->setObjectName("ProcessStatusBar");
-    QHBoxLayout* processStatusLayout = new QHBoxLayout(m_processStatusWidget);
-    processStatusLayout->setContentsMargins(8, 5, 8, 5);
-    m_processTimeLabel = new QLabel(tr("总耗时：0 ms"));
-    processStatusLayout->addWidget(m_processTimeLabel);
-    processStatusLayout->addStretch();
+    auto* processStatusLayout = new QVBoxLayout(m_processStatusWidget);
+    processStatusLayout->setContentsMargins(0, 0, 0, 0);
+    processStatusLayout->setSpacing(0);
+
+    QWidget* statsRow = new QWidget(m_processStatusWidget);
+    auto* statsLayout = new QHBoxLayout(statsRow);
+    statsLayout->setContentsMargins(10, 5, 10, 4);
+    m_processTimeLabel = new QLabel(tr("总耗时：0 ms"), statsRow);
+    statsLayout->addWidget(m_processTimeLabel);
+    statsLayout->addStretch();
+    processStatusLayout->addWidget(statsRow);
 
     QWidget* statusLegend = new QWidget(m_processStatusWidget);
     statusLegend->setObjectName(QStringLiteral("ProcessStatusLegend"));
     auto* legendLayout = new QHBoxLayout(statusLegend);
-    legendLayout->setContentsMargins(0, 0, 0, 0);
-    legendLayout->setSpacing(metrics.baseSpacing);
+    legendLayout->setContentsMargins(10, 0, 10, 6);
+    legendLayout->setSpacing(14); // 设计稿 .legend{gap:14px}
     struct LegendEntry {
         const char* objectName;
         const char* text;
@@ -1991,18 +2091,22 @@ void MainWindow::setupMainLayout() {
                                    {"ProcessLegendDotIdle", QT_TR_NOOP("未运行")}};
     for (const LegendEntry& entry : entries) {
         auto* itemWidget = new QWidget(statusLegend);
+        // 图例是固定内容，不参与水平压缩：否则窄面板下只剩一个字。
+        itemWidget->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
         auto* itemLayout = new QHBoxLayout(itemWidget);
         itemLayout->setContentsMargins(0, 0, 0, 0);
-        itemLayout->setSpacing(3);
+        itemLayout->setSpacing(4);
         auto* dot = new QLabel(itemWidget);
         dot->setObjectName(QString::fromUtf8(entry.objectName));
-        dot->setFixedSize(7, 7);
+        dot->setFixedSize(8, 8);
         auto* caption = new QLabel(QCoreApplication::translate("MainWindow", entry.text), itemWidget);
         caption->setObjectName(QStringLiteral("ProcessLegendText"));
+        caption->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
         itemLayout->addWidget(dot);
         itemLayout->addWidget(caption);
         legendLayout->addWidget(itemWidget);
     }
+    legendLayout->addStretch();
     processStatusLayout->addWidget(statusLegend);
 
     flowLayout->addWidget(m_processStatusWidget);
@@ -2305,6 +2409,10 @@ void MainWindow::setupMainLayout() {
     m_logTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_logTable->setObjectName("LogTable");
     m_logTable->setFrameShape(QFrame::NoFrame);
+    // 设计稿 .lvl：级别列是 46px 圆角徽标，铺满整格的底色会让表格显得脏。
+    m_logLevelDelegate = new LogLevelBadgeDelegate(m_logTable.data());
+    m_logLevelDelegate->setTheme(ThemeManager::tokens(m_isDarkTheme), ThemeManager::layoutMetrics());
+    m_logTable->setItemDelegateForColumn(1, m_logLevelDelegate);
 
     logLayout->addWidget(m_logTable);
 
@@ -2696,6 +2804,10 @@ void MainWindow::addToolBoxItem(QTreeWidgetItem* parent, const QString& displayN
     item->setData(0, Qt::UserRole, "plugin");
     item->setData(0, Qt::UserRole + 1, pluginName);
     item->setData(0, Qt::UserRole + 2, info.id);
+    // 设计稿 .cat-h .n：分类右侧实时反映条目数。
+    if (parent && parent->data(0, Qt::UserRole).toString() == QLatin1String("category")) {
+        parent->setText(1, QString::number(parent->childCount()));
+    }
     if (PluginManager::instance().resolveModuleName(info.id).isEmpty()) {
         item->setFlags(item->flags() & ~Qt::ItemIsDragEnabled);
         item->setToolTip(0, tr("该插件不可加入流程"));
@@ -3924,9 +4036,9 @@ bool MainWindow::requestMeasurementInputForRun() {
         m_activeMeasurementInputId = instanceId;
         m_pendingMeasurementInputId = instanceId;
         selectModule(instanceId, true, true);
-        setProcessItemStatus(
-            item, QStringLiteral("running"),
-            tr("等待拾取 %1/%2").arg(m_measurementPickCount.value(instanceId, 0) + 1).arg(requiredPickCount));
+        setProcessItemStatus(item, QStringLiteral("running"), QString());
+        setProcessItemStageText(
+            item, tr("等待拾取 %1/%2").arg(m_measurementPickCount.value(instanceId, 0) + 1).arg(requiredPickCount));
         Logger::instance().info(
             tr("流程等待测量输入：请在视图中拾取 %1").arg(measurementInputModeText(params["mode"].toString())),
             "Measurement");
@@ -4018,8 +4130,8 @@ void MainWindow::finishMeasurementPick(const QString& instanceId, const QJsonObj
     if (count < requiredPickCount) {
         if (instanceId == m_pendingMeasurementInputId) {
             if (QTreeWidgetItem* item = m_processTreeController->instanceItem(instanceId)) {
-                setProcessItemStatus(item, QStringLiteral("running"),
-                                     tr("等待拾取 %1/%2").arg(count + 1).arg(requiredPickCount));
+                setProcessItemStatus(item, QStringLiteral("running"), QString());
+                setProcessItemStageText(item, tr("等待拾取 %1/%2").arg(count + 1).arg(requiredPickCount));
             }
         }
         return;
@@ -6635,6 +6747,88 @@ QString MainWindow::ensureMeasurementInputForMode(const QString& mode, const QSt
     return instanceId;
 }
 
+void MainWindow::refreshItemDelegateThemes() {
+    const ThemeTokens tokens = ThemeManager::tokens(m_isDarkTheme);
+    const LayoutMetrics metrics = ThemeManager::layoutMetrics();
+    if (m_processNodeDelegate) {
+        m_processNodeDelegate->setTheme(tokens, metrics);
+    }
+    if (m_logLevelDelegate) {
+        m_logLevelDelegate->setTheme(tokens, metrics);
+    }
+    if (m_processTree) {
+        m_processTree->viewport()->update();
+    }
+    if (m_logTable) {
+        m_logTable->viewport()->update();
+    }
+    // 工具箱分类数量用代码设色（QSS 无法只作用于第 2 列），主题切换需同步。
+    if (m_toolBoxTree) {
+        const QColor countColor(tokens.text3);
+        for (int i = 0; i < m_toolBoxTree->topLevelItemCount(); ++i) {
+            if (QTreeWidgetItem* item = m_toolBoxTree->topLevelItem(i)) {
+                item->setForeground(1, countColor);
+            }
+        }
+    }
+}
+
+void MainWindow::refreshLegendDots() {
+    const ThemeTokens tokens = ThemeManager::tokens(m_isDarkTheme);
+    const struct {
+        const char* objectName;
+        QString color;
+    } entries[] = {{"ProcessLegendDotSuccess", tokens.green},
+                   {"ProcessLegendDotRunning", tokens.accent},
+                   {"ProcessLegendDotFailure", tokens.red},
+                   {"ProcessLegendDotIdle", tokens.text3}};
+    // 直接画圆点：这几个 QLabel 的全局 QSS 底色不渲染，局部 QSS 能上色但 border-radius
+    // 不生效（画出来是方块）。自绘 pixmap 两条都绕开，形状与设计稿 .legend i 一致。
+    constexpr int kDotSize = 8;
+    for (const auto& entry : entries) {
+        auto* dot = findChild<QLabel*>(QString::fromLatin1(entry.objectName));
+        if (!dot) {
+            continue;
+        }
+        QPixmap pm(kDotSize, kDotSize);
+        pm.fill(Qt::transparent);
+        QPainter painter(&pm);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(entry.color));
+        painter.drawEllipse(QRectF(0, 0, kDotSize, kDotSize));
+        painter.end();
+        dot->setPixmap(pm);
+    }
+}
+
+void MainWindow::updateRunStateChip() {
+    if (!m_runStateChip || !m_runStateDot || !m_runStateText) {
+        return;
+    }
+    // 状态只来自 UI 自己记录的标志，不在 UI 刷新路径里反查引擎/服务的互斥状态：
+    // 那些查询有被持锁回调重入的风险，会把这个高频路径变成死锁点。
+    const ThemeTokens tokens = ThemeManager::tokens(m_isDarkTheme);
+
+    QString dotColor = tokens.text3;
+    QString text = tr("空闲");
+    if (m_runStatePaused) {
+        dotColor = tokens.warn;
+        text = m_currentExecutingName.isEmpty() ? tr("已暂停") : tr("已暂停 · %1").arg(m_currentExecutingName);
+    } else if (m_isRunning) {
+        dotColor = tokens.accent;
+        const QString scope = m_isCycleMode ? tr("循环运行中") : tr("运行中");
+        text = m_currentExecutingName.isEmpty() ? scope : QStringLiteral("%1 · %2").arg(scope, m_currentExecutingName);
+    }
+    // 色点颜色没变就不重设样式：setStyleSheet 会触发整棵子树 repolish，
+    // 而这条路径在每次模块起止都会走一遍。
+    if (dotColor != m_runStateDotColor) {
+        m_runStateDotColor = dotColor;
+        m_runStateDot->setStyleSheet(QStringLiteral("background-color: %1; border-radius: 4px;").arg(dotColor));
+    }
+    m_runStateText->setText(text);
+}
+
 void MainWindow::applyTheme() {
     // 首先更新 ConfigWidgetHelper 的全局主题状态
     ConfigWidgetHelper::setGlobalDarkTheme(m_isDarkTheme);
@@ -6647,6 +6841,12 @@ void MainWindow::applyTheme() {
     // 更新自定义标题栏样式
     const ThemeTokens tokens = ThemeManager::tokens(m_isDarkTheme);
     const LayoutMetrics metrics = ThemeManager::layoutMetrics();
+
+    // 自绘委托不经过 QSS，主题切换必须显式扇出，否则浅色主题下仍是深色色点。
+    refreshItemDelegateThemes();
+    // 图例色点走局部样式表，同样不随全局 QSS 自动更新。
+    refreshLegendDots();
+    updateRunStateChip();
 
     if (m_toolBoxDock && m_toolBoxDock->titleBarWidget()) {
         m_toolBoxDock->titleBarWidget()->setStyleSheet(QString());
@@ -7865,6 +8065,17 @@ void MainWindow::setProcessItemStatusForTest(int topLevelIndex, const QString& s
 }
 #endif
 
+void MainWindow::setProcessItemStageText(QTreeWidgetItem* item, const QString& text) {
+    if (!item) {
+        return;
+    }
+    // 阶段文字（如「等待拾取 1/2」）是运行中的更具体状态，单独写入右列；
+    // 不塞进 setProcessItemStatus 的 timeText，避免与「运行中不显示耗时」的契约互相覆盖。
+    item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
+    item->setText(1, text);
+    item->setFont(1, QFont(ThemeManager::monoFamily(), ThemeManager::layoutMetrics().baseFontSize - 2));
+}
+
 void MainWindow::setProcessItemStatus(QTreeWidgetItem* item, const QString& status, const QString& timeText) {
     if (!item) {
         return;
@@ -7874,43 +8085,29 @@ void MainWindow::setProcessItemStatus(QTreeWidgetItem* item, const QString& stat
     if (m_flowCanvas) {
         m_flowCanvas->setNodeExecutionState(item->data(0, Qt::UserRole + 1).toString(), status, timeText);
     }
-    // 创建彩色状态点图标
+    // 状态点由 ProcessNodeDelegate 画在第 0 列最左；此处只准备可见文字语义。
     const ThemeTokens stateTokens = ThemeManager::tokens(m_isDarkTheme);
-    QColor dotColor;
     QString statusText = status;
     if (status == "running") {
-        dotColor = QColor(stateTokens.accent);
         statusText = tr("运行中");
     } else if (status == "success") {
-        dotColor = QColor(stateTokens.green);
         statusText = tr("成功");
     } else if (status == "failure") {
-        dotColor = QColor(stateTokens.red);
         statusText = tr("失败");
     } else if (status == "dirty") {
-        dotColor = QColor(stateTokens.amber);
         statusText = tr("待更新");
     } else if (status == "paused") {
-        dotColor = QColor(stateTokens.warn);
         statusText = tr("已暂停");
     } else if (status == "skipped") {
-        dotColor = QColor(stateTokens.text3);
         statusText = tr("已跳过");
     }
     // 色点之外保留文字状态（tooltip），避免灰度下单一颜色承载状态。
     item->setToolTip(0, statusText);
-    if (dotColor.isValid()) {
-        QPixmap pm(10, 10);
-        pm.fill(Qt::transparent);
-        QPainter p(&pm);
-        p.setRenderHint(QPainter::Antialiasing);
-        p.setBrush(dotColor);
-        p.setPen(Qt::NoPen);
-        p.drawEllipse(0, 0, 10, 10);
-        item->setIcon(1, QIcon(pm));
-    } else {
-        item->setIcon(1, QIcon());
-    }
+    // 状态点已由 ProcessNodeDelegate 画在第 0 列最左（设计稿 .node .st），
+    // 不再占用第 1 列的 DecorationRole，否则会和耗时文字挤在同一格里。
+    item->setIcon(1, QIcon());
+    // 设计稿 .node .ms：耗时用次级文字色，运行中跟随主色。
+    item->setForeground(1, QColor(status == QLatin1String("running") ? stateTokens.accent : stateTokens.text2));
     if (status == QLatin1String("running")) {
         // 运行中右列显示可见状态文字，占用原耗时列；该行不显示耗时。
         item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
@@ -9033,9 +9230,14 @@ void MainWindow::onQuickAnnotate() {
 void MainWindow::setUiRunningState(bool running, bool cycleMode) {
     m_isRunning = running;
     m_isCycleMode = running && cycleMode;
+    if (running) {
+        // 重新进入运行态即脱离暂停态，状态胶囊据此从「已暂停」切回「运行中」。
+        m_runStatePaused = false;
+    }
     if (!running) {
         updateBreakpointRunControls(false);
     }
+    updateRunStateChip();
 }
 
 void MainWindow::updateBreakpointRunControls(bool paused) {
@@ -9596,9 +9798,7 @@ void MainWindow::onLogAdded(const LogEntry& entry) {
                             : entry.level == LogLevel::Success ? logTokens.green
                                                                : logTokens.accent;
     levelItem->setForeground(QColor(levelFg));
-    QColor levelBg(levelFg);
-    levelBg.setAlphaF(0.14);
-    levelItem->setBackground(QBrush(levelBg));
+    // 底色由 LogLevelBadgeDelegate 画成圆角徽标；整格 setBackground 会铺成方块，破坏行观感。
     levelItem->setFont(QFont(ThemeManager::monoFamily(), ThemeManager::layoutMetrics().baseFontSize - 3));
     levelItem->setTextAlignment(Qt::AlignCenter);
     m_logTable->setItem(row, 1, levelItem);

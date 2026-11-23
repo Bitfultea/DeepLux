@@ -16,6 +16,44 @@
 
 using namespace DeepLux;
 
+namespace {
+
+// 结果页已从两列 QTableWidget 改为「分组卡片 + 大号结果卡」，字段名挂在 fieldLabel
+// 动态属性上。以下三个辅助函数保持原有断言的等价强度：仍然逐字段校验真实文本，
+// 只是不再依赖表格行号。
+QString inspectorFieldValue(ModuleInspectorPanel& panel, const QString& label) {
+    const QList<QLabel*> labels = panel.findChildren<QLabel*>();
+    for (QLabel* candidate : labels) {
+        if (candidate->property("fieldLabel").toString() == label) {
+            return candidate->text();
+        }
+    }
+    return QString();
+}
+
+QLabel* inspectorFieldLabel(ModuleInspectorPanel& panel, const QString& label) {
+    const QList<QLabel*> labels = panel.findChildren<QLabel*>();
+    for (QLabel* candidate : labels) {
+        if (candidate->property("fieldLabel").toString() == label) {
+            return candidate;
+        }
+    }
+    return nullptr;
+}
+
+int inspectorFieldCount(ModuleInspectorPanel& panel) {
+    int count = 0;
+    const QList<QLabel*> labels = panel.findChildren<QLabel*>();
+    for (QLabel* candidate : labels) {
+        if (!candidate->property("fieldLabel").toString().isEmpty()) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+} // namespace
+
 class InspectorTestModule : public ModuleBase {
     Q_OBJECT
 
@@ -171,10 +209,8 @@ void TestModuleInspectorPanel::testSetOutputShowsResultsData() {
 
     panel.setOutput(output, true, 15);
 
-    // The results table should contain data
-    QTableWidget* resultsTable = panel.findChild<QTableWidget*>("InspectorResultsTable");
-    QVERIFY(resultsTable != nullptr);
-    QVERIFY2(resultsTable->rowCount() >= 2, "Results table should contain at least 2 rows of output data");
+    // The result cards should contain real output data
+    QVERIFY2(inspectorFieldCount(panel) >= 2, "Result cards should contain at least 2 fields of output data");
 
     // Check status label shows success
     QLabel* statusLabel = panel.findChild<QLabel*>("InspectorStatus");
@@ -183,23 +219,6 @@ void TestModuleInspectorPanel::testSetOutputShowsResultsData() {
 }
 
 void TestModuleInspectorPanel::testToleranceAndOkNgShownFromRealResultData() {
-    const auto findValue = [](QTableWidget* table, const QString& label) -> QString {
-        for (int row = 0; row < table->rowCount(); ++row) {
-            if (table->item(row, 0) && table->item(row, 0)->text() == label && table->item(row, 1)) {
-                return table->item(row, 1)->text();
-            }
-        }
-        return QString();
-    };
-    const auto findCell = [](QTableWidget* table, const QString& label) -> QTableWidgetItem* {
-        for (int row = 0; row < table->rowCount(); ++row) {
-            if (table->item(row, 0) && table->item(row, 0)->text() == label) {
-                return table->item(row, 1);
-            }
-        }
-        return nullptr;
-    };
-
     PluginInfo info;
     QJsonObject parameters;
     QJsonObject specMeta;
@@ -223,18 +242,18 @@ void TestModuleInspectorPanel::testToleranceAndOkNgShownFromRealResultData() {
     QVERIFY(passModule.process(ImageData(), output));
     panel.setOutput(output, true, 12);
 
-    auto* table = panel.findChild<QTableWidget*>(QStringLiteral("InspectorResultsTable"));
-    QVERIFY(table != nullptr);
-    const QString toleranceText = findValue(table, QStringLiteral("公差"));
+    const QString toleranceText = inspectorFieldValue(panel, QStringLiteral("公差"));
     QVERIFY2(toleranceText.contains(QStringLiteral("10.000")),
              "Tolerance must come from the module's real specUpperLimit parameter");
     QVERIFY2(toleranceText.contains(QStringLiteral("mm")), "Tolerance must keep the real unit");
 
-    QTableWidgetItem* okCell = findCell(table, QStringLiteral("判定"));
-    QVERIFY2(okCell != nullptr, "Result verdict must be shown beside the measurement");
-    QCOMPARE(okCell->text(), QStringLiteral("OK"));
-    QCOMPARE(okCell->foreground().color(), QColor(ThemeManager::tokens(false).green));
-    QVERIFY2(okCell->background().color().alpha() > 0, "Verdict badge must carry a colored background");
+    QLabel* okBadge = inspectorFieldLabel(panel, QStringLiteral("判定"));
+    QVERIFY2(okBadge != nullptr, "Result verdict must be shown beside the measurement");
+    QCOMPARE(okBadge->text(), QStringLiteral("OK"));
+    QCOMPARE(okBadge->property("verdictColor").toString(), ThemeManager::tokens(false).green);
+    QVERIFY2(okBadge->property("verdictPass").toBool(), "OK verdict must be flagged as passing");
+    QVERIFY2(okBadge->styleSheet().contains(ThemeManager::tokens(false).green),
+             "Verdict badge must be drawn in the passing colour");
 
     ToleranceTestModule failModule(false);
     ModuleInspectorPanel failPanel;
@@ -242,13 +261,13 @@ void TestModuleInspectorPanel::testToleranceAndOkNgShownFromRealResultData() {
     ImageData failOutput;
     QVERIFY(failModule.process(ImageData(), failOutput));
     failPanel.setOutput(failOutput, true, 12);
-    auto* failTable = failPanel.findChild<QTableWidget*>(QStringLiteral("InspectorResultsTable"));
-    QVERIFY(failTable != nullptr);
-    QTableWidgetItem* ngCell = findCell(failTable, QStringLiteral("判定"));
-    QVERIFY2(ngCell != nullptr, "Failed verdict must also be shown");
-    QCOMPARE(ngCell->text(), QStringLiteral("NG"));
-    QCOMPARE(ngCell->foreground().color(), QColor(ThemeManager::tokens(false).red));
-    QVERIFY2(ngCell->background().color().alpha() > 0, "NG badge must carry a colored background");
+    QLabel* ngBadge = inspectorFieldLabel(failPanel, QStringLiteral("判定"));
+    QVERIFY2(ngBadge != nullptr, "Failed verdict must also be shown");
+    QCOMPARE(ngBadge->text(), QStringLiteral("NG"));
+    QCOMPARE(ngBadge->property("verdictColor").toString(), ThemeManager::tokens(false).red);
+    QVERIFY2(!ngBadge->property("verdictPass").toBool(), "NG verdict must be flagged as failing");
+    QVERIFY2(ngBadge->styleSheet().contains(ThemeManager::tokens(false).red),
+             "NG badge must be drawn in the failing colour");
 }
 
 void TestModuleInspectorPanel::testGrabImageResultsShowImageAndPointCloudInfo() {
@@ -261,15 +280,7 @@ void TestModuleInspectorPanel::testGrabImageResultsShowImageAndPointCloudInfo() 
     ImageData output(QImage(640, 480, QImage::Format_RGB888));
     panel.setOutput(output, true, 15);
 
-    auto* table = panel.findChild<QTableWidget*>(QStringLiteral("InspectorResultsTable"));
-    QVERIFY(table != nullptr);
-    const auto valueFor = [table](const QString& label) {
-        for (int row = 0; row < table->rowCount(); ++row) {
-            if (table->item(row, 0)->text() == label)
-                return table->item(row, 1)->text();
-        }
-        return QString();
-    };
+    const auto valueFor = [&panel](const QString& label) { return inspectorFieldValue(panel, label); };
     QCOMPARE(valueFor(QStringLiteral("图像尺寸")), QStringLiteral("640 × 480"));
     QCOMPARE(valueFor(QStringLiteral("通道数")), QStringLiteral("3"));
 
@@ -290,14 +301,14 @@ void TestModuleInspectorPanel::testFailureWithoutImageShowsReadableError() {
     panel.setOutput(ImageData(), false, 7);
 
     auto* statusLabel = panel.findChild<QLabel*>("InspectorStatus");
-    auto* resultsTable = panel.findChild<QTableWidget*>("InspectorResultsTable");
     QVERIFY(statusLabel != nullptr);
-    QVERIFY(resultsTable != nullptr);
     QVERIFY(statusLabel->text().contains(QStringLiteral("失败")));
-    QCOMPARE(resultsTable->rowCount(), 1);
-    QVERIFY(resultsTable->wordWrap());
-    QVERIFY(!resultsTable->item(0, 1)->text().isEmpty());
-    QCOMPARE(resultsTable->item(0, 1)->toolTip(), resultsTable->item(0, 1)->text());
+    QCOMPARE(inspectorFieldCount(panel), 1);
+    QLabel* errorLabel = inspectorFieldLabel(panel, QStringLiteral("错误"));
+    QVERIFY2(errorLabel != nullptr, "Failure must render a readable error field");
+    QVERIFY(!errorLabel->text().isEmpty());
+    QVERIFY2(errorLabel->wordWrap(), "Long error text must wrap inside the result card");
+    QCOMPARE(errorLabel->toolTip(), errorLabel->text());
 }
 
 void TestModuleInspectorPanel::testSetDirtyShowsRerunHint() {
@@ -320,20 +331,18 @@ void TestModuleInspectorPanel::testSetDirtyShowsRerunHint() {
     QVERIFY2(dirtyDot != nullptr, "Dirty state should expose a small color dot in the header");
     QVERIFY2(dirtyDot->isVisibleTo(&panel), "Dirty state dot should be visible when module is dirty");
 
-    // Results table should NOT contain a hint row (no duplication)
-    QTableWidget* resultsTable = panel.findChild<QTableWidget*>("InspectorResultsTable");
-    QVERIFY(resultsTable != nullptr);
-    QCOMPARE(resultsTable->rowCount(), 0);
+    // 结果卡片不应重复提示「重新运行」（标题栏色点已经承担该语义）
+    QCOMPARE(inspectorFieldCount(panel), 0);
 
     bool foundHint = false;
-    for (int i = 0; i < resultsTable->rowCount(); ++i) {
-        QTableWidgetItem* item = resultsTable->item(i, 1);
-        if (item && item->text().contains(QStringLiteral("重新运行"))) {
+    const QList<QLabel*> resultLabels = panel.findChildren<QLabel*>();
+    for (QLabel* label : resultLabels) {
+        if (label->text().contains(QStringLiteral("重新运行"))) {
             foundHint = true;
             break;
         }
     }
-    QVERIFY2(!foundHint, "Dirty state should not duplicate hint in results table");
+    QVERIFY2(!foundHint, "Dirty state should not duplicate hint in result cards");
 
     // Clear dirty state should hide the dot
     panel.setDirty(false);

@@ -40,6 +40,7 @@
 class QDialog;
 class QMessageBox;
 class QVBoxLayout;
+class QFrame;
 
 namespace DeepLux {
 class FlowCanvas;
@@ -55,6 +56,8 @@ class ModuleInspectorPanel;
 class SamAnnotatorDialog;
 class SystemParamView;
 class TopArcDecoration;
+class ProcessNodeDelegate;
+class LogLevelBadgeDelegate;
 class LoginDialog;
 class AgentSettingsDialog;
 class KnowledgeBaseDialog;
@@ -233,10 +236,11 @@ protected:
     // 流程执行时间和高亮
     QMap<QString, int> m_moduleExecutionTimes;         // 模块实例名 -> 执行时间(ms)
     QTreeWidgetItem* m_currentExecutingItem = nullptr; // 当前正在执行的项目
-    int m_currentExecutingIndex = 0;                   // 当前执行索引
-    ImageData m_flowInput;                             // 流程执行时的输入数据
-    int m_flowTotalTime = 0;                           // 总耗时
-    bool m_modulesNeedSync = true;                     // 流程树变化后才能重新同步到 RunEngine
+    QString m_currentExecutingName;  // 同上，供状态胶囊显示（不解引用可能已删除的 item）
+    int m_currentExecutingIndex = 0; // 当前执行索引
+    ImageData m_flowInput;           // 流程执行时的输入数据
+    int m_flowTotalTime = 0;         // 总耗时
+    bool m_modulesNeedSync = true;   // 流程树变化后才能重新同步到 RunEngine
 
     // 底部面板
     QDockWidget* m_logDock = nullptr;
@@ -256,6 +260,7 @@ protected:
     QLabel* m_projectLabel = nullptr;
     QWidget* m_processTabContent = nullptr;
     QLabel* m_runStatusLabel = nullptr;
+    QLabel* m_cameraStatusLabel = nullptr;
     QLabel* m_agentTokenLabel = nullptr; // §3.7 Agent token 用量
     QLabel* m_timeLabel = nullptr;
     // 最后导入的图像路径
@@ -304,6 +309,8 @@ protected:
 
     // 阶段 7: 流程树 data-role 高亮（替代 setBackground）
     void setProcessItemStatus(QTreeWidgetItem* item, const QString& status, const QString& timeText = QString());
+    /// 运行中的阶段文字（如「等待拾取 1/2」），与状态点分开写入右列。
+    void setProcessItemStageText(QTreeWidgetItem* item, const QString& text);
     // 阶段 7: 工具面板搜索
     void filterToolBox(const QString& text);
     // 阶段 7: 分类名称去除数字前缀
@@ -450,6 +457,22 @@ protected:
 
     // 流程树控制器
     ProcessTreeController* m_processTreeController = nullptr;
+
+    // 设计稿 v2.5 结构项：流程节点状态点/选中竖条、日志级别徽标（自绘委托）
+    ProcessNodeDelegate* m_processNodeDelegate = nullptr;
+    LogLevelBadgeDelegate* m_logLevelDelegate = nullptr;
+    void refreshItemDelegateThemes();
+    // 流程面板四态图例色点：全局 QSS 背景对该组 QLabel 不渲染，逐点写局部样式表
+    void refreshLegendDots();
+
+    // 设计稿 .runstate：工具栏右侧常驻运行状态胶囊（圆点 + 当前执行节点）
+    QFrame* m_runStateChip = nullptr;
+    QLabel* m_runStateDot = nullptr;
+    QLabel* m_runStateText = nullptr;
+    bool m_runStatePaused = false;
+    // 上一次写进色点的颜色，用来避免每次刷新都重设样式（会触发子树 repolish）
+    QString m_runStateDotColor;
+    void updateRunStateChip();
 
     // ===== 阶段 5: 参数编辑撤销栈 =====
     // 仅服务手动 UI 编辑的撤销栈（不合并 Agent 自己的撤销栈）

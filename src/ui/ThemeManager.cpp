@@ -206,7 +206,10 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
     s += QString("QTreeWidget::item:hover { background-color: %1; }").arg(treeHover);
     // P2: 工具箱和流程树使用不同的选中色
     s += QString("QTreeWidget#ToolBoxTree::item:selected { background-color: %1; color: %2; }").arg(treeHover, treeFg);
-    s += QString("QTreeWidget#ProcessTree::item:selected { background-color: %1; color: %2; }").arg(t.accent, onAccent);
+    // 设计稿 .node.sel：选中是主色淡底 + 主色文字 + 左侧 2px 竖条（竖条由 ProcessNodeDelegate 自绘）。
+    s += QString("QTreeWidget#ProcessTree::item:selected { background-color: %1; color: %2; }")
+             .arg(t.accentDim, t.accent);
+    s += QString("QTreeWidget#ProcessTree::item { padding-left: 0px; }");
 
     s += QString("QTableWidget { background-color: %1; alternate-background-color: %2; color: %3; border: none; "
                  "gridline-color: %4; font-size: %5; }")
@@ -243,6 +246,24 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
              .arg(toolBtnCheckedBg, toolBtnCheckedBorder);
     s += QString("QToolBar QToolButton:checked { background-color: %1; color: %2; border-color: %3; }")
              .arg(toolBtnCheckedBg, t.accent, toolBtnCheckedBorder);
+    // 设计稿 .tbtn.primary：运行是主操作，用实心运行色把它从一排次要按钮里区分出来。
+    s += QString("QToolBar#MainToolBar QToolButton#RunOnceButton { background-color: %1; color: %2; "
+                 "border: %3 solid %1; font-weight: 600; padding: 4px 14px; }")
+             .arg(t.runBtnBg, t.runBtnFg, borderW);
+    s += QString("QToolBar#MainToolBar QToolButton#RunOnceButton:hover { background-color: %1; border-color: %1; }")
+             .arg(t.runBtnHover);
+    s += QString("QToolBar#MainToolBar QToolButton#RunOnceButton:pressed { background-color: %1; border-color: %1; }")
+             .arg(t.runBtnBg);
+    s += QString("QToolBar#MainToolBar QToolButton#RunOnceButton:disabled { background-color: %1; color: %2; "
+                 "border-color: %3; }")
+             .arg(t.raised, t.text3, t.border);
+    // 设计稿 .runstate：圆角胶囊。高度固定后用一个足够大的半径得到完整半圆两端。
+    s += QString("QFrame#RunStateChip { background-color: %1; border: %2 solid %3; border-radius: 13px; "
+                 "min-height: 24px; max-height: 24px; }")
+             .arg(t.raised, borderW, t.border);
+    s += QString("QLabel#RunStateText { color: %1; font-size: %2; background: transparent; }")
+             .arg(t.text2, px(qMax(11, m.baseFontSize - 1)));
+    s += QString("QLabel#RunStateDot { background: transparent; }");
     s += QString("QToolBar#ViewportToolBar { background-color: transparent; border: none; spacing: 2px; padding: 0; }");
     s += QString("QToolBar#ViewportToolBar QToolButton { min-width: %1; max-width: %1; min-height: %1; "
                  "max-height: %1; padding: 0; }")
@@ -269,8 +290,8 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
                  "border-top: %4 solid %5; }")
              .arg(statusBg, statusFg, baseFont, borderW, menuBorder);
     s += QString("QStatusBar QLabel { padding: 0 %1; }").arg(baseSpacing);
-    s += QString("QLabel#RunStatusLabel, QLabel#UserStatusLabel, QLabel#TimeStatusLabel { "
-                 "border-left: %1 solid %2; min-height: 20px; }")
+    s += QString("QLabel#RunStatusLabel, QLabel#UserStatusLabel, QLabel#TimeStatusLabel, "
+                 "QLabel#CameraStatusLabel { border-left: %1 solid %2; min-height: 20px; }")
              .arg(borderW, menuBorder);
 
     s += QString("QWidget#AppBrandHeader { background-color: transparent; border-right: %1 solid %2; }")
@@ -420,13 +441,9 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
              .arg(t.panel, borderW, t.borderSoft);
     s += QString("QTableWidget#LogTable { font-family: %1; }").arg(ThemeManager::sansFamily());
 
-    // 流程面板四态图例：色点用 token 色，文案用次级文字色，二者同时编码状态。
-    const QString legendDot = QStringLiteral("min-width: 7px; max-width: 7px; min-height: 7px; "
-                                             "max-height: 7px; border-radius: 4px; background-color: %1;");
-    s += QString("QLabel#ProcessLegendDotSuccess { %1 }").arg(legendDot.arg(t.green));
-    s += QString("QLabel#ProcessLegendDotRunning { %1 }").arg(legendDot.arg(t.accent));
-    s += QString("QLabel#ProcessLegendDotFailure { %1 }").arg(legendDot.arg(t.red));
-    s += QString("QLabel#ProcessLegendDotIdle { %1 }").arg(legendDot.arg(t.text3));
+    // 流程面板四态图例：文案用次级文字色；色点的颜色由 MainWindow::refreshLegendDots()
+    // 逐点写局部样式表 —— 这几个 QLabel 的全局背景规则实测不渲染（QSS 里
+    // QLabel#ProcessLegendDot* 从未画出底色），改用与 RunStateDot 相同的局部路径。
     s += QString("QLabel#ProcessLegendText { color: %1; font-size: %2px; }")
              .arg(t.text2, QString::number(m.baseFontSize - 1));
 

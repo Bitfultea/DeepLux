@@ -119,6 +119,13 @@ public:
                                     const std::function<bool(const QString&)>& overwriteConfirmationProvider = {},
                                     bool fallbackToImageWhenFramebufferUnavailable = false);
 
+    /**
+     * @brief 设置画布左下读数条的判定徽标（设计稿 .vp-read 的 OK/NG 徽标）。
+     *
+     * 只有调用方拿到真实的模块判定时才会调用；传空字符串表示隐藏徽标，绝不显示推断结论。
+     */
+    void setReadoutVerdict(const QString& text, bool ok);
+
 signals:
     void viewportClosed(const QString& viewportId);
     void titleChanged(const QString& viewportId, const QString& title);
@@ -131,6 +138,9 @@ signals:
     void point3DWorldClicked(double x, double y, double z);
     void contentWidgetCreated(QWidget* widget); // 高: 延迟创建的子控件通知
 
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 private slots:
     void onCloseClicked();
     void onZoomIn();
@@ -140,6 +150,7 @@ private slots:
     void onToggleView();
     void onSaveSnapshot();
     void updateZoomLabel(double factor);
+    void onCursorMoved(const QPointF& imagePoint);
 
 private:
     void advanceContentGeneration();
@@ -151,6 +162,12 @@ private:
     void updateToolbarState();
     void setImageWidgetImage(const QImage& image, bool preserveView = false);
     void clearImageWidget();
+    void setupCanvasOverlays();
+    void layoutCanvasOverlays();
+    void updateCanvasStatus();
+    void updateReadoutOverlay();
+    void updateMetaOverlay();
+    void updateFrameRate();
 
     QString m_viewportId;
     QString m_title;
@@ -162,6 +179,23 @@ private:
     HImageWidget* m_imageWidget;
     Viewport3DContent* m_3dContent;
     QToolBar* m_toolbar;
+
+    // 画布浮层（设计稿 .vp-tools / .vp-meta / .vp-read / .vp-status）
+    QLabel* m_viewportMeta = nullptr;
+    QWidget* m_viewportReadout = nullptr;
+    QLabel* m_readoutValueLabel = nullptr;
+    QLabel* m_readoutVerdictLabel = nullptr;
+    QWidget* m_viewportStatus = nullptr;
+    QLabel* m_statusZoomLabel = nullptr;
+    QLabel* m_statusCursorLabel = nullptr;
+    QLabel* m_statusGrayLabel = nullptr;
+    QLabel* m_statusFpsLabel = nullptr;
+
+    QPointF m_lastImagePoint;
+    bool m_hasCursorPoint = false;
+    qint64 m_fpsWindowStartMs = 0;
+    int m_fpsWindowFrames = 0;
+    double m_currentFps = 0.0;
 
     QAction* m_fitWindowAction;
     QAction* m_actualSizeAction;

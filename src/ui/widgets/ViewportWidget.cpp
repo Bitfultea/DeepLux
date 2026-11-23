@@ -168,19 +168,20 @@ void ViewportWidget::setupUi() {
     m_toolbar->addAction(m_closeAction);
     connect(m_closeAction, &QAction::triggered, this, &ViewportWidget::onCloseClicked);
 
-    titleLayout->addWidget(m_toolbar);
-
     // Add title bar to main layout
     mainLayout->addWidget(titleBarWidget);
     mainLayout->setStretch(0, 0);
+
     // HImageWidget for image display (2D mode)
+    // 设计稿 v2.5：工具条不再是标题栏里的横排，而是画布右上角的浮动条（.vp-tools）。
+    // 图像控件必须直接挂在视口自己的布局里（既有契约：布局里要能找到 imageWidget），
+    // 浮层因此改为视口的直接子控件、按图像区域手动定位并 raise 到图像之上。
     m_imageWidget = new HImageWidget();
-    m_imageWidget->setStyleSheet(R"(
-        background-color: #1a1a1a;
-        border: none;
-    )");
+    m_imageWidget->setStyleSheet(QStringLiteral("background-color: #12151a; border: none;"));
     mainLayout->addWidget(m_imageWidget);
+
     mainLayout->setStretch(1, 1);
+    setupCanvasOverlays();
 
     // Forward 2D image clicks for coordinate picking
     connect(m_imageWidget, &HImageWidget::imageClicked, this, [this](const QPointF& point) {
@@ -200,6 +201,10 @@ void ViewportWidget::setupUi() {
         m_imageCoordinateProvenance = m_imageWidget->coordinateProvenance();
         switchTo2D();
         m_contentInfoLabel->setText(tr("%1 × %2").arg(image.width()).arg(image.height()));
+        updateFrameRate();
+        updateMetaOverlay();
+        updateReadoutOverlay();
+        updateCanvasStatus();
         emit imageDisplayed();
         updateToggleAction();
     });
@@ -213,9 +218,14 @@ void ViewportWidget::setupUi() {
         m_hasCachedCloud = false;
         m_imageCoordinateProvenance = ImageCoordinateProvenance();
         m_contentInfoLabel->clear();
+        m_hasCursorPoint = false;
+        updateMetaOverlay();
+        updateReadoutOverlay();
+        updateCanvasStatus();
         updateToggleAction();
     });
     connect(m_imageWidget, &HImageWidget::zoomChanged, this, &ViewportWidget::updateZoomLabel);
+    connect(m_imageWidget, &HImageWidget::mouseMoved, this, &ViewportWidget::onCursorMoved);
     updateToolbarState();
 }
 
@@ -223,10 +233,241 @@ void ViewportWidget::createActions() {
     // Actions are created in setupUi() and connections made there
 }
 
+void ViewportWidget::setupCanvasOverlays() {
+    if (!m_imageWidget) {
+        return;
+    }
+    const LayoutMetrics metrics = ThemeManager::layoutMetrics();
+
+    // ---- 浮动工具条 .vp-tools：从标题栏横排搬到画布右上角 ----
+    m_toolbar->setParent(this);
+    m_toolbar->setObjectName(QStringLiteral("ViewportToolBar"));
+    m_toolbar->setIconSize(QSize(18, 18));
+    m_toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    m_toolbar->setMovable(false);
+    m_toolbar->setFloatable(false);
+    m_toolbar->adjustSize();
+    m_toolbar->show();
+
+    // ---- CAM 元信息 .vp-meta：左上角两行富文本 ----
+    // 用单个 QLabel 承载两行：嵌套 layout 的浮层在未显示时 sizeHint 会塌成空块，
+    // 单 QLabel 的 sizeHint 只取决于文本，尺寸天然可靠。
+    m_viewportMeta = new QLabel(this);
+    m_viewportMeta->setObjectName(QStringLiteral("ViewportMetaOverlay"));
+    m_viewportMeta->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_viewportMeta->setTextFormat(Qt::RichText);
+    m_viewportMeta->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+
+    // ---- 读数条 .vp-read：左下角 ----
+    m_viewportReadout = new QWidget(this);
+    m_viewportReadout->setObjectName(QStringLiteral("ViewportReadoutOverlay"));
+    m_viewportReadout->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    QHBoxLayout* readoutLayout = new QHBoxLayout(m_viewportReadout);
+    readoutLayout->setContentsMargins(9, 5, 9, 5);
+    readoutLayout->setSpacing(10);
+    readoutLayout->setSizeConstraint(QLayout::SetFixedSize);
+    m_readoutValueLabel = new QLabel(m_viewportReadout);
+    m_readoutValueLabel->setObjectName(QStringLiteral("ViewportReadoutValue"));
+    m_readoutVerdictLabel = new QLabel(m_viewportReadout);
+    m_readoutVerdictLabel->setObjectName(QStringLiteral("ViewportReadoutVerdict"));
+    m_readoutVerdictLabel->hide();
+    readoutLayout->addWidget(m_readoutValueLabel);
+    readoutLayout->addWidget(m_readoutVerdictLabel);
+    m_viewportReadout->hide(); // 没有真实测量结果时不占位
+
+    // ---- 底部状态条 .vp-status ----
+    m_viewportStatus = new QWidget(this);
+    m_viewportStatus->setObjectName(QStringLiteral("ViewportStatusBar"));
+    m_viewportStatus->setFixedHeight(27);
+    QHBoxLayout* statusLayout = new QHBoxLayout(m_viewportStatus);
+    statusLayout->setContentsMargins(12, 0, 12, 0);
+    statusLayout->setSpacing(16);
+    m_statusZoomLabel = new QLabel(m_viewportStatus);
+    m_statusCursorLabel = new QLabel(m_viewportStatus);
+    m_statusGrayLabel = new QLabel(m_viewportStatus);
+    m_statusFpsLabel = new QLabel(m_viewportStatus);
+    QLabel* statusItems[] = {m_statusZoomLabel, m_statusCursorLabel, m_statusGrayLabel, m_statusFpsLabel};
+    for (QLabel* label : statusItems) {
+        label->setObjectName(QStringLiteral("ViewportStatusItem"));
+        label->setFont(QFont(ThemeManager::monoFamily(), qMax(10, metrics.baseFontSize - 2)));
+    }
+    statusLayout->addWidget(m_statusZoomLabel);
+    statusLayout->addWidget(m_statusCursorLabel);
+    statusLayout->addWidget(m_statusGrayLabel);
+    statusLayout->addStretch();
+    statusLayout->addWidget(m_statusFpsLabel);
+    if (QVBoxLayout* mainLayout = qobject_cast<QVBoxLayout*>(layout())) {
+        mainLayout->addWidget(m_viewportStatus);
+        mainLayout->setStretch(2, 0);
+    }
+
+    m_imageWidget->installEventFilter(this);
+
+    updateMetaOverlay();
+    updateCanvasStatus();
+    layoutCanvasOverlays();
+}
+
+void ViewportWidget::layoutCanvasOverlays() {
+    if (!m_imageWidget) {
+        return;
+    }
+    // 浮层与图像同为视口的直接子控件，直接用图像控件在本控件内的几何当画布区域。
+    const QRect area = m_imageWidget->geometry();
+    const int edge = 12;
+
+    if (m_toolbar && m_toolbar->isVisible()) {
+        const QSize hint = m_toolbar->sizeHint();
+        const int width = qMin(hint.width(), qMax(1, area.width() - 2 * edge));
+        m_toolbar->setGeometry(area.right() - edge - width + 1, area.top() + edge, width, hint.height());
+        m_toolbar->raise();
+    }
+    // 浮层用 sizeHint 定尺寸：adjustSize() 在 layout 尚未 activate 时会得到 0 尺寸，
+    // 表现为画布左上角只剩一个空色块。
+    if (m_viewportMeta) {
+        // 尺寸由 SetFixedSize 布局约束维护，这里只摆位置。
+        m_viewportMeta->move(area.left() + 16, area.top() + 14);
+        m_viewportMeta->raise();
+    }
+    if (m_viewportReadout && m_viewportReadout->isVisible()) {
+        m_viewportReadout->move(area.left() + 16, area.bottom() - 14 - m_viewportReadout->height() + 1);
+        m_viewportReadout->raise();
+    }
+}
+
+bool ViewportWidget::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == m_imageWidget && event->type() == QEvent::Resize) {
+        layoutCanvasOverlays();
+    }
+    if (watched == m_imageWidget && event->type() == QEvent::Show) {
+        layoutCanvasOverlays();
+    }
+    return QFrame::eventFilter(watched, event);
+}
+
+void ViewportWidget::updateMetaOverlay() {
+    if (!m_viewportMeta) {
+        return;
+    }
+    // 颜色写在 HTML 里：富文本默认取 widget palette，QSS 的 color 在这条路径上不参与
+    // 富文本上色，浅色主题下会退化成深字压深底。token 仍取恒深的 canvas 一组。
+    const ThemeTokens canvasTokens = ThemeManager::tokens(true);
+    const QString cameraName = m_title.toHtmlEscaped();
+    QString sizeText = tr("无图像");
+    if (m_imageWidget && m_imageWidget->hasImage()) {
+        sizeText = QStringLiteral("%1 × %2").arg(m_imageWidget->imageWidth()).arg(m_imageWidget->imageHeight());
+    }
+    m_viewportMeta->setText(QStringLiteral("<span style=\"color:%1\"><b>%2</b></span><br>"
+                                           "<span style=\"color:%3\">%4</span>")
+                                .arg(canvasTokens.text1, cameraName, canvasTokens.text2, sizeText));
+    m_viewportMeta->adjustSize();
+}
+
+void ViewportWidget::updateReadoutOverlay() {
+    if (!m_viewportReadout || !m_readoutValueLabel) {
+        return;
+    }
+    // 读数只取画面上真实存在的测量标注，绝不按设计稿示例值编造数字。
+    QString label;
+    if (m_imageWidget) {
+        const QList<MeasurementOverlayLine> lines = m_imageWidget->measurementLines();
+        for (const MeasurementOverlayLine& line : lines) {
+            if (!line.label.trimmed().isEmpty()) {
+                label = line.label.trimmed();
+                break;
+            }
+        }
+    }
+    if (label.isEmpty()) {
+        m_viewportReadout->hide();
+    } else {
+        m_readoutValueLabel->setText(label);
+        m_viewportReadout->show();
+    }
+    layoutCanvasOverlays();
+}
+
+void ViewportWidget::setReadoutVerdict(const QString& text, bool ok) {
+    if (!m_readoutVerdictLabel || !m_viewportReadout) {
+        return;
+    }
+    if (text.isEmpty()) {
+        m_readoutVerdictLabel->clear();
+        m_readoutVerdictLabel->hide();
+        return;
+    }
+    const ThemeTokens canvasTokens = ThemeManager::tokens(true);
+    const QString fg = ok ? canvasTokens.green : canvasTokens.red;
+    m_readoutVerdictLabel->setText(text);
+    m_readoutVerdictLabel->setStyleSheet(
+        QStringLiteral("color: %1; border: 1px solid %1; border-radius: %2px; padding: 1px 7px; font-size: 11px;")
+            .arg(fg, QString::number(ThemeManager::layoutMetrics().badgeRadius)));
+    m_readoutVerdictLabel->show();
+    m_viewportReadout->show();
+    layoutCanvasOverlays();
+}
+
+void ViewportWidget::updateFrameRate() {
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (m_fpsWindowStartMs <= 0) {
+        m_fpsWindowStartMs = now;
+        m_fpsWindowFrames = 0;
+        return;
+    }
+    ++m_fpsWindowFrames;
+    const qint64 elapsed = now - m_fpsWindowStartMs;
+    if (elapsed >= 1000) {
+        m_currentFps = static_cast<double>(m_fpsWindowFrames) * 1000.0 / static_cast<double>(elapsed);
+        m_fpsWindowStartMs = now;
+        m_fpsWindowFrames = 0;
+    }
+    updateCanvasStatus();
+}
+
+void ViewportWidget::updateCanvasStatus() {
+    if (!m_statusZoomLabel) {
+        return;
+    }
+    const double zoom = m_imageWidget ? m_imageWidget->zoom() : 1.0;
+    m_statusZoomLabel->setText(tr("缩放 %1%").arg(qRound(zoom * 100.0)));
+
+    if (m_hasCursorPoint) {
+        m_statusCursorLabel->setText(
+            QStringLiteral("X %1  Y %2").arg(qRound(m_lastImagePoint.x())).arg(qRound(m_lastImagePoint.y())));
+    } else {
+        m_statusCursorLabel->setText(QStringLiteral("X —  Y —"));
+    }
+
+    bool grayShown = false;
+    if (m_hasCursorPoint && m_imageWidget && m_imageWidget->hasImage()) {
+        const QImage image = m_imageWidget->currentImage();
+        const int x = qRound(m_lastImagePoint.x());
+        const int y = qRound(m_lastImagePoint.y());
+        if (x >= 0 && y >= 0 && x < image.width() && y < image.height()) {
+            const QColor pixel = image.pixelColor(x, y);
+            const int gray = image.isGrayscale() ? pixel.red() : qGray(pixel.rgb());
+            m_statusGrayLabel->setText(tr("灰度 %1").arg(gray));
+            grayShown = true;
+        }
+    }
+    if (!grayShown) {
+        m_statusGrayLabel->setText(tr("灰度 —"));
+    }
+
+    m_statusFpsLabel->setText(tr("帧率 %1 fps").arg(QString::number(m_currentFps, 'f', 1)));
+}
+
+void ViewportWidget::onCursorMoved(const QPointF& imagePoint) {
+    m_lastImagePoint = imagePoint;
+    m_hasCursorPoint = true;
+    updateCanvasStatus();
+}
+
 void ViewportWidget::setTitle(const QString& title) {
     if (m_title != title) {
         m_title = title;
         m_titleBar->setText(title);
+        updateMetaOverlay();
         emit titleChanged(m_viewportId, title);
     }
 }
@@ -408,13 +649,17 @@ void ViewportWidget::ensure3DContent() {
     emit contentWidgetCreated(m_3dContent);
 
     // Keep both renderers in the layout; hidden widgets do not consume layout space.
-    QVBoxLayout* layout = qobject_cast<QVBoxLayout*>(this->layout());
-    if (layout && m_imageWidget) {
-        int index = layout->indexOf(m_imageWidget);
+    // 3D 渲染器必须与 2D 图像处在同一个布局里（视口外层布局），否则会与图像并列，
+    // 尺寸被挤成 0；插到图像原来的位置以保持图像/3D 的上下顺序不变。
+    QVBoxLayout* viewportLayout = qobject_cast<QVBoxLayout*>(layout());
+    if (viewportLayout && m_imageWidget) {
+        int index = viewportLayout->indexOf(m_imageWidget);
         if (index >= 0) {
             m_imageWidget->hide();
-            layout->insertWidget(index, m_3dContent, 1);
+            viewportLayout->insertWidget(index, m_3dContent, 1);
             m_3dContent->show();
+            // 3D 控件晚于浮层创建，必须重新抬升浮层，否则浮条/读数会被 3D 画面盖住。
+            layoutCanvasOverlays();
         }
     }
 }
@@ -476,6 +721,8 @@ void ViewportWidget::updateToolbarState() {
     m_actualSizeAction->setEnabled(canZoom);
     m_contentSeparatorAction->setVisible(imageMode || cloudMode || m_toggleViewAction->isVisible());
     m_snapshotAction->setEnabled(m_hasCachedImage || m_hasCachedCloud);
+    // 浮层工具条的按钮会随 2D/3D 增删，宽度变了要重新贴合画布右上角。
+    layoutCanvasOverlays();
 }
 
 void ViewportWidget::zoomIn() {
@@ -526,6 +773,7 @@ void ViewportWidget::onActualSize() {
 
 void ViewportWidget::updateZoomLabel(double factor) {
     m_zoomLabel->setText(tr("%1%").arg(qRound(factor * 100.0)));
+    updateCanvasStatus();
 }
 
 void ViewportWidget::onSaveSnapshot() {
@@ -634,16 +882,38 @@ void ViewportWidget::applyTheme(bool isDark) {
 
     const ThemeTokens tokens = ThemeManager::tokens(isDark);
     const LayoutMetrics metrics = ThemeManager::layoutMetrics();
+    // 画布两主题恒深，所以画布上的浮层配色固定取深色 token，浅色主题下也不会变白。
+    const ThemeTokens canvasTokens = ThemeManager::tokens(true);
+    const QString borderWidth = QString::number(metrics.borderWidth);
+    const QString controlRadius = QString::number(metrics.controlRadius);
 
     // 设计稿 v2.5：画布两主题恒深 #12151a，浮条/读数不随浅色主题变白。
     QPalette imagePalette = m_imageWidget->palette();
     imagePalette.setColor(QPalette::Window, QColor(tokens.canvas));
     m_imageWidget->setPalette(imagePalette);
 
-    setStyleSheet(QString("ViewportWidget { background-color: %1; border: none; }"
-                          "QWidget#ViewportTitleBar { background-color: %2; border: none; "
-                          "border-bottom: %3px solid %4; }")
-                      .arg(tokens.canvas, tokens.panel, QString::number(metrics.borderWidth), tokens.borderSoft));
+    QString viewportStyle =
+        QString("ViewportWidget { background-color: %1; border: none; }"
+                "QWidget#ViewportTitleBar { background-color: %2; border: none; border-bottom: %3px solid %4; }")
+            .arg(tokens.canvas, tokens.panel, borderWidth, tokens.borderSoft);
+    // 浮层：设计稿 .vp-meta / .vp-read / .vp-tools 的深色半透明底 + 1px 描边 + 控件圆角。
+    viewportStyle +=
+        QString("QWidget#ViewportMetaOverlay, QWidget#ViewportReadoutOverlay, QToolBar#ViewportToolBar { "
+                "background-color: %1; border: 1px solid %2; border-radius: %3px; }"
+                "QToolBar#ViewportToolBar { padding: 2px; spacing: 2px; }"
+                "QToolBar#ViewportToolBar::separator { background-color: %2; width: 1px; margin: 5px 3px; }")
+            .arg(canvasTokens.toolOverlayBg, canvasTokens.border, controlRadius);
+    viewportStyle += QString("QLabel#ViewportMetaOverlay { color: %3; font-family: %2; font-size: 11px; "
+                             "padding: 5px 10px; }"
+                             "QLabel#ViewportReadoutValue { color: %1; font-family: %2; font-size: 12px; "
+                             "background: transparent; }"
+                             "QLabel#ViewportZoomLabel { color: %3; font-family: %2; background: transparent; "
+                             "border: none; min-width: 40px; }")
+                         .arg(canvasTokens.text1, ThemeManager::monoFamily(), canvasTokens.text2);
+    viewportStyle += QString("QWidget#ViewportStatusBar { background-color: %1; border-top: 1px solid %2; }"
+                             "QLabel#ViewportStatusItem { color: %3; background: transparent; }")
+                         .arg(tokens.panel, tokens.borderSoft, tokens.text2);
+    setStyleSheet(viewportStyle);
     m_titleBar->setStyleSheet(QString("QLabel { color: %1; font-size: %2px; font-weight: 600; "
                                       "background-color: transparent; }")
                                   .arg(tokens.text1, QString::number(metrics.headerFontSize)));
