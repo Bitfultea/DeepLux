@@ -140,6 +140,10 @@ signals:
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
+    // 布局收敛后重新摆放画布浮层：只在子控件 Resize 上定位会用到布局前的陈旧几何，
+    // 浮动工具条会被算到画布左上角去。
+    void resizeEvent(QResizeEvent* event) override;
+    void showEvent(QShowEvent* event) override;
 
 private slots:
     void onCloseClicked();

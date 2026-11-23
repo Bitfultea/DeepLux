@@ -312,13 +312,23 @@ void ViewportWidget::layoutCanvasOverlays() {
     if (!m_imageWidget) {
         return;
     }
-    // 浮层与图像同为视口的直接子控件，直接用图像控件在本控件内的几何当画布区域。
-    const QRect area = m_imageWidget->geometry();
+    // 画布区域取「当前可见的内容控件」的几何：2D 时是图像控件，3D 时是渲染器。
+    // 浮层本身挂在视口下而不是图像控件下 —— 3D 模式会隐藏图像控件，
+    // 挂在其下会连浮动条/读数一起消失。
+    QRect area = rect();
+    if (m_imageWidget && m_imageWidget->isVisible()) {
+        area = m_imageWidget->geometry();
+    } else if (m_3dContent && m_3dContent->isVisible()) {
+        area = m_3dContent->geometry();
+    }
     const int edge = 12;
 
     if (m_toolbar && m_toolbar->isVisible()) {
+        // 宽度不能只认 sizeHint：浮条里的缩放标签有 minimumWidth，
+        // sizeHint 偏小时会把标签压成几条横线。取两者的较大值再按画布宽度收敛。
         const QSize hint = m_toolbar->sizeHint();
-        const int width = qMin(hint.width(), qMax(1, area.width() - 2 * edge));
+        const int needWidth = qMax(hint.width(), m_toolbar->minimumSizeHint().width());
+        const int width = qMin(needWidth, qMax(1, area.width() - 2 * edge));
         m_toolbar->setGeometry(area.right() - edge - width + 1, area.top() + edge, width, hint.height());
         m_toolbar->raise();
     }
@@ -333,6 +343,23 @@ void ViewportWidget::layoutCanvasOverlays() {
         m_viewportReadout->move(area.left() + 16, area.bottom() - 14 - m_viewportReadout->height() + 1);
         m_viewportReadout->raise();
     }
+}
+
+void ViewportWidget::resizeEvent(QResizeEvent* event) {
+    QFrame::resizeEvent(event);
+    // 先把布局跑到稳态，再按最终几何摆浮层；否则读到的是上一轮的尺寸。
+    if (QLayout* mainLayout = layout()) {
+        mainLayout->activate();
+    }
+    layoutCanvasOverlays();
+}
+
+void ViewportWidget::showEvent(QShowEvent* event) {
+    QFrame::showEvent(event);
+    if (QLayout* mainLayout = layout()) {
+        mainLayout->activate();
+    }
+    layoutCanvasOverlays();
 }
 
 bool ViewportWidget::eventFilter(QObject* watched, QEvent* event) {
@@ -906,10 +933,14 @@ void ViewportWidget::applyTheme(bool isDark) {
     viewportStyle += QString("QLabel#ViewportMetaOverlay { color: %3; font-family: %2; font-size: 11px; "
                              "padding: 5px 10px; }"
                              "QLabel#ViewportReadoutValue { color: %1; font-family: %2; font-size: 12px; "
-                             "background: transparent; }"
-                             "QLabel#ViewportZoomLabel { color: %3; font-family: %2; background: transparent; "
-                             "border: none; min-width: 40px; }")
+                             "background: transparent; }")
                          .arg(canvasTokens.text1, ThemeManager::monoFamily(), canvasTokens.text2);
+    // 缩放标签直接给局部样式表：浮层现在是图像控件的子控件，图像控件自己也有样式表，
+    // 全局/祖先规则在这条链上优先级不稳定，实测浅色主题下会退回深字压深底。
+    if (m_zoomLabel) {
+        m_zoomLabel->setStyleSheet(
+            QString("color: %1; background: transparent; border: none; min-width: 40px;").arg(canvasTokens.text1));
+    }
     viewportStyle += QString("QWidget#ViewportStatusBar { background-color: %1; border-top: 1px solid %2; }"
                              "QLabel#ViewportStatusItem { color: %3; background: transparent; }")
                          .arg(tokens.panel, tokens.borderSoft, tokens.text2);
