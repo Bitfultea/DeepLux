@@ -48,6 +48,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSemaphore>
+#include <QSet>
 #include <QSignalSpy>
 #include <QSplitter>
 #include <QStatusBar>
@@ -865,6 +866,7 @@ private slots:
     void testAgentSaveActiveSamSessionAsNewFile();
     void testAgentOpenActiveSamSession();
     void testToolBoxSearchFiltersItemsAndRestoresOnClear();
+    void testToolBoxCategoriesAndIconColorsAreConsistent();
     void testQuickModeRunsCurrentFlowOnce();
     void testOpenProjectPathLoadsAndSyncsProject();
     void testProcessTreeDoubleClickOpensInspectorParams();
@@ -934,6 +936,7 @@ private slots:
     void testMeasurementOverlayReadsFrameSnapshotNotLiveOutput();
     void testCloseInspectorDoesNotAutoExpand();
     void testDeleteModuleClearsInspector();
+    void testDeletingLastFlowModuleClears3DViewport();
     void testOldAdvancedConfigDialogStillUsable();
     void testCropImageAdvancedConfigDialogGuardsInvalidEdit();
     void testNarrowWindowToolPanelRestored();
@@ -16871,6 +16874,50 @@ void TestMainWindow::testToolBoxSearchFiltersItemsAndRestoresOnClear() {
     QVERIFY(!imageCategory->isHidden());
 }
 
+void TestMainWindow::testToolBoxCategoriesAndIconColorsAreConsistent() {
+    MainWindow window;
+    auto* toolTree = window.findChild<QTreeWidget*>(QStringLiteral("ToolBoxTree"));
+    QVERIFY(toolTree != nullptr);
+
+    const auto findPluginItem = [toolTree](const QString& pluginId) {
+        for (QTreeWidgetItemIterator it(toolTree); *it; ++it) {
+            if ((*it)->data(0, Qt::UserRole + 1).toString() == pluginId)
+                return *it;
+        }
+        return static_cast<QTreeWidgetItem*>(nullptr);
+    };
+    const auto checkCategoryAndColor = [&](const QString& pluginId, const QString& category) {
+        QTreeWidgetItem* item = findPluginItem(pluginId);
+        QVERIFY(item != nullptr);
+        QVERIFY(item->parent() != nullptr);
+        QCOMPARE(item->parent()->data(0, Qt::UserRole + 4).toString(), category);
+        const QColor categoryColor = item->parent()->icon(0).pixmap(32, 32).toImage().pixelColor(5, 5);
+        const QColor itemColor = item->icon(0).pixmap(32, 32).toImage().pixelColor(5, 5);
+        QCOMPARE(itemColor, categoryColor);
+    };
+
+    checkCategoryAndColor(QStringLiteral("ColorRecognition"), QStringLiteral("detection"));
+    checkCategoryAndColor(QStringLiteral("Matching"), QStringLiteral("alignment"));
+    checkCategoryAndColor(QStringLiteral("MeasureLine"), QStringLiteral("geometry"));
+    checkCategoryAndColor(QStringLiteral("FitEllipse"), QStringLiteral("relation"));
+    checkCategoryAndColor(QStringLiteral("SamPredict"), QStringLiteral("deep_learning"));
+    checkCategoryAndColor(QStringLiteral("LoadPointCloud"), QStringLiteral("3d"));
+    checkCategoryAndColor(QStringLiteral("DirectShow Camera"), QStringLiteral("camera"));
+
+    QSet<QString> listedPlugins;
+    for (int i = 0; i < toolTree->topLevelItemCount(); ++i) {
+        QTreeWidgetItem* category = toolTree->topLevelItem(i);
+        for (int j = 0; j < category->childCount(); ++j) {
+            QTreeWidgetItem* item = category->child(j);
+            const QString pluginId = item->data(0, Qt::UserRole + 1).toString();
+            QVERIFY2(!listedPlugins.contains(pluginId), qPrintable(pluginId));
+            listedPlugins.insert(pluginId);
+            QCOMPARE(item->icon(0).pixmap(32, 32).toImage().pixelColor(5, 5),
+                     category->icon(0).pixmap(32, 32).toImage().pixelColor(5, 5));
+        }
+    }
+}
+
 void TestMainWindow::testQuickModeRunsCurrentFlowOnce() {
     QVERIFY(UserManager::instance().login(QStringLiteral("developer"), QString()));
     MainWindow window;
@@ -20200,6 +20247,34 @@ void TestMainWindow::testDeleteModuleClearsInspector() {
 
     // Tree should reflect the deletion
     QCOMPARE(processTree->topLevelItemCount(), 0);
+}
+
+void TestMainWindow::testDeletingLastFlowModuleClears3DViewport() {
+    MainWindow window;
+    Project* project = ProjectManager::instance().newProject();
+    QVERIFY(project != nullptr);
+
+    ModuleInstance instance;
+    instance.id = QStringLiteral("clear_last_3d");
+    instance.moduleId = QStringLiteral("OutputProbe");
+    instance.name = QStringLiteral("Clear Last 3D Test");
+    project->addModule(instance);
+    QCoreApplication::processEvents();
+
+    ViewportWidget* viewport = window.findChild<ViewportWidget*>();
+    QVERIFY(viewport != nullptr);
+    PointCloudData cloud;
+    cloud.points = {{0.0, 0.0, 0.0}, {1.0, 0.0, 1.0}};
+    DisplayData cloudData;
+    cloudData.variant() = cloud;
+    viewport->displayData(cloudData);
+    QVERIFY(viewport->hasCachedPointCloud());
+
+    project->removeModule(instance.id);
+    QCoreApplication::processEvents();
+
+    QVERIFY(!viewport->hasCachedPointCloud());
+    QVERIFY(!viewport->hasCachedImage());
 }
 
 void TestMainWindow::testOldAdvancedConfigDialogStillUsable() {

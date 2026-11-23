@@ -654,8 +654,8 @@ QColor ModuleIconProvider::colorForCategory(const QString& category) const {
     return QColor("#6B7280");
 }
 
-QIcon ModuleIconProvider::iconFor(const QString& moduleId, const QString& category) {
-    const QString key = moduleId + "/" + category;
+QIcon ModuleIconProvider::iconFor(const QString& moduleId, const QString& category, const QString& colorCategory) {
+    const QString key = moduleId + "/" + category + "/" + colorCategory;
     if (m_cache.contains(key))
         return m_cache[key];
 
@@ -666,7 +666,7 @@ QIcon ModuleIconProvider::iconFor(const QString& moduleId, const QString& catego
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
 
-    const QString domain = normalizedDomainFor(moduleId, category);
+    const QString domain = colorCategory.isEmpty() ? normalizedDomainFor(moduleId, category) : colorCategory;
     const QColor bg = colorForCategory(domain);
     p.setBrush(bg);
     p.setPen(QPen(bg.darker(112), 1.0));

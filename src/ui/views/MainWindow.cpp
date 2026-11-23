@@ -1617,14 +1617,18 @@ void MainWindow::setupMainLayout() {
         QTreeWidgetItem* item = new QTreeWidgetItem(tree, QStringList(displayText));
         item->setData(0, Qt::UserRole, "category");
         item->setData(0, Qt::UserRole + 3, text);
+        item->setData(0, Qt::UserRole + 4, category);
         item->setFlags(item->flags() & ~Qt::ItemIsDragEnabled);
         item->setIcon(0, ModuleIconProvider::instance().iconFor(category, category));
         return item;
     };
 
-    // 工具分类（使用 createCategoryItem 禁用拖拽）
-    QTreeWidgetItem* commonItem = createCategoryItem(m_toolBoxTree, tr("00 - 常用工具"), "common");
-    commonItem->setExpanded(true);
+    // 工具箱分类是图标颜色与插件归属的统一依据。
+    QTreeWidgetItem* cameraItem = createCategoryItem(m_toolBoxTree, tr("00 - 相机驱动"), "camera");
+    cameraItem->setExpanded(true);
+    addToolBoxItem(cameraItem, tr("DirectShow 相机"), "DirectShow Camera");
+    addToolBoxItem(cameraItem, tr("海康相机"), "Hikvision Camera");
+    addToolBoxItem(cameraItem, tr("Video4Linux2 相机"), "Video4Linux2 Camera");
 
     QTreeWidgetItem* imgProcItem = createCategoryItem(m_toolBoxTree, tr("01 - 图像处理"), "image_processing");
     imgProcItem->setExpanded(false);
@@ -1632,42 +1636,46 @@ void MainWindow::setupMainLayout() {
     addToolBoxItem(imgProcItem, tr("保存图像"), "SaveImage");
     addToolBoxItem(imgProcItem, tr("显示图像"), "ShowImage");
     addToolBoxItem(imgProcItem, tr("图像预处理"), "PerProcessing");
-    addToolBoxItem(imgProcItem, tr("颜色识别"), "ColorRecognition");
-    addToolBoxItem(imgProcItem, tr("斑点分析"), "Blob");
+    addToolBoxItem(imgProcItem, tr("图像裁剪"), "CropImage");
     addToolBoxItem(imgProcItem, tr("内置图像操作"), "ImageScript");
     addToolBoxItem(imgProcItem, tr("拼图"), "JigsawPuzzle");
 
     QTreeWidgetItem* detectItem = createCategoryItem(m_toolBoxTree, tr("02 - 检测识别"), "detection");
     detectItem->setExpanded(false);
-    addToolBoxItem(detectItem, tr("模板匹配"), "Matching");
+    addToolBoxItem(detectItem, tr("颜色识别"), "ColorRecognition");
+    addToolBoxItem(detectItem, tr("斑点分析"), "Blob");
     addToolBoxItem(detectItem, tr("二维码识别"), "QRCode");
-    addToolBoxItem(detectItem, tr("缺陷检测"), "JiErHanDefectsDet");
+    addToolBoxItem(detectItem, tr("找圆"), "FindCircle");
 
     QTreeWidgetItem* geometryItem = createCategoryItem(m_toolBoxTree, tr("03 - 几何测量"), "geometry");
     geometryItem->setExpanded(false);
-    geometryItem->setData(0, Qt::UserRole, "category");
     addToolBoxItem(geometryItem, tr("距离测量 (点到点)"), "DistancePP");
     addToolBoxItem(geometryItem, tr("距离测量 (点到线)"), "DistancePL");
     addToolBoxItem(geometryItem, tr("线段距离"), "LinesDistance");
     addToolBoxItem(geometryItem, tr("测量矩形"), "MeasureRect");
     addToolBoxItem(geometryItem, tr("测量直线"), "MeasureLine");
+    addToolBoxItem(geometryItem, tr("测量圆"), "MeasureCircle");
     addToolBoxItem(geometryItem, tr("测量间隙"), "MeasureGap");
     addToolBoxItem(geometryItem, tr("测量输入"), "MeasurementInput");
-    addToolBoxItem(geometryItem, tr("自由曲面"), "FreeformSurface");
     addToolBoxItem(geometryItem, tr("点到平面距离"), "PointSurfaceDistance");
+    addToolBoxItem(geometryItem, tr("区域统计"), "RegionStats");
+    addToolBoxItem(geometryItem, tr("自由曲面"), "FreeformSurface");
 
-    QTreeWidgetItem* geoRelationItem = createCategoryItem(m_toolBoxTree, tr("04 - 几何关系"), "relation");
+    QTreeWidgetItem* geoRelationItem = createCategoryItem(m_toolBoxTree, tr("04 - 几何拟合"), "relation");
     geoRelationItem->setExpanded(false);
-    addToolBoxItem(geoRelationItem, tr("找圆"), "FindCircle");
     addToolBoxItem(geoRelationItem, tr("圆拟合"), "FitCircle");
+    addToolBoxItem(geoRelationItem, tr("椭圆拟合"), "FitEllipse");
     addToolBoxItem(geoRelationItem, tr("直线拟合"), "FitLine");
+    addToolBoxItem(geoRelationItem, tr("平面拟合"), "FitPlane");
 
     QTreeWidgetItem* calibItem = createCategoryItem(m_toolBoxTree, tr("05 - 坐标标定"), "calibration");
     calibItem->setExpanded(false);
     addToolBoxItem(calibItem, tr("N 点标定"), "NPointCalibration");
+    addToolBoxItem(calibItem, tr("坐标偏移"), "CalculateOffset");
 
     QTreeWidgetItem* alignItem = createCategoryItem(m_toolBoxTree, tr("06 - 对位工具"), "alignment");
     alignItem->setExpanded(false);
+    addToolBoxItem(alignItem, tr("模板匹配"), "Matching");
 
     QTreeWidgetItem* logicItem = createCategoryItem(m_toolBoxTree, tr("07 - 逻辑工具"), "logic");
     logicItem->setExpanded(false);
@@ -1684,30 +1692,35 @@ void MainWindow::setupMainLayout() {
     QTreeWidgetItem* systemItem = createCategoryItem(m_toolBoxTree, tr("08 - 系统工具"), "system");
     systemItem->setExpanded(false);
     addToolBoxItem(systemItem, tr("系统时间"), "SystemTime");
-    addToolBoxItem(systemItem, tr("文件夹操作"), "Folder");
-    addToolBoxItem(systemItem, tr("显示点"), "ShowPoint");
     addToolBoxItem(systemItem, tr("时间切片"), "TimeSlice");
+    addToolBoxItem(systemItem, tr("数据检查"), "DataCheck");
+    addToolBoxItem(systemItem, tr("显示数据"), "DisplayData");
 
     QTreeWidgetItem* varItem = createCategoryItem(m_toolBoxTree, tr("09 - 变量工具"), "variable");
     varItem->setExpanded(false);
     addToolBoxItem(varItem, tr("变量定义"), "VarDefine");
     addToolBoxItem(varItem, tr("变量设置"), "VarSet");
     addToolBoxItem(varItem, tr("数学运算"), "Math");
-    addToolBoxItem(varItem, tr("数据检查"), "DataCheck");
-    addToolBoxItem(varItem, tr("显示数据"), "DisplayData");
 
-    QTreeWidgetItem* fileCommItem = createCategoryItem(m_toolBoxTree, tr("10 - 文件通讯"), "file");
+    QTreeWidgetItem* fileCommItem = createCategoryItem(m_toolBoxTree, tr("10 - 文件操作"), "file");
     fileCommItem->setExpanded(false);
     addToolBoxItem(fileCommItem, tr("保存数据"), "SaveData");
     addToolBoxItem(fileCommItem, tr("表格输出"), "TableOutPut");
     addToolBoxItem(fileCommItem, tr("写入文本"), "WriteText");
+    addToolBoxItem(fileCommItem, tr("文件夹操作"), "Folder");
 
     QTreeWidgetItem* tool3DItem = createCategoryItem(m_toolBoxTree, tr("11 - 3D 工具"), "3d");
     tool3DItem->setExpanded(false);
     addToolBoxItem(tool3DItem, tr("加载点云"), "LoadPointCloud");
+    addToolBoxItem(tool3DItem, tr("3D 预处理"), "3DPreProcessing");
+    addToolBoxItem(tool3DItem, tr("显示点"), "ShowPoint");
+    addToolBoxItem(tool3DItem, tr("3D 间隙测量"), "GapMeasure3D");
 
     QTreeWidgetItem* dlItem = createCategoryItem(m_toolBoxTree, tr("12 - 深度学习"), "deep_learning");
     dlItem->setExpanded(false);
+    addToolBoxItem(dlItem, tr("SAM 分割"), "SamPredict");
+    addToolBoxItem(dlItem, tr("海尔汉缺陷检测"), "JiErHanDefectsDet");
+    addToolBoxItem(dlItem, tr("边缘缺陷检测"), "EdgeDefectDetection");
 
     QTreeWidgetItem* strItem = createCategoryItem(m_toolBoxTree, tr("13 - 字符串处理"), "string");
     strItem->setExpanded(false);
@@ -1859,8 +1872,11 @@ void MainWindow::setupMainLayout() {
     m_processTree->installEventFilter(this);
     connect(m_processTree, &QTreeWidget::itemClicked, this,
             [this](QTreeWidgetItem* item, int) { showProcessModuleOutput(item, true); });
-    connect(m_processTree, &QTreeWidget::currentItemChanged, this,
-            [this](QTreeWidgetItem* current, QTreeWidgetItem*) { showProcessModuleOutput(current); });
+    connect(m_processTree, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* current, QTreeWidgetItem*) {
+        if (QApplication::mouseButtons() & Qt::LeftButton)
+            return; // itemClicked handles mouse selection; avoid rendering the same output twice.
+        showProcessModuleOutput(current);
+    });
 
     // 创建流程树控制器
     m_processTreeController = new ProcessTreeController(m_processTree, this);
@@ -1905,6 +1921,17 @@ void MainWindow::setupMainLayout() {
             }
         }
         m_flowModules.remove(instanceId);
+        if (m_flowModules.isEmpty()) {
+            if (m_imageCoalescer) {
+                m_imageCoalescer->clearPending();
+            }
+            RunEngine::instance().clearLatestDisplayFrames();
+            m_hasDisplayFrame = false;
+            m_latestDisplayFrame = DisplayFrame();
+            if (ViewportWidget* viewport = primaryDataSourceViewport()) {
+                viewport->clearDisplay();
+            }
+        }
     });
     // Fix: 在模块删除前清空检查器和撤销栈
     connect(m_processTreeController, &ProcessTreeController::moduleBeingRemoved, this,
@@ -2626,7 +2653,8 @@ void MainWindow::addToolBoxItem(QTreeWidgetItem* parent, const QString& displayN
     const QString canonicalName = plugins.resolveModuleName(pluginName);
     const PluginInfo info = plugins.pluginInfo(canonicalName.isEmpty() ? pluginName : canonicalName);
     QTreeWidgetItem* item = new QTreeWidgetItem(parent, QStringList(text));
-    item->setIcon(0, ModuleIconProvider::instance().iconFor(pluginName, info.category));
+    item->setIcon(0, ModuleIconProvider::instance().iconFor(pluginName, info.category,
+                                                            parent->data(0, Qt::UserRole + 4).toString()));
     item->setToolTip(0, pluginName);
     item->setData(0, Qt::UserRole, "plugin");
     item->setData(0, Qt::UserRole + 1, pluginName);
@@ -2658,8 +2686,6 @@ void MainWindow::updateToolBoxPluginItem(const QString& pluginName) {
 
     const QString displayName = PluginManager::instance().moduleDisplayName(pluginName);
     const PluginInfo info = PluginManager::instance().pluginInfo(pluginName);
-    const QIcon icon = ModuleIconProvider::instance().iconFor(pluginName, info.category);
-
     for (QTreeWidgetItemIterator it(m_toolBoxTree); *it; ++it) {
         QTreeWidgetItem* item = *it;
         const QString itemName = item->data(0, Qt::UserRole + 1).toString();
@@ -2667,7 +2693,9 @@ void MainWindow::updateToolBoxPluginItem(const QString& pluginName) {
             (itemName == pluginName || PluginManager::instance().resolveModuleName(itemName) == pluginName ||
              item->data(0, Qt::UserRole + 2).toString() == info.id)) {
             item->setText(0, displayName);
-            item->setIcon(0, icon);
+            const QString colorCategory =
+                item->parent() ? item->parent()->data(0, Qt::UserRole + 4).toString() : QString();
+            item->setIcon(0, ModuleIconProvider::instance().iconFor(pluginName, info.category, colorCategory));
             item->setData(0, Qt::UserRole + 2, info.id);
             Qt::ItemFlags flags = item->flags();
             if (PluginManager::instance().resolveModuleName(info.id).isEmpty())
@@ -2680,32 +2708,47 @@ void MainWindow::updateToolBoxPluginItem(const QString& pluginName) {
         }
     }
 
-    // P1-1: 插件不在工具箱中时，按类别自动添加
+    // 未预置的插件按功能类别补入相应分组。
     static const QMap<QString, QString> categoryKeywords = {
-        {"image_processing", QStringLiteral("01 - 图像处理")},
-        {"detection", QStringLiteral("02 - 检测识别")},
-        {"geometry", QStringLiteral("03 - 几何测量")},
-        {"calibration", QStringLiteral("05 - 坐标标定")},
-        {"logic", QStringLiteral("07 - 逻辑工具")},
-        {"system", QStringLiteral("08 - 系统工具")},
-        {"variable", QStringLiteral("09 - 变量工具")},
-        {"communication", QStringLiteral("14 - 通信")},
-        {"file_comm", QStringLiteral("10 - 文件通讯")},
-        {"hymson3d", QStringLiteral("11 - 3D 工具")},
-        {"camera", QStringLiteral("00 - 常用工具")},
-        {"string", QStringLiteral("13 - 字符串处理")},
+        {"camera", QStringLiteral("camera")},
+        {"file_comm", QStringLiteral("file")},
+        {"hymson3d", QStringLiteral("3d")},
+        {"image_processing", QStringLiteral("image_processing")},
+        {"detection", QStringLiteral("detection")},
+        {"geometry", QStringLiteral("geometry")},
+        {"calibration", QStringLiteral("calibration")},
+        {"logic", QStringLiteral("logic")},
+        {"system", QStringLiteral("system")},
+        {"variable", QStringLiteral("variable")},
+        {"communication", QStringLiteral("communication")},
+        {"string", QStringLiteral("string")},
+        {"alignment", QStringLiteral("alignment")},
+        {"deep_learning", QStringLiteral("deep_learning")},
+        {"3d", QStringLiteral("3d")},
     };
-    const QString category = info.category.toLower();
+    QString category = info.category.toLower();
+    const QString module = pluginName.toLower();
+    if (module.contains("sam") || module.contains("edgedefect") || module.contains("jierhan"))
+        category = QStringLiteral("deep_learning");
+    else if (module.contains("matching"))
+        category = QStringLiteral("alignment");
+    else if (module.contains("pointcloud") || module.contains("3dpreprocessing") || module.contains("gapmeasure3d") ||
+             module.contains("showpoint"))
+        category = QStringLiteral("3d");
+    else if (module.contains("measure") || module.contains("distance") || module.contains("fit") ||
+             module.contains("surface") || module.contains("regionstats"))
+        category = QStringLiteral("geometry");
+    else if (module.contains("savedata") || module.contains("tableoutput") || module.contains("writetext") ||
+             module.contains("folder"))
+        category = QStringLiteral("file_comm");
+    else if (module.contains("camera"))
+        category = QStringLiteral("camera");
+
     for (auto it = categoryKeywords.constBegin(); it != categoryKeywords.constEnd(); ++it) {
         if (category.contains(it.key())) {
             for (int i = 0; i < m_toolBoxTree->topLevelItemCount(); ++i) {
                 QTreeWidgetItem* cat = m_toolBoxTree->topLevelItem(i);
-                // 用原始带前缀文本（UserRole+3）做匹配，显示文本已去除前缀
-                QString origText = cat->data(0, Qt::UserRole + 3).toString();
-                if (origText.isEmpty()) {
-                    origText = cat->text(0);
-                }
-                if (origText.startsWith(it.value().left(2))) {
+                if (cat->data(0, Qt::UserRole + 4).toString() == it.value()) {
                     addToolBoxItem(cat, displayName, pluginName);
                     return;
                 }

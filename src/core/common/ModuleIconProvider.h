@@ -20,9 +20,10 @@ public:
      * @brief 为指定模块获取或生成图标
      * @param moduleId 模块 ID（如 GrabImage）
      * @param category 模块分类（如 image_processing）
+     * @param colorCategory 可选的显示分组颜色；工具箱图标使用所在分组颜色
      * @return 32x32 的分类色图标
      */
-    QIcon iconFor(const QString& moduleId, const QString& category);
+    QIcon iconFor(const QString& moduleId, const QString& category, const QString& colorCategory = QString());
 
     /**
      * @brief 直接从 PNG 文件加载图标（回退方案）

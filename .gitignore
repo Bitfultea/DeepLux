@@ -61,12 +61,15 @@ DeepLux
 .claude/settings.local.json
 
 # Temporary files
+.Trash*
 *.tmp
 *.bak
 *.swp
 *~
 
 kimi*
+.workbuddy/
+docs/reports/weekly*
 2026-04-23-114723-this-session-is-being-continued-from-a-previous-co.txt
 docs/agent-chat-review-feedback.md
 make_debug/*
