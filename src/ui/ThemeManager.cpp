@@ -40,7 +40,7 @@ ThemeTokens ThemeManager::tokens(bool isDark) {
         t.brandTo = QStringLiteral("#1a2233");
         t.brandBorder = QStringLiteral("#3a4a6b");
         t.brandFg = QStringLiteral("#cfe0ff");
-        t.focusRing = QStringLiteral("#263143");
+        t.focusRing = t.accent;
         t.toolOverlayBg = QStringLiteral("rgba(24,28,35,.92)");
         t.toolOverlayFg = QStringLiteral("#9aa4b3");
     } else {
@@ -75,7 +75,7 @@ ThemeTokens ThemeManager::tokens(bool isDark) {
         t.brandTo = QStringLiteral("#dde6f6");
         t.brandBorder = QStringLiteral("#c9d8f2");
         t.brandFg = QStringLiteral("#2f4d86");
-        t.focusRing = QStringLiteral("#eaf0fb");
+        t.focusRing = t.accent;
         t.toolOverlayBg = QStringLiteral("rgba(24,28,35,.92)");
         t.toolOverlayFg = QStringLiteral("#9aa4b3");
     }

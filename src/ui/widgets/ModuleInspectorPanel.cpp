@@ -5,6 +5,7 @@
 #include "PropertyPanel.h"
 #include "core/geometry/MeasurementData.h"
 
+#include <QBrush>
 #include <QCheckBox>
 #include <QFont>
 #include <QGridLayout>
@@ -659,6 +660,57 @@ void ModuleInspectorPanel::refreshResults(const ImageData& output) {
         m_resultsTable->setItem(row, 1, valueItem);
         row++;
     }
+    // 公差与 OK/NG 只取模块真实数据：ui.parameters 中的规格参数当前值 + 输出中的 is_pass。
+    // 没有真实数据时两组都不显示，绝不编造公差范围。
+    const QJsonObject specParams = m_currentInfo.ui.value(QStringLiteral("parameters")).toObject();
+    QJsonObject currentParams;
+    if (m_currentModule) {
+        currentParams = m_currentModule->currentParams();
+    }
+    for (auto it = specParams.constBegin(); it != specParams.constEnd(); ++it) {
+        const QString key = it.key();
+        const QString lowered = key.toLower();
+        const bool isSpec = lowered.contains(QStringLiteral("spec")) || lowered.contains(QStringLiteral("tolerance")) ||
+                            key.contains(QStringLiteral("公差")) || key.contains(QStringLiteral("上限")) ||
+                            key.contains(QStringLiteral("下限"));
+        if (!isSpec || !currentParams.contains(key)) {
+            continue;
+        }
+        const QJsonValue value = currentParams.value(key);
+        if (!value.isDouble()) {
+            continue;
+        }
+        const QString label = it.value().toObject().value(QStringLiteral("label")).toString(key);
+        const QString toleranceText = QStringLiteral("≤ %1  %2").arg(QString::number(value.toDouble(), 'f', 3), label);
+        m_resultsTable->insertRow(row);
+        m_resultsTable->setItem(row, 0, new QTableWidgetItem(tr("公差")));
+        auto* toleranceItem = new QTableWidgetItem(toleranceText);
+        toleranceItem->setFont(QFont(ThemeManager::monoFamily(), ThemeManager::layoutMetrics().baseFontSize - 2));
+        toleranceItem->setForeground(QColor(tokens.text2));
+        toleranceItem->setToolTip(toleranceText);
+        m_resultsTable->setItem(row, 1, toleranceItem);
+        ++row;
+        break;
+    }
+
+    if (all.contains(QStringLiteral("is_pass"))) {
+        const bool pass = all.value(QStringLiteral("is_pass")).toBool();
+        const QString verdict = pass ? QStringLiteral("OK") : QStringLiteral("NG");
+        const QString verdictFg = pass ? tokens.green : tokens.red;
+        QColor verdictBg(verdictFg);
+        verdictBg.setAlphaF(0.14);
+        m_resultsTable->insertRow(row);
+        m_resultsTable->setItem(row, 0, new QTableWidgetItem(tr("判定")));
+        auto* verdictItem = new QTableWidgetItem(verdict);
+        verdictItem->setFont(QFont(ThemeManager::monoFamily(), ThemeManager::layoutMetrics().baseFontSize));
+        verdictItem->setForeground(QColor(verdictFg));
+        verdictItem->setBackground(QBrush(verdictBg));
+        verdictItem->setTextAlignment(Qt::AlignCenter);
+        verdictItem->setToolTip(verdict);
+        m_resultsTable->setItem(row, 1, verdictItem);
+        ++row;
+    }
+
     m_resultsTable->resizeRowsToContents();
 }
 
