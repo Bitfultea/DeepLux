@@ -20,6 +20,7 @@
 #include "../widgets/ModuleInspectorPanel.h"
 #include "../widgets/PluginDragPayload.h"
 #include "../widgets/TerminalWidget.h"
+#include "../widgets/TopArcDecoration.h"
 #include "../widgets/ViewportWidget.h"
 #include "CameraSetView.h"
 #include "CommunicationSetView.h"
@@ -83,6 +84,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFont>
 #include <QFormLayout>
 #include <QFrame>
 #include <QGroupBox>
@@ -1479,47 +1481,52 @@ void MainWindow::setupMenuBar() {
 }
 
 void MainWindow::setupToolBar() {
-    QToolBar* mainToolbar = addToolBar(tr("主工具栏"));
-    mainToolbar->setObjectName("MainToolBar");
-    mainToolbar->setMovable(false);
-    mainToolbar->setIconSize(QSize(24, 24));
-    mainToolbar->setFixedHeight(ThemeManager::layoutMetrics().toolbarHeight);
-    mainToolbar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_mainToolbar = addToolBar(tr("主工具栏"));
+    m_mainToolbar->setObjectName("MainToolBar");
+    m_mainToolbar->setMovable(false);
+    m_mainToolbar->setIconSize(QSize(24, 24));
+    m_mainToolbar->setFixedHeight(ThemeManager::layoutMetrics().toolbarHeight);
+    m_mainToolbar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
 
     // 文件操作
-    mainToolbar->addAction(AppIconProvider::icon(AppIconProvider::Icon::NewFile, 24, QColor("#2563EB")), tr("新建方案"),
-                           this, &MainWindow::onNewSolution);
-    mainToolbar->addAction(AppIconProvider::icon(AppIconProvider::Icon::OpenFolder, 24, QColor("#D97706")), tr("打开"),
-                           this, &MainWindow::onOpenProject);
-    mainToolbar->addAction(AppIconProvider::icon(AppIconProvider::Icon::Save, 24, QColor("#16a18a")), tr("保存"), this,
-                           &MainWindow::onSaveProject);
-    mainToolbar->addSeparator();
+    m_mainToolbar->addAction(AppIconProvider::icon(AppIconProvider::Icon::NewFile, 24, QColor("#2563EB")),
+                             tr("新建方案"), this, &MainWindow::onNewSolution);
+    m_mainToolbar->addAction(AppIconProvider::icon(AppIconProvider::Icon::OpenFolder, 24, QColor("#D97706")),
+                             tr("打开"), this, &MainWindow::onOpenProject);
+    m_mainToolbar->addAction(AppIconProvider::icon(AppIconProvider::Icon::Save, 24, QColor("#16a18a")), tr("保存"),
+                             this, &MainWindow::onSaveProject);
+    m_mainToolbar->addSeparator();
 
     // 运行控制
     QAction* runOnceAction =
-        mainToolbar->addAction(AppIconProvider::icon(AppIconProvider::Icon::Play, 24, QColor("#16A34A")),
-                               tr("单次运行"), this, &MainWindow::onRunOnce);
+        m_mainToolbar->addAction(AppIconProvider::icon(AppIconProvider::Icon::Play, 24, QColor("#16A34A")),
+                                 tr("单次运行"), this, &MainWindow::onRunOnce);
     runOnceAction->setObjectName(QStringLiteral("RunOnceAction"));
-    mainToolbar->addAction(AppIconProvider::icon(AppIconProvider::Icon::Step, 24, QColor("#0F766E")), tr("单步"), this,
-                           &MainWindow::onStepRun);
-    mainToolbar->addAction(AppIconProvider::icon(AppIconProvider::Icon::Cycle, 24, QColor("#2563EB")), tr("循环运行"),
-                           this, &MainWindow::onRunCycle);
-    mainToolbar->addAction(AppIconProvider::icon(AppIconProvider::Icon::Stop, 24, QColor("#DC2626")), tr("停止"), this,
-                           &MainWindow::onStop);
-    mainToolbar->addSeparator();
+    m_mainToolbar->addAction(AppIconProvider::icon(AppIconProvider::Icon::Step, 24, QColor("#0F766E")), tr("单步"),
+                             this, &MainWindow::onStepRun);
+    m_mainToolbar->addAction(AppIconProvider::icon(AppIconProvider::Icon::Cycle, 24, QColor("#2563EB")), tr("循环运行"),
+                             this, &MainWindow::onRunCycle);
+    m_mainToolbar->addAction(AppIconProvider::icon(AppIconProvider::Icon::Stop, 24, QColor("#DC2626")), tr("停止"),
+                             this, &MainWindow::onStop);
+    m_mainToolbar->addSeparator();
 
     // 快速测量（无需加入流程）
     m_quickMeasureAction =
-        mainToolbar->addAction(AppIconProvider::icon(AppIconProvider::Icon::Laser, 20, QColor("#0891B2")),
-                               tr("快速测量"), this, &MainWindow::onQuickMeasure);
+        m_mainToolbar->addAction(AppIconProvider::icon(AppIconProvider::Icon::Laser, 20, QColor("#0891B2")),
+                                 tr("快速测量"), this, &MainWindow::onQuickMeasure);
     m_quickMeasureAction->setCheckable(true);
     m_quickMeasureAction->setShortcut(QKeySequence(Qt::Key_M));
-    // mainToolbar->addSeparator();
+    // m_mainToolbar->addSeparator();
 
     // 快速标注（SAM）
-    mainToolbar->addAction(AppIconProvider::icon(AppIconProvider::Icon::Design, 20, QColor("#7C3AED")), tr("快速标注"),
-                           this, &MainWindow::onQuickAnnotate);
+    m_mainToolbar->addAction(AppIconProvider::icon(AppIconProvider::Icon::Design, 20, QColor("#7C3AED")),
+                             tr("快速标注"), this, &MainWindow::onQuickAnnotate);
     // 方案列表和主题切换保留在菜单中，避免低频命令挤占主工具栏。
+
+    // 顶栏两端外卷弧：透明、鼠标穿透，几何由 updateTopArcGeometry() 统一维护。
+    m_topArcDecoration = new TopArcDecoration(this);
+    m_topArcDecoration->setObjectName(QStringLiteral("TopArcDecoration"));
+    m_topArcDecoration->setTheme(ThemeManager::tokens(m_isDarkTheme), ThemeManager::layoutMetrics());
 }
 
 void MainWindow::setupStatusBar() {
@@ -6608,19 +6615,18 @@ void MainWindow::applyTheme() {
     setStyleSheet(ThemeManager::styleSheet(m_isDarkTheme));
 
     // 更新自定义标题栏样式
-    const ThemePalette pal = ThemeManager::palette(m_isDarkTheme);
+    const ThemeTokens tokens = ThemeManager::tokens(m_isDarkTheme);
+    const LayoutMetrics metrics = ThemeManager::layoutMetrics();
 
     if (m_toolBoxDock && m_toolBoxDock->titleBarWidget()) {
         m_toolBoxDock->titleBarWidget()->setStyleSheet(QString());
     }
     if (m_logDock && m_logDock->titleBarWidget()) {
-        m_logDock->titleBarWidget()->setStyleSheet(
-            QString("background-color: %1; border: none; border-bottom: 1px solid %2;")
-                .arg(pal.bgColor, pal.borderColor));
-        QLabel* label = m_logDock->titleBarWidget()->findChild<QLabel*>();
-        if (label)
-            label->setStyleSheet(
-                QString("QLabel { color: %1; font-weight: 600; font-size: 14px; }").arg(pal.textColor));
+        // 交给全局 token QSS，避免浅色主题下残留深色标题栏。
+        m_logDock->titleBarWidget()->setStyleSheet(QString());
+        if (QLabel* label = m_logDock->titleBarWidget()->findChild<QLabel*>()) {
+            label->setStyleSheet(QString());
+        }
     }
 
     // Tree widget 样式由 ThemeManager 统一管理，不再局部覆盖
@@ -6664,26 +6670,23 @@ void MainWindow::applyTheme() {
         m_logTable->setFrameShape(QFrame::NoFrame);
         m_logTable->setStyleSheet(
             QString("QTableWidget#LogTable { background-color: %1; color: %2; border: none; outline: none; "
-                    "gridline-color: %3; font-size: 13px; }"
+                    "gridline-color: %3; font-size: %4px; font-family: %5; }"
                     "QTableWidget#LogTable::item { border-bottom: 1px solid %3; }"
-                    "QTableWidget#LogTable::item:selected { background-color: #0078d7; color: #ffffff; }"
-                    "QHeaderView::section { background-color: %4; color: %2; padding: 5px; border: none; "
-                    "border-bottom: 1px solid %3; font-size: 13px; }"
-                    "QTableCornerButton::section { background-color: %4; border: none; }")
-                .arg(pal.logTableBg, pal.logTextColor, pal.logLineColor, pal.logHeaderBg));
+                    "QTableWidget#LogTable::item:selected { background-color: %6; color: %7; }"
+                    "QHeaderView::section { background-color: %8; color: %2; padding: 5px; border: none; "
+                    "border-bottom: 1px solid %3; font-size: %4px; }"
+                    "QTableCornerButton::section { background-color: %8; border: none; }")
+                .arg(tokens.panel, tokens.text1, tokens.borderSoft, QString::number(metrics.baseFontSize),
+                     ThemeManager::sansFamily(), tokens.accent, m_isDarkTheme ? tokens.page : QStringLiteral("#ffffff"),
+                     tokens.raised));
     }
 
     if (m_processTabWidget) {
         m_processTabWidget->setStyleSheet(QString());
     }
     if (m_logTerminalTabs) {
-        m_logTerminalTabs->setStyleSheet(
-            QString("QTabWidget::pane { border: none; background-color: %1; padding: 0px; margin: 0px; }"
-                    "QTabBar::tab { background-color: %2; color: %3; font-size: 13px; font-weight: 500;"
-                    "  min-height: 26px; padding: 3px 10px; border: none; margin-right: 1px; }"
-                    "QTabBar::tab:selected { background-color: %1; color: %4; }"
-                    "QTabBar::tab:hover:!selected { background-color: %5; }")
-                .arg(pal.logTabPaneBg, pal.logTabBg, pal.logTabFg, pal.logTabSelFg, pal.logTabHoverBg));
+        // 统一走全局 QSS 的圆角选中底 + 主色文字规则。
+        m_logTerminalTabs->setStyleSheet(QString());
     }
 
     // 更新 DisplayManager 中的 Viewport 样式
@@ -6703,9 +6706,9 @@ void MainWindow::applyTheme() {
 
     // 更新 Terminal 主题颜色
     if (m_terminalWidget) {
-        QColor termFg = m_isDarkTheme ? QColor("#d4d4d4") : QColor("#212121");
-        QColor termBg = m_isDarkTheme ? QColor("#1e1e1e") : QColor("#ffffff");
-        QColor termSel = m_isDarkTheme ? QColor("#264f78") : QColor("#b4d7ff");
+        const QColor termFg(tokens.text1);
+        const QColor termBg(tokens.panel);
+        const QColor termSel(tokens.focusRing);
         m_terminalWidget->setThemeColors(termFg, termBg, termSel);
     }
 
@@ -6722,6 +6725,22 @@ void MainWindow::applyTheme() {
     if (m_samAnnotatorDialog) {
         m_samAnnotatorDialog->applyTheme(m_isDarkTheme);
     }
+
+    if (m_topArcDecoration) {
+        m_topArcDecoration->setTheme(tokens, metrics);
+        updateTopArcGeometry();
+    }
+}
+
+void MainWindow::updateTopArcGeometry() {
+    if (!m_topArcDecoration || !m_mainToolbar) {
+        return;
+    }
+    const int bottomY = m_mainToolbar->mapTo(this, QPoint(0, m_mainToolbar->height())).y();
+    const int height = ThemeManager::layoutMetrics().arcRadius + 1;
+    m_topArcDecoration->setGeometry(0, bottomY, width(), height);
+    m_topArcDecoration->raise();
+    m_topArcDecoration->update();
 }
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event) {
@@ -7817,19 +7836,30 @@ void MainWindow::setProcessItemStatus(QTreeWidgetItem* item, const QString& stat
         m_flowCanvas->setNodeExecutionState(item->data(0, Qt::UserRole + 1).toString(), status, timeText);
     }
     // 创建彩色状态点图标
+    const ThemeTokens stateTokens = ThemeManager::tokens(m_isDarkTheme);
     QColor dotColor;
-    if (status == "running")
-        dotColor = QColor("#3B82F6"); // 蓝色
-    else if (status == "success")
-        dotColor = QColor("#22C55E"); // 绿色
-    else if (status == "failure")
-        dotColor = QColor("#EF4444"); // 红色
-    else if (status == "dirty")
-        dotColor = QColor("#F59E0B"); // 琥珀色
-    else if (status == "paused")
-        dotColor = QColor("#D97706"); // 深琥珀色（断点暂停）
-    else if (status == "skipped")
-        dotColor = QColor("#9CA3AF"); // 灰色（已跳过/已禁用）
+    QString statusText = status;
+    if (status == "running") {
+        dotColor = QColor(stateTokens.accent);
+        statusText = tr("运行中");
+    } else if (status == "success") {
+        dotColor = QColor(stateTokens.green);
+        statusText = tr("成功");
+    } else if (status == "failure") {
+        dotColor = QColor(stateTokens.red);
+        statusText = tr("失败");
+    } else if (status == "dirty") {
+        dotColor = QColor(stateTokens.amber);
+        statusText = tr("待更新");
+    } else if (status == "paused") {
+        dotColor = QColor(stateTokens.warn);
+        statusText = tr("已暂停");
+    } else if (status == "skipped") {
+        dotColor = QColor(stateTokens.text3);
+        statusText = tr("已跳过");
+    }
+    // 色点之外保留文字状态（tooltip），避免灰度下单一颜色承载状态。
+    item->setToolTip(0, statusText);
     if (dotColor.isValid()) {
         QPixmap pm(10, 10);
         pm.fill(Qt::transparent);
@@ -7845,6 +7875,7 @@ void MainWindow::setProcessItemStatus(QTreeWidgetItem* item, const QString& stat
     if (!timeText.isEmpty()) {
         item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
         item->setText(1, timeText);
+        item->setFont(1, QFont(ThemeManager::monoFamily(), ThemeManager::layoutMetrics().baseFontSize - 2));
     }
 }
 
@@ -8570,6 +8601,7 @@ void MainWindow::showEvent(QShowEvent* event) {
     if (m_imageCoalescer && FlowExecutionService::instance().isActive()) {
         m_imageCoalescer->forceFlush();
     }
+    updateTopArcGeometry();
 }
 
 void MainWindow::hideEvent(QHideEvent* event) {
@@ -8601,6 +8633,7 @@ void MainWindow::resizeEvent(QResizeEvent* event) {
     }
     // 窗口宽度变化时判断是否需要切换检查器模式
     adaptInspectorLayout();
+    updateTopArcGeometry();
 }
 
 void MainWindow::displayImage(const ImageData& image, const QString& label, const QString& moduleId, int delayMs) {
@@ -9503,16 +9536,24 @@ void MainWindow::onLogAdded(const LogEntry& entry) {
 
     // 时间
     QTableWidgetItem* timeItem = new QTableWidgetItem(entry.timestamp.toString("hh:mm:ss.zzz"));
-    timeItem->setForeground(QColor("#888888"));
+    const ThemeTokens logTokens = ThemeManager::tokens(m_isDarkTheme);
+    timeItem->setForeground(QColor(logTokens.text3));
+    timeItem->setFont(QFont(ThemeManager::monoFamily(), ThemeManager::layoutMetrics().baseFontSize - 2));
     m_logTable->setItem(row, 0, timeItem);
 
-    // 级别
+    // 级别：彩色徽标 + 文字级别名，不只依赖颜色。
     QString levelStr = Logger::levelToString(entry.level);
     QTableWidgetItem* levelItem = new QTableWidgetItem(levelStr);
-    levelItem->setForeground(QColor(entry.level == LogLevel::Error     ? "#e94560"
-                                    : entry.level == LogLevel::Warning ? "#f39c12"
-                                    : entry.level == LogLevel::Success ? "#27ae60"
-                                                                       : "#3498db"));
+    const QString levelFg = entry.level == LogLevel::Error     ? logTokens.red
+                            : entry.level == LogLevel::Warning ? logTokens.warn
+                            : entry.level == LogLevel::Success ? logTokens.green
+                                                               : logTokens.accent;
+    levelItem->setForeground(QColor(levelFg));
+    QColor levelBg(levelFg);
+    levelBg.setAlphaF(0.14);
+    levelItem->setBackground(QBrush(levelBg));
+    levelItem->setFont(QFont(ThemeManager::monoFamily(), ThemeManager::layoutMetrics().baseFontSize - 3));
+    levelItem->setTextAlignment(Qt::AlignCenter);
     m_logTable->setItem(row, 1, levelItem);
 
     // 消息

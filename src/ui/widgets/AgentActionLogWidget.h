@@ -48,6 +48,7 @@ private:
     QPushButton* m_clearButton = nullptr;
 
     QList<AgentActionLogEntry> m_entries;
+    bool m_isDarkTheme = false;
 };
 
 } // namespace DeepLux

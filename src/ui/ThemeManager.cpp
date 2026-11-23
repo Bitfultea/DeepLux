@@ -106,194 +106,93 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
     const QString headerFont = px(m.headerFontSize);
     const QString borderW = px(m.borderWidth);
     const QString splitterW = px(m.splitterHandleWidth);
+    const QString focusW = px(m.focusWidth);
+    const QString controlRadius = px(m.controlRadius);
+    const QString badgeRadius = px(m.badgeRadius);
+    const QString panelRadius = px(m.panelRadius);
     const QString baseSpacing = px(m.baseSpacing);
     const QString toolbarContentHeight = px(m.toolbarHeight - m.borderWidth);
 
-    // 深色 / 浅色色组
-    QString mainWindowBg, splitterBg;
-    QString dockBg, dockTitleBg, dockTitleFg, dockTitleBorder, dockTitleHover;
-    QString treeBg, treeFg, treeHover;
-    QString tableBg, tableFg, tableItemBorder;
-    QString headerBg, headerFg;
-    QString scrollBg, scrollHandle, scrollHandleHover;
-    QString toolBarBg, toolBarBorder;
-    QString toolBtnFg, toolBtnHoverBg, toolBtnHoverBorder, toolBtnCheckedBg, toolBtnCheckedBorder;
-    QString menuBarBg, menuBarFg, menuBg, menuFg, menuSelBg, menuSelFg, menuBorder;
-    QString statusBg, statusFg;
-    QString btnBg, btnFg, btnHoverBg, btnDisabledBg, btnDisabledFg;
-    QString inputBg, inputFg, inputBorder;
-    QString splitterHandleMainBg;
-    QString splitterHandleTopBg, splitterHandleTopLeftBorder, splitterHandleTopRightBorder;
-    QString splitterHandleVerBg, splitterHandleVerTopBorder, splitterHandleVerBottomBorder;
-    QString processPanelBg, processPanelRightBorder;
-    QString imageDisplayBg, imageDisplayLeftBorder;
-    QString logDockBorderTop;
-    QString labelFg, scrollAreaBg, frameBg;
-    QString dialogBg, groupBoxBorder, tableAltBg;
-    QString tabPaneBg, tabBarBg;
-    QString tabBarTabBg, tabBarTabFg, tabBarTabSelBg, tabBarTabHoverBg;
-    QString inspectorPanelBg, inspectorHeaderBg, inspectorHeaderFg, inspectorHeaderBorder;
-    QString inspectorEmptyFg;
-    QString inspectorTabSelBg, inspectorTabHoverBg;
+    // 所有色值唯一来源：设计稿 v2.5 的 token 真源。
+    const ThemeTokens t = ThemeManager::tokens(isDark);
+    const QString onAccent = isDark ? t.page : QStringLiteral("#ffffff");
 
-    if (isDark) {
-        mainWindowBg = "#1e1e1e";
-        splitterBg = "#1e1e1e";
-        dockBg = "#252525";
-        dockTitleBg = "#2d2d2d";
-        dockTitleFg = "#ffffff";
-        dockTitleBorder = "#444444";
-        dockTitleHover = "#333333";
-        treeBg = "#252525";
-        treeFg = "#ffffff";
-        treeHover = "#3a3a3a";
-        tableBg = "#252525";
-        tableFg = "#ffffff";
-        tableItemBorder = "#333";
-        headerBg = "#333333";
-        headerFg = "#ffffff";
-        scrollBg = "#252525";
-        scrollHandle = "#555555";
-        scrollHandleHover = "#666666";
-        toolBarBg = "#252525";
-        toolBarBorder = "#444444";
-        toolBtnFg = "#ffffff";
-        toolBtnHoverBg = "#3a3a3a";
-        toolBtnHoverBorder = "#555555";
-        toolBtnCheckedBg = "#0e7490";
-        toolBtnCheckedBorder = "#06b6d4";
-        menuBarBg = "#252525";
-        menuBarFg = "#ffffff";
-        menuBg = "#252525";
-        menuFg = "#ffffff";
-        menuSelBg = "#0078d7";
-        menuSelFg = "#ffffff";
-        menuBorder = "#333";
-        statusBg = "#252525";
-        statusFg = "#ffffff";
-        btnBg = "#0078d7";
-        btnFg = "white";
-        btnHoverBg = "#1e8ad6";
-        btnDisabledBg = "#555555";
-        btnDisabledFg = "#999999";
-        inputBg = "#333333";
-        inputFg = "white";
-        inputBorder = "#555";
-        splitterHandleMainBg = "#1e1e1e";
-        splitterHandleTopBg = "#30363d";
-        splitterHandleTopLeftBorder = "#3f4750";
-        splitterHandleTopRightBorder = "#252b31";
-        splitterHandleVerBg = "#30363d";
-        splitterHandleVerTopBorder = "#3f4750";
-        splitterHandleVerBottomBorder = "#252b31";
-        processPanelBg = "#252525";
-        processPanelRightBorder = "#3b4148";
-        imageDisplayBg = "#1e1e1e";
-        imageDisplayLeftBorder = "#3b4148";
-        logDockBorderTop = "#3b4148";
-        labelFg = "#ffffff";
-        scrollAreaBg = "#252525";
-        frameBg = "transparent";
-        dialogBg = "#252525";
-        groupBoxBorder = "#444444";
-        tableAltBg = "#2d2d2d";
-        tabPaneBg = "#252525";
-        tabBarBg = "#252525";
-        tabBarTabBg = "#333333";
-        tabBarTabFg = "#ffffff";
-        tabBarTabSelBg = "#444444";
-        tabBarTabHoverBg = "#3a3a3a";
-        inspectorPanelBg = "#252525";
-        inspectorHeaderBg = "#2d2d2d";
-        inspectorHeaderFg = "#ffffff";
-        inspectorHeaderBorder = "#3b4148";
-        inspectorEmptyFg = "#888888";
-        inspectorTabSelBg = "#444444";
-        inspectorTabHoverBg = "#3a3a3a";
-    } else {
-        mainWindowBg = "#f5f5f5";
-        splitterBg = "#f5f5f5";
-        dockBg = "#ffffff";
-        dockTitleBg = "#e8e8e8";
-        dockTitleFg = "#212121";
-        dockTitleBorder = "#cccccc";
-        dockTitleHover = "#d0d0d0";
-        treeBg = "#ffffff";
-        treeFg = "#212121";
-        treeHover = "#e5f3ff";
-        tableBg = "#ffffff";
-        tableFg = "#212121";
-        tableItemBorder = "#eeeeee";
-        headerBg = "#f0f0f0";
-        headerFg = "#212121";
-        scrollBg = "#f0f0f0";
-        scrollHandle = "#c0c0c0";
-        scrollHandleHover = "#a0a0a0";
-        toolBarBg = "#f8f8f8";
-        toolBarBorder = "#dddddd";
-        toolBtnFg = "#212121";
-        toolBtnHoverBg = "#e5f3ff";
-        toolBtnHoverBorder = "#0078d7";
-        toolBtnCheckedBg = "#CCEBF2";
-        toolBtnCheckedBorder = "#0891B2";
-        menuBarBg = "#f8f8f8";
-        menuBarFg = "#212121";
-        menuBg = "#ffffff";
-        menuFg = "#212121";
-        menuSelBg = "#0078d7";
-        menuSelFg = "#ffffff";
-        menuBorder = "#cccccc";
-        statusBg = "#f8f8f8";
-        statusFg = "#212121";
-        btnBg = "#0078d7";
-        btnFg = "white";
-        btnHoverBg = "#1e8ad6";
-        btnDisabledBg = "#cccccc";
-        btnDisabledFg = "#999999";
-        inputBg = "#ffffff";
-        inputFg = "#212121";
-        inputBorder = "#cccccc";
-        splitterHandleMainBg = "#f5f5f5";
-        splitterHandleTopBg = "#e4e8ed";
-        splitterHandleTopLeftBorder = "#d2d8e0";
-        splitterHandleTopRightBorder = "#f7f8fa";
-        splitterHandleVerBg = "#e4e8ed";
-        splitterHandleVerTopBorder = "#d2d8e0";
-        splitterHandleVerBottomBorder = "#f7f8fa";
-        processPanelBg = "#ffffff";
-        processPanelRightBorder = "#dce2e8";
-        imageDisplayBg = "#ffffff";
-        imageDisplayLeftBorder = "#dce2e8";
-        logDockBorderTop = "#dce2e8";
-        labelFg = "#212121";
-        scrollAreaBg = "#ffffff";
-        frameBg = "transparent";
-        dialogBg = "#ffffff";
-        groupBoxBorder = "#cccccc";
-        tableAltBg = "#f8f8f8";
-        tabPaneBg = "#ffffff";
-        tabBarBg = "#ffffff";
-        tabBarTabBg = "#e8e8e8";
-        tabBarTabFg = "#212121";
-        tabBarTabSelBg = "#f5f5f5";
-        tabBarTabHoverBg = "#d0d0d0";
-        inspectorPanelBg = "#ffffff";
-        inspectorHeaderBg = "#e8e8e8";
-        inspectorHeaderFg = "#212121";
-        inspectorHeaderBorder = "#dce2e8";
-        inspectorEmptyFg = "#666666";
-        inspectorTabSelBg = "#f5f5f5";
-        inspectorTabHoverBg = "#d0d0d0";
-    }
+    const QString mainWindowBg = t.page;
+    const QString splitterBg = t.workspace;
+    const QString dockBg = t.panel;
+    const QString dockTitleBg = t.panel;
+    const QString dockTitleFg = t.text1;
+    const QString dockTitleBorder = t.borderSoft;
+    const QString dockTitleHover = t.hover;
+    const QString treeBg = t.panel;
+    const QString treeFg = t.text1;
+    const QString treeHover = t.hover;
+    const QString tableBg = t.panel;
+    const QString tableFg = t.text1;
+    const QString tableItemBorder = t.borderSoft;
+    const QString headerBg = t.raised;
+    const QString headerFg = t.text2;
+    const QString scrollBg = t.workspace;
+    const QString scrollHandle = t.border;
+    const QString scrollHandleHover = t.hover;
+    const QString toolBarBg = t.panel;
+    const QString toolBarBorder = t.borderSoft;
+    const QString toolBtnFg = t.text2;
+    const QString toolBtnHoverBg = t.hover;
+    const QString toolBtnHoverBorder = t.accentBorder;
+    const QString toolBtnCheckedBg = t.accentDim;
+    const QString toolBtnCheckedBorder = t.accentBorder;
+    const QString menuBarBg = t.panel;
+    const QString menuBarFg = t.text1;
+    const QString menuBg = t.panel;
+    const QString menuFg = t.text1;
+    const QString menuSelBg = t.accent;
+    const QString menuSelFg = onAccent;
+    const QString menuBorder = t.borderSoft;
+    const QString statusBg = t.panel;
+    const QString statusFg = t.text2;
+    const QString btnBg = t.accent;
+    const QString btnFg = onAccent;
+    const QString btnHoverBg = t.accent;
+    const QString btnDisabledBg = t.raised;
+    const QString btnDisabledFg = t.text3;
+    const QString inputBg = t.raised;
+    const QString inputFg = t.text1;
+    const QString inputBorder = t.border;
+    const QString processPanelBg = t.panel;
+    const QString processPanelRightBorder = t.borderSoft;
+    const QString imageDisplayBg = t.canvas;
+    const QString imageDisplayLeftBorder = t.borderSoft;
+    const QString logDockBorderTop = t.borderSoft;
+    const QString labelFg = t.text1;
+    const QString scrollAreaBg = t.panel;
+    const QString frameBg = QStringLiteral("transparent");
+    const QString dialogBg = t.panel;
+    const QString groupBoxBorder = t.border;
+    const QString tableAltBg = t.hover;
+    const QString tabPaneBg = t.panel;
+    const QString tabBarBg = t.panel;
+    const QString tabBarTabBg = t.raised;
+    const QString tabBarTabFg = t.text2;
+    const QString tabBarTabSelBg = t.accentDim;
+    const QString tabBarTabHoverBg = t.hover;
+    const QString inspectorPanelBg = t.panel;
+    const QString inspectorHeaderBg = t.panel;
+    const QString inspectorHeaderFg = t.text1;
+    const QString inspectorHeaderBorder = t.borderSoft;
+    const QString inspectorEmptyFg = t.text3;
+    const QString inspectorTabSelBg = t.accentDim;
+    const QString inspectorTabHoverBg = t.hover;
 
     QString s;
     s.reserve(8000);
 
-    s +=
-        QString("QMainWindow { background-color: %1; color: %2; font-size: %3; }").arg(mainWindowBg, labelFg, baseFont);
-    s += QString("QWidget#MainContentWidget { background-color: %1; }").arg(mainWindowBg);
+    s += QString("QMainWindow { background-color: %1; color: %2; font-size: %3; font-family: %4; }")
+             .arg(mainWindowBg, labelFg, baseFont, ThemeManager::sansFamily());
+    s += QString("QWidget#MainContentWidget { background-color: %1; }").arg(splitterBg);
     s += QString("QSplitter#MainSplitter { background-color: %1; }").arg(splitterBg);
-    s += QString("QSplitter::handle { width: %1; }").arg(splitterW);
+    s += QString("QSplitter::handle { width: %1; height: %1; background-color: %2; border: none; margin: 0; }")
+             .arg(splitterW, splitterBg);
 
     s += QString("QDockWidget { background-color: %1; color: %2; border: none; }").arg(dockBg, labelFg);
     s += QString("QDockWidget::title { background-color: %1; color: %2; font-weight: bold; "
@@ -307,13 +206,13 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
     s += QString("QTreeWidget::item:hover { background-color: %1; }").arg(treeHover);
     // P2: 工具箱和流程树使用不同的选中色
     s += QString("QTreeWidget#ToolBoxTree::item:selected { background-color: %1; color: %2; }").arg(treeHover, treeFg);
-    s += "QTreeWidget#ProcessTree::item:selected { background-color: #0078d7; }";
+    s += QString("QTreeWidget#ProcessTree::item:selected { background-color: %1; color: %2; }").arg(t.accent, onAccent);
 
     s += QString("QTableWidget { background-color: %1; alternate-background-color: %2; color: %3; border: none; "
                  "gridline-color: %4; font-size: %5; }")
              .arg(tableBg, tableAltBg, tableFg, tableItemBorder, baseFont);
     s += QString("QTableWidget::item { border-bottom: %1 solid %2; }").arg(borderW, tableItemBorder);
-    s += "QTableWidget::item:selected { background-color: #0078d7; }";
+    s += QString("QTableWidget::item:selected { background-color: %1; color: %2; }").arg(t.accent, onAccent);
     s += QString("QHeaderView::section { background-color: %1; color: %2; padding: 5px; border: none; "
                  "font-size: %3; }")
              .arg(headerBg, headerFg, baseFont);
@@ -335,16 +234,15 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
     s += QString("QToolBar#MainToolBar { min-height: %1; max-height: %1; border-bottom: %2 solid %3; "
                  "padding: 0 8px; spacing: 4px; }")
              .arg(toolbarContentHeight, borderW, toolBarBorder);
-    s += QString(
-             "QToolBar QToolButton { background-color: transparent; color: %1; min-height: 34px; padding: 4px 8px 2px; "
-             "border: none; border-bottom: 2px solid transparent; }")
-             .arg(toolBtnFg);
-    s += QString("QToolBar QToolButton:hover { background-color: %1; border-bottom-color: %2; }")
+    s += QString("QToolBar QToolButton { background-color: transparent; color: %1; min-height: 34px; "
+                 "padding: 4px 8px; border: 1px solid transparent; border-radius: %2; }")
+             .arg(toolBtnFg, controlRadius);
+    s += QString("QToolBar QToolButton:hover { background-color: %1; border-color: %2; }")
              .arg(toolBtnHoverBg, toolBtnHoverBorder);
-    s += QString("QToolBar QToolButton:pressed { background-color: %1; border-bottom-color: %2; }")
+    s += QString("QToolBar QToolButton:pressed { background-color: %1; border-color: %2; }")
              .arg(toolBtnCheckedBg, toolBtnCheckedBorder);
-    s += QString("QToolBar QToolButton:checked { background-color: %1; color: #ffffff; border-bottom-color: %2; }")
-             .arg(toolBtnCheckedBg, toolBtnCheckedBorder);
+    s += QString("QToolBar QToolButton:checked { background-color: %1; color: %2; border-color: %3; }")
+             .arg(toolBtnCheckedBg, t.accent, toolBtnCheckedBorder);
     s += QString("QToolBar#ViewportToolBar { background-color: transparent; border: none; spacing: 2px; padding: 0; }");
     s += QString("QToolBar#ViewportToolBar QToolButton { min-width: %1; max-width: %1; min-height: %1; "
                  "max-height: %1; padding: 0; }")
@@ -358,8 +256,9 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
     s += QString("QLabel#ViewportContentInfo { color: %1; font-size: %2; padding-left: 6px; }")
              .arg(inspectorEmptyFg, baseFont);
 
-    s += QString("QMenuBar { background-color: %1; color: %2; min-height: 32px; border-bottom: %3 solid %4; }")
-             .arg(menuBarBg, menuBarFg, borderW, menuBorder);
+    s += QString("QMenuBar { background-color: %1; color: %2; min-height: 32px; border-bottom: %3 solid %4; "
+                 "font-family: %5; }")
+             .arg(menuBarBg, menuBarFg, borderW, menuBorder, ThemeManager::sansFamily());
     s += QString("QMenuBar::item { padding: 5px 8px; background: transparent; }");
     s += QString("QMenuBar::item:selected { background-color: %1; }").arg(treeHover);
     s += QString("QMenu { background-color: %1; color: %2; border: %3 solid %4; }")
@@ -384,27 +283,30 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
     s += QString("QLabel#ProjectBreadcrumbIcon { background-color: transparent; }");
 
     s += QString("QPushButton { background-color: %1; color: %2; min-height: %3; padding: 3px 12px; "
-                 "border: %4 solid transparent; border-radius: 4px; }")
-             .arg(btnBg, btnFg, px(m.controlHeight), borderW);
+                 "border: %4 solid transparent; border-radius: %5; }")
+             .arg(btnBg, btnFg, px(m.controlHeight), borderW, controlRadius);
     s += QString("QPushButton:hover { background-color: %1; }").arg(btnHoverBg);
     s += QString("QPushButton:disabled { background-color: %1; color: %2; }").arg(btnDisabledBg, btnDisabledFg);
 
     s += QString("QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { background-color: %1; color: %2; min-height: %3; "
-                 "border: %4 solid %5; border-radius: 4px; padding: 2px 6px; }")
-             .arg(inputBg, inputFg, px(m.controlHeight), borderW, inputBorder);
+                 "border: %4 solid %5; border-radius: %6; padding: 2px 6px; }")
+             .arg(inputBg, inputFg, px(m.controlHeight), borderW, inputBorder, controlRadius);
+    s += QString("QPushButton:focus, QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, "
+                 "QTextEdit:focus, QPlainTextEdit:focus, QTreeWidget:focus, QTableWidget:focus "
+                 "{ border: %1 solid %2; outline: none; }")
+             .arg(focusW, t.focusRing);
     s += QString("QDoubleSpinBox#ViewportPointSizeSpinBox { min-height: 26px; max-height: 26px; padding: 0 6px; }"
                  "QDoubleSpinBox#ViewportPointSizeSpinBox QLineEdit { min-height: 0; max-height: 24px; "
                  "padding: 0; border: none; background-color: transparent; }");
 
-    s += QString("QSplitter#MainSplitter::handle { background-color: %1; border: none; }").arg(splitterHandleMainBg);
-    s += QString("QSplitter#RightTopSplitter::handle:horizontal { background-color: %1; "
-                 "border-left: %2 solid %3; border-right: %2 solid %4; }")
-             .arg(splitterHandleTopBg, borderW, splitterHandleTopLeftBorder, splitterHandleTopRightBorder);
-    s += QString("QSplitter#RightSplitter::handle:vertical { background-color: %1; "
-                 "border-top: %2 solid %3; border-bottom: %2 solid %4; }")
-             .arg(splitterHandleVerBg, borderW, splitterHandleVerTopBorder, splitterHandleVerBottomBorder);
+    // 设计稿 v2.5：Splitter 不再有实心黑缝，统一为 6px workspace 色间隙。
+    s += QString("QSplitter#MainSplitter::handle, QSplitter#RightSplitter::handle, "
+                 "QSplitter#RightTopSplitter::handle { background-color: %1; border: none; }")
+             .arg(splitterBg);
 
-    s += QString("QWidget#ToolPanelWidget, QWidget#ProcessPanelWidget { background-color: %1; }").arg(processPanelBg);
+    s += QString("QWidget#ToolPanelWidget, QWidget#ProcessPanelWidget, QWidget#ModuleInspectorPanel, "
+                 "QWidget#ProcessTabContent { background-color: %1; border: %2 solid %3; border-radius: %4; }")
+             .arg(processPanelBg, borderW, t.border, panelRadius);
     s += QString("QWidget#ImageDisplayWidget { background-color: %1; }").arg(imageDisplayBg);
     s += QString("QDockWidget#LogDock { border-top: %1 solid %2; }").arg(borderW, logDockBorderTop);
     s += QString("QWidget#LogCornerActions { background-color: %1; }").arg(tabBarBg);
@@ -425,8 +327,8 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
     s += QString("QWidget#ProcessControlBar { background-color: %1; border-bottom: %2 solid %3; }")
              .arg(processPanelBg, borderW, processPanelRightBorder);
     s += QString("QWidget#ProcessControlBar QToolButton { color: %1; background-color: transparent; min-height: 30px; "
-                 "padding: 3px 3px; border: %2 solid transparent; border-radius: 4px; }")
-             .arg(toolBtnFg, borderW);
+                 "padding: 3px 3px; border: %2 solid transparent; border-radius: %3; }")
+             .arg(toolBtnFg, borderW, controlRadius);
     s += QString("QWidget#ProcessControlBar QToolButton:hover { background-color: %1; border-color: %2; }")
              .arg(toolBtnHoverBg, toolBtnHoverBorder);
     s += QString("QWidget#ProcessStatusBar { background-color: %1; border-top: %2 solid %3; }")
@@ -440,36 +342,36 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
     // 以 MainWindow 为 parent 的设置对话框（相机/通讯/硬件/Agent/全局变量等）自动继承，
     // 跟随主题切换；自带样式表的对话框（SAM 标注、插件高级配置）优先级更高，不受影响。
     s += QString("QDialog { background-color: %1; color: %2; font-size: %3; }").arg(dialogBg, labelFg, baseFont);
-    s += QString("QGroupBox { border: %1 solid %2; border-radius: 6px; margin-top: 10px; padding-top: 10px; "
-                 "color: %3; background-color: transparent; }")
-             .arg(borderW, groupBoxBorder, labelFg);
+    s += QString("QGroupBox { border: %1 solid %2; border-radius: %3; margin-top: 10px; padding-top: 10px; "
+                 "color: %4; background-color: transparent; }")
+             .arg(borderW, groupBoxBorder, controlRadius, labelFg);
     s += "QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 5px; }";
     s += QString("QCheckBox, QRadioButton { color: %1; background-color: transparent; spacing: 6px; }").arg(labelFg);
     s += QString("QComboBox QAbstractItemView { background-color: %1; color: %2; border: %3 solid %4; "
                  "selection-background-color: %5; selection-color: %6; }")
              .arg(inputBg, inputFg, borderW, inputBorder, menuSelBg, menuSelFg);
     s += QString("QTextEdit, QPlainTextEdit { background-color: %1; color: %2; border: %3 solid %4; "
-                 "border-radius: 4px; }")
-             .arg(inputBg, inputFg, borderW, inputBorder);
+                 "border-radius: %5; }")
+             .arg(inputBg, inputFg, borderW, inputBorder, controlRadius);
 
     s += QString("QTabWidget::pane { border: none; background-color: %1; }").arg(tabPaneBg);
     s += QString("QTabBar { background-color: %1; }").arg(tabBarBg);
     s += QString("QTabBar::tab { background-color: %1; color: %2; font-size: %3; font-weight: 500; "
-                 "min-height: 26px; padding: 3px 10px; border: none; }")
-             .arg(tabBarTabBg, tabBarTabFg, baseFont);
-    s += QString("QTabBar::tab:selected { background-color: %1; }").arg(tabBarTabSelBg);
+                 "min-height: 26px; padding: 3px 10px; border: 1px solid transparent; border-radius: %4; "
+                 "font-family: %5; }")
+             .arg(tabBarTabBg, tabBarTabFg, baseFont, controlRadius, ThemeManager::sansFamily());
+    s += QString("QTabBar::tab:selected { background-color: %1; color: %2; border-color: %3; font-weight: 600; }")
+             .arg(tabBarTabSelBg, t.accent, t.accentBorder);
     s += QString("QTabBar::tab:hover:!selected { background-color: %1; }").arg(tabBarTabHoverBg);
-    s += QString("QTabWidget#ProcessTabWidget::pane { border: none; border-top: 2px solid %1; "
-                 "background-color: %2; }")
-             .arg(dockTitleBorder, processPanelBg);
-    s += "QTabWidget#ProcessTabWidget::tab-bar { left: 8px; }";
+    s += QString("QTabWidget#ProcessTabWidget::pane { border: none; background-color: %1; }").arg(processPanelBg);
+    s += QString("QTabWidget#ProcessTabWidget::tab-bar { left: %1; }").arg(baseSpacing);
     s += QString("QTabWidget#ProcessTabWidget QTabBar::tab { background-color: transparent; color: %1; "
                  "font-size: %2; font-weight: 600; min-height: 30px; min-width: 56px; padding: 5px 14px; "
-                 "border: none; border-bottom: 2px solid transparent; margin-right: 4px; }")
-             .arg(tabBarTabFg, headerFont);
-    s += "QTabWidget#ProcessTabWidget QTabBar::tab:selected { color: #0078D7; border-bottom-color: #0078D7; }";
-    s += QString("QTabWidget#ProcessTabWidget QTabBar::tab:hover:!selected { color: %1; background-color: %2; }")
-             .arg(tabBarTabFg, dockTitleHover);
+                 "border: 1px solid transparent; border-radius: %3; margin-right: %4; }")
+             .arg(tabBarTabFg, headerFont, controlRadius, baseSpacing);
+    s += QString("QTabWidget#ProcessTabWidget QTabBar::tab:selected { color: %1; background-color: %2; "
+                 "border-color: %3; }")
+             .arg(t.accent, tabBarTabSelBg, t.accentBorder);
     s += QString("QWidget#ProcessTabContent, QTabWidget#ProcessTabWidget QTreeWidget { background-color: %1; }")
              .arg(processPanelBg);
     s += QString("QLabel#ProcessTreeHintLabel { color: %1; }").arg(inspectorEmptyFg);
@@ -482,20 +384,22 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
     s += QString("QLabel#InspectorModuleName { color: %1; font-size: %2; font-weight: 600; }")
              .arg(inspectorHeaderFg, headerFont);
     s += QString("QLabel#InspectorStatus { font-size: %1; }").arg(baseFont);
-    s += QString("QLabel#InspectorElapsed { font-size: %1; color: %2; }").arg(baseFont, inspectorHeaderFg);
+    s += QString("QLabel#InspectorElapsed { font-size: %1; color: %2; font-family: %3; }")
+             .arg(baseFont, t.amber, ThemeManager::monoFamily());
     s += QString("QToolButton#InspectorPinBtn, QToolButton#InspectorCollapseBtn, "
                  "QToolButton#InspectorCloseBtn { "
                  "background-color: transparent; border: none; padding: 2px; "
                  "min-width: %1; min-height: %1; max-width: %1; max-height: %1; }")
              .arg(px(m.compactIconButtonSize));
     s += QString("QToolButton#InspectorPinBtn:hover, QToolButton#InspectorCollapseBtn:hover, "
-                 "QToolButton#InspectorCloseBtn:hover { background-color: rgba(128,128,128,40); }");
+                 "QToolButton#InspectorCloseBtn:hover { background-color: %1; border-radius: %2; }")
+             .arg(t.hover, badgeRadius);
     s += QString("QTabWidget#InspectorTabs::pane { border: none; background-color: %1; }").arg(inspectorPanelBg);
-    s += QString("QTabBar::tab { background-color: %1; color: %2; font-size: %3; font-weight: 500; "
-                 "min-height: 26px; padding: 3px 10px; border: none; }")
-             .arg(tabBarTabBg, tabBarTabFg, baseFont);
-    s += QString("QTabBar::tab:selected { background-color: %1; }").arg(inspectorTabSelBg);
-    s += QString("QTabBar::tab:hover:!selected { background-color: %1; }").arg(inspectorTabHoverBg);
+    s += QString("QTabWidget#InspectorTabs QTabBar::tab:selected { background-color: %1; color: %2; "
+                 "border: 1px solid %3; border-radius: %4; }")
+             .arg(inspectorTabSelBg, t.accent, t.accentBorder, controlRadius);
+    s += QString("QTabWidget#InspectorTabs QTabBar::tab:hover:!selected { background-color: %1; }")
+             .arg(inspectorTabHoverBg);
     s += QString("QWidget#InspectorEmptyState { background-color: %1; }").arg(inspectorPanelBg);
     s += QString("QLabel#InspectorEmptyLabel { color: %1; font-size: %2; }").arg(inspectorEmptyFg, baseFont);
     s += QString("QWidget#InspectorBottomBar { background-color: %1; border-top: %2 solid %3; }")
@@ -507,6 +411,15 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
              .arg(px(m.controlHeight), borderW, inspectorHeaderBorder);
     s += QString("QToolButton#InspectorMoreBtn:hover { background-color: %1; }").arg(inspectorTabHoverBg);
 
+    // 结果读数 / 日志徽标 / 流程节点底色：QSS 能表达的部分统一在此声明。
+    s += QString("QLabel#InspectorResultValue { color: %1; font-family: %2; font-size: %3px; font-weight: 600; }")
+             .arg(t.amber, ThemeManager::monoFamily(), QString::number(22));
+    s += QString("QLabel#InspectorTolerance, QLabel#LogTimeLabel { color: %1; font-family: %2; }")
+             .arg(t.text3, ThemeManager::monoFamily());
+    s += QString("QWidget#ProcessStatusWidget { background-color: %1; border-top: %2 solid %3; }")
+             .arg(t.panel, borderW, t.borderSoft);
+    s += QString("QTableWidget#LogTable { font-family: %1; }").arg(ThemeManager::sansFamily());
+
     return s;
 }
 
@@ -517,23 +430,37 @@ QString ThemeManager::styleSheet(bool isDark) {
 }
 
 ThemePalette ThemeManager::palette(bool isDark) {
-    if (isDark) {
-        return {
-            QStringLiteral("#2d2d2d"), QStringLiteral("#444444"), QStringLiteral("#ffffff"), QStringLiteral("#ffffff"),
-            QStringLiteral("#252525"), QStringLiteral("#ffffff"), QStringLiteral("#3a3a3a"), QStringLiteral("#252525"),
-            QStringLiteral("#3b4148"), QStringLiteral("#3a3a3a"), QStringLiteral("#ffffff"), QStringLiteral("#4a4a4a"),
-            QStringLiteral("#555555"), QStringLiteral("#252525"), QStringLiteral("#333333"), QStringLiteral("#ffffff"),
-            QStringLiteral("#3b4148"), QStringLiteral("#3a3a3a"), QStringLiteral("#252525"), QStringLiteral("#a0a0a0"),
-            QStringLiteral("#252525"), QStringLiteral("#333333"), QStringLiteral("#d1d5db"), QStringLiteral("#ffffff"),
-            QStringLiteral("#3a3a3a"), QStringLiteral("#1e1e1e")};
-    }
-    return {QStringLiteral("#e8e8e8"), QStringLiteral("#cccccc"), QStringLiteral("#212121"), QStringLiteral("#212121"),
-            QStringLiteral("#ffffff"), QStringLiteral("#212121"), QStringLiteral("#e5f3ff"), QStringLiteral("#ffffff"),
-            QStringLiteral("#dce2e8"), QStringLiteral("#e0e0e0"), QStringLiteral("#212121"), QStringLiteral("#d0d0d0"),
-            QStringLiteral("#cccccc"), QStringLiteral("#ffffff"), QStringLiteral("#f0f0f0"), QStringLiteral("#212121"),
-            QStringLiteral("#dce2e8"), QStringLiteral("#e0e0e0"), QStringLiteral("#ffffff"), QStringLiteral("#666666"),
-            QStringLiteral("#ffffff"), QStringLiteral("#e8e8e8"), QStringLiteral("#4b5563"), QStringLiteral("#212121"),
-            QStringLiteral("#dce2e8"), QStringLiteral("#ffffff")};
+    const ThemeTokens t = ThemeManager::tokens(isDark);
+    ThemePalette pal;
+    pal.bgColor = t.panel;
+    pal.borderColor = t.border;
+    pal.textColor = t.text1;
+    pal.btnColor = t.accent;
+    pal.treeBgColor = t.panel;
+    pal.treeTextColor = t.text1;
+    pal.treeHoverColor = t.hover;
+    pal.scrollBgColor = t.workspace;
+    pal.panelBorderColor = t.borderSoft;
+    pal.btnBgColor = t.accent;
+    pal.btnTextColor = isDark ? t.page : QStringLiteral("#ffffff");
+    pal.btnHoverColor = t.accent;
+    pal.toolBtnBorderColor = t.accentBorder;
+    pal.logTableBg = t.panel;
+    pal.logHeaderBg = t.raised;
+    pal.logTextColor = t.text1;
+    pal.logLineColor = t.borderSoft;
+    pal.processTabBorder = t.accentBorder;
+    pal.processTabBg = t.raised;
+    pal.processTabFg = t.text2;
+    pal.logTabPaneBg = t.panel;
+    pal.logTabBg = t.raised;
+    pal.logTabFg = t.text2;
+    pal.logTabSelFg = t.accent;
+    pal.logTabHoverBg = t.hover;
+    pal.imageDisplayBg = t.canvas;
+    pal.panelColor = t.panel;
+    pal.splitterColor = t.workspace;
+    return pal;
 }
 
 } // namespace DeepLux

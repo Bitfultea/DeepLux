@@ -5,12 +5,14 @@
 #include "core/manager/ProjectManager.h"
 #include "core/platform/PathUtils.h"
 #include "core/platform/Platform.h"
+#include "ui/ThemeManager.h"
 #include "ui/views/MainWindow.h"
 
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDebug>
 #include <QFile>
+#include <QFont>
 #include <QIcon>
 #include <QMessageBox>
 #include <QSurfaceFormat>
@@ -40,67 +42,19 @@ bool checkOpenCV() {
 }
 
 void setupStyleSheet(QApplication& app) {
-    QString style = R"(
-        QMainWindow {
-            background-color: #2b2b2b;
-        }
-        QWidget {
-            background-color: #2b2b2b;
-            color: #ffffff;
-        }
-        QMenuBar {
-            background-color: #3c3c3c;
-            color: #ffffff;
-        }
-        QMenuBar::item:selected {
-            background-color: #505050;
-        }
-        QMenu {
-            background-color: #3c3c3c;
-            color: #ffffff;
-            border: 1px solid #505050;
-        }
-        QMenu::item:selected {
-            background-color: #0078d4;
-        }
-        QToolBar {
-            background-color: #3c3c3c;
-            border: none;
-            spacing: 5px;
-            padding: 5px;
-        }
-        QToolButton {
-            background-color: transparent;
-            border: none;
-            padding: 5px;
-            border-radius: 3px;
-        }
-        QToolButton:hover {
-            background-color: #505050;
-        }
-        QToolButton:pressed {
-            background-color: #0078d4;
-        }
-        QStatusBar {
-            background-color: #3c3c3c;
-            color: #ffffff;
-        }
-        QDockWidget::title {
-            background-color: #3c3c3c;
-            padding: 6px;
-        }
-        QTreeWidget {
-            background-color: #2b2b2b;
-            border: 1px solid #505050;
-        }
-        QTreeWidget::item {
-            padding: 5px;
-        }
-        QTreeWidget::item:selected {
-            background-color: #0078d4;
-        }
-    )";
-
+    // 应用级兜底样式：只覆盖无 MainWindow 父级的独立对话框。MainWindow 自身的
+    // setStyleSheet(ThemeManager::styleSheet(...)) 优先级更高，负责主窗口全部主题切换。
+    const ThemeTokens t = ThemeManager::tokens(false);
+    const LayoutMetrics metrics = ThemeManager::layoutMetrics();
+    const QString style =
+        QString("QMainWindow { background-color: %1; color: %2; }"
+                "QWidget { background-color: %3; color: %2; font-family: %4; font-size: %5px; }"
+                "QDialog { background-color: %3; color: %2; }"
+                "QPushButton, QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { border-radius: %6px; }"
+                "QLineEdit:focus, QComboBox:focus, QPushButton:focus "
+                "{ border: %7px solid %8; outline: none; }")
+            .arg(t.page, t.text1, t.panel, ThemeManager::sansFamily(), QString::number(metrics.baseFontSize),
+                 QString::number(metrics.controlRadius), QString::number(metrics.focusWidth), t.focusRing);
     app.setStyleSheet(style);
 }
 
@@ -198,6 +152,8 @@ int main(int argc, char* argv[]) {
     QSurfaceFormat::setDefaultFormat(glFormat);
 
     QApplication app(argc, argv);
+    const LayoutMetrics metrics = ThemeManager::layoutMetrics();
+    app.setFont(QFont(ThemeManager::sansFamily(), metrics.baseFontSize));
 
     app.setApplicationName("DeepLux");
     app.setApplicationVersion(DEEPLUX_VERSION_STRING);

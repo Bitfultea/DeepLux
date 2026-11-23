@@ -8,6 +8,7 @@
 #include "core/manager/PluginManager.h"
 #include "core/manager/ProjectManager.h"
 #include "core/model/Project.h"
+#include "ui/ThemeManager.h"
 
 #include <QAction>
 #include <QHash>
@@ -441,7 +442,9 @@ void ProcessTreeController::showHintLabel() {
     }
     m_hintLabel = new QLabel(QObject::tr("← 从左侧拖拽工具"));
     m_hintLabel->setAlignment(Qt::AlignCenter);
-    m_hintLabel->setStyleSheet("color: #808080; padding: 10px;");
+    m_hintLabel->setStyleSheet(
+        QStringLiteral("color: %1; padding: %2px;")
+            .arg(ThemeManager::tokens(false).text3, QString::number(ThemeManager::layoutMetrics().baseSpacing)));
     m_hintLabel->setObjectName("ProcessTreeHintLabel");
     int index = layout->indexOf(m_tree);
     layout->insertWidget(index, m_hintLabel);

@@ -65,19 +65,19 @@ private slots:
         MainWindow window;
         window.show();
         QCoreApplication::processEvents();
-        QVERIFY(window.styleSheet().contains(QStringLiteral("#f5f5f5")));
+        QVERIFY(window.styleSheet().contains(QStringLiteral("#eef1f6")));
 
         controller.setPermissionLevel(AgentController::PermissionLevel::Observer);
         const QJsonObject denied = controller.handleToolCall(
             QStringLiteral("set_theme"), QJsonObject{{QStringLiteral("theme"), QStringLiteral("dark")}});
         QCOMPARE(denied.value(QStringLiteral("errorCode")).toString(), QStringLiteral("PERMISSION_DENIED"));
-        QVERIFY(window.styleSheet().contains(QStringLiteral("#f5f5f5")));
+        QVERIFY(window.styleSheet().contains(QStringLiteral("#eef1f6")));
 
         controller.setPermissionLevel(AgentController::PermissionLevel::Autopilot);
         const QJsonObject invalid = controller.actor()->executeTool(
             QStringLiteral("set_theme"), QJsonObject{{QStringLiteral("theme"), QStringLiteral("sepia")}});
         QCOMPARE(invalid.value(QStringLiteral("errorCode")).toString(), QStringLiteral("INVALID_PARAM"));
-        QVERIFY(window.styleSheet().contains(QStringLiteral("#f5f5f5")));
+        QVERIFY(window.styleSheet().contains(QStringLiteral("#eef1f6")));
 
         const QJsonObject runtimeOnly = controller.handleToolCall(
             QStringLiteral("set_theme"),
@@ -85,7 +85,7 @@ private slots:
                         {QStringLiteral("unexpected"), QStringLiteral("must-not-be-audited")}});
         QCOMPARE(runtimeOnly.value(QStringLiteral("status")).toString(), QStringLiteral("applied"));
         QCOMPARE(runtimeOnly.value(QStringLiteral("persisted")).toBool(), false);
-        QVERIFY(window.styleSheet().contains(QStringLiteral("#1e1e1e")));
+        QVERIFY(window.styleSheet().contains(QStringLiteral("#0b0d11")));
         AgentActionLogWidget* actionLog = window.findChild<AgentActionLogWidget*>();
         QVERIFY(actionLog);
         QVERIFY(!actionLog->entries().isEmpty());
@@ -98,15 +98,15 @@ private slots:
         const QJsonObject idempotent = controller.handleToolCall(
             QStringLiteral("set_theme"), QJsonObject{{QStringLiteral("theme"), QStringLiteral("dark")}});
         QCOMPARE(idempotent.value(QStringLiteral("theme")).toString(), QStringLiteral("dark"));
-        QVERIFY(window.styleSheet().contains(QStringLiteral("#1e1e1e")));
+        QVERIFY(window.styleSheet().contains(QStringLiteral("#0b0d11")));
 
         controller.setPermissionLevel(AgentController::PermissionLevel::Advisor);
         const QJsonObject pending = controller.handleToolCall(
             QStringLiteral("set_theme"), QJsonObject{{QStringLiteral("theme"), QStringLiteral("light")}});
         QCOMPARE(pending.value(QStringLiteral("status")).toString(), QStringLiteral("pending_confirmation"));
-        QVERIFY(window.styleSheet().contains(QStringLiteral("#1e1e1e")));
+        QVERIFY(window.styleSheet().contains(QStringLiteral("#0b0d11")));
         QVERIFY(controller.confirmPendingTools(controller.pendingConfirmationId()));
-        QTRY_VERIFY_WITH_TIMEOUT(window.styleSheet().contains(QStringLiteral("#f5f5f5")), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(window.styleSheet().contains(QStringLiteral("#eef1f6")), 5000);
 
         controller.setPermissionLevel(AgentController::PermissionLevel::Autopilot);
         QVERIFY(config.initialize());
@@ -161,7 +161,7 @@ private slots:
         QCOMPARE(details.value(QStringLiteral("theme")).toString(), QStringLiteral("light"));
         QCOMPARE(details.value(QStringLiteral("persisted")).toBool(), false);
         QVERIFY(!config.groupBool(QStringLiteral("appearance"), QStringLiteral("darkTheme"), true));
-        QVERIFY(window.styleSheet().contains(QStringLiteral("#f5f5f5")));
+        QVERIFY(window.styleSheet().contains(QStringLiteral("#eef1f6")));
         QCOMPARE(savedSpy.size(), savesBeforeFailure);
         QVERIFY(QFileInfo(target).isDir());
 
@@ -185,7 +185,7 @@ private slots:
         });
         worker.join();
         QCOMPARE(affinityResult.value(QStringLiteral("errorCode")).toString(), QStringLiteral("THREAD_AFFINITY"));
-        QVERIFY(window.styleSheet().contains(QStringLiteral("#f5f5f5")));
+        QVERIFY(window.styleSheet().contains(QStringLiteral("#eef1f6")));
         controller.setPermissionLevel(AgentController::PermissionLevel::Advisor);
     }
 

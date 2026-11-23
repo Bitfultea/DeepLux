@@ -54,6 +54,7 @@ class FlowLayoutCoordinator;
 class ModuleInspectorPanel;
 class SamAnnotatorDialog;
 class SystemParamView;
+class TopArcDecoration;
 class LoginDialog;
 class AgentSettingsDialog;
 class KnowledgeBaseDialog;
@@ -270,6 +271,7 @@ protected:
     // 主题
     bool m_isDarkTheme = false;
     void applyTheme();
+    void updateTopArcGeometry();
     void setUiRunningState(bool running, bool cycleMode);
     void updateBreakpointRunControls(bool paused);
     Q_INVOKABLE bool syncModulesToRunEngine();
@@ -382,6 +384,8 @@ protected:
     QSplitter* m_mainSplitter = nullptr;
     QSplitter* m_rightSplitter = nullptr;
     QSplitter* m_rightTopSplitter = nullptr;
+    QToolBar* m_mainToolbar = nullptr;
+    TopArcDecoration* m_topArcDecoration = nullptr;
 
     // 聚焦模式：保存/恢复 splitter 尺寸
     QList<int> m_focusSavedMainSizes;

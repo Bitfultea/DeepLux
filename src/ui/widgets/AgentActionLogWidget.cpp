@@ -1,8 +1,12 @@
 #include "AgentActionLogWidget.h"
 
+#include "../ThemeManager.h"
 #include "AppIconProvider.h"
 
+#include <QBrush>
+#include <QColor>
 #include <QDateTime>
+#include <QFont>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QPushButton>
@@ -11,6 +15,37 @@
 #include <QVBoxLayout>
 
 namespace DeepLux {
+
+namespace {
+
+void styleResultCell(QTableWidgetItem* item, const QString& result, const ThemeTokens& tokens) {
+    const QString text = result.toLower();
+    QString fg = tokens.text2;
+    QString dimBase = tokens.track;
+    qreal alpha = 0.14;
+    if (text.contains("error") || text.contains("fail") || text.contains("denied")) {
+        fg = tokens.red;
+        dimBase = tokens.red;
+    } else if (text.contains("warn") || text.contains("pending")) {
+        fg = tokens.warn;
+        dimBase = tokens.warn;
+    } else if (text.contains("ok") || text.contains("success") || text.contains("applied")) {
+        fg = tokens.green;
+        dimBase = tokens.green;
+    } else if (!text.isEmpty()) {
+        fg = tokens.accent;
+        dimBase = tokens.accent;
+    }
+    QColor background(dimBase);
+    background.setAlphaF(alpha);
+    item->setForeground(QColor(fg));
+    item->setBackground(QBrush(background));
+    item->setFont(QFont(ThemeManager::monoFamily(), ThemeManager::layoutMetrics().baseFontSize - 2));
+    item->setTextAlignment(Qt::AlignCenter);
+    item->setToolTip(result);
+}
+
+} // namespace
 
 AgentActionLogWidget::AgentActionLogWidget(QWidget* parent) : QWidget(parent) {
     setupUi();
@@ -68,12 +103,22 @@ void AgentActionLogWidget::addEntry(const AgentActionLogEntry& entry) {
     m_table->insertRow(row);
     m_entries.append(entry);
 
-    m_table->setItem(row, 0, new QTableWidgetItem(entry.timestamp.toString("hh:mm:ss")));
+    const ThemeTokens tokens = ThemeManager::tokens(m_isDarkTheme);
+    const int smallFont = ThemeManager::layoutMetrics().baseFontSize - 2;
+    auto* timeItem = new QTableWidgetItem(entry.timestamp.toString("hh:mm:ss"));
+    timeItem->setForeground(QColor(tokens.text3));
+    timeItem->setFont(QFont(ThemeManager::monoFamily(), smallFont));
+    m_table->setItem(row, 0, timeItem);
     m_table->setItem(row, 1, new QTableWidgetItem(entry.actor));
     m_table->setItem(row, 2, new QTableWidgetItem(entry.action));
-    m_table->setItem(
-        row, 3, new QTableWidgetItem(entry.durationMs >= 0 ? tr("%1 ms").arg(entry.durationMs) : QStringLiteral("—")));
-    m_table->setItem(row, 4, new QTableWidgetItem(entry.result));
+    auto* durationItem =
+        new QTableWidgetItem(entry.durationMs >= 0 ? tr("%1 ms").arg(entry.durationMs) : QStringLiteral("—"));
+    durationItem->setFont(QFont(ThemeManager::monoFamily(), smallFont));
+    durationItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    m_table->setItem(row, 3, durationItem);
+    auto* resultItem = new QTableWidgetItem(entry.result);
+    styleResultCell(resultItem, entry.result, tokens);
+    m_table->setItem(row, 4, resultItem);
     m_table->setItem(row, 5, new QTableWidgetItem(entry.errorCategory));
     m_table->setItem(row, 6, new QTableWidgetItem(entry.params));
 
@@ -83,7 +128,9 @@ void AgentActionLogWidget::addEntry(const AgentActionLogEntry& entry) {
 void AgentActionLogWidget::updateEntryResult(int row, const QString& result) {
     if (row < 0 || row >= m_table->rowCount())
         return;
-    m_table->setItem(row, 4, new QTableWidgetItem(result));
+    auto* resultItem = new QTableWidgetItem(result);
+    styleResultCell(resultItem, result, ThemeManager::tokens(m_isDarkTheme));
+    m_table->setItem(row, 4, resultItem);
     if (row < m_entries.size()) {
         m_entries[row].result = result;
     }
@@ -103,26 +150,28 @@ void AgentActionLogWidget::onClearClicked() {
 }
 
 void AgentActionLogWidget::applyTheme(bool isDark) {
-    const QString bg = isDark ? "#252525" : "#ffffff";
-    const QString altBg = isDark ? "#2d2d2d" : "#f8f8f8";
-    const QString headerBg = isDark ? "#333333" : "#f0f0f0";
-    const QString fg = isDark ? "#f3f4f6" : "#212121";
-    const QString border = isDark ? "#3a3a3a" : "#dddddd";
+    m_isDarkTheme = isDark;
+    const ThemeTokens tokens = ThemeManager::tokens(isDark);
+    const LayoutMetrics metrics = ThemeManager::layoutMetrics();
+    const QString onAccent = isDark ? tokens.page : QStringLiteral("#ffffff");
 
-    setStyleSheet(QString("background-color: %1; color: %2;").arg(bg, fg));
+    setStyleSheet(QString("background-color: %1; color: %2;").arg(tokens.panel, tokens.text1));
     m_table->setStyleSheet(
-        QString("QTableWidget { background-color: %1; alternate-background-color: %2; color: %3; border: none;"
-                " gridline-color: %4; }"
-                "QTableWidget::item { color: %3; border-bottom: 1px solid %4; }"
-                "QTableWidget::item:selected { background-color: #0078d7; color: #ffffff; }"
-                "QHeaderView::section { background-color: %5; color: %3; padding: 5px; border: none; font-size: 13px; }"
-                "QTableCornerButton::section { background-color: %5; border: none; }")
-            .arg(bg, altBg, fg, border, headerBg));
+        QString("QTableWidget { background-color: %1; alternate-background-color: %2; color: %3; border: 1px solid %4; "
+                "border-radius: %5px; gridline-color: %6; font-size: %7px; }"
+                "QTableWidget::item { color: %3; border-bottom: 1px solid %6; }"
+                "QTableWidget::item:selected { background-color: %8; color: %9; }"
+                "QHeaderView::section { background-color: %2; color: %3; padding: 5px; border: none; "
+                "font-size: %7px; }"
+                "QTableCornerButton::section { background-color: %2; border: none; }")
+            .arg(tokens.panel, tokens.panel, tokens.text1, tokens.border, QString::number(metrics.controlRadius),
+                 tokens.borderSoft, QString::number(metrics.baseFontSize), tokens.accent, onAccent));
 
     const QString buttonStyle =
-        QString("QPushButton { background-color: #0078d7; color: white; padding: 4px 12px; border: none; }"
-                "QPushButton:hover { background-color: #1e8ad6; }"
-                "QPushButton:pressed { background-color: #005a9e; }");
+        QString("QPushButton { background-color: %1; color: %2; padding: 4px 12px; "
+                "border-radius: %3px; }"
+                "QPushButton:hover { background-color: %4; color: %2; }")
+            .arg(tokens.accent, onAccent, QString::number(metrics.controlRadius), tokens.accentBorder);
     m_undoButton->setStyleSheet(buttonStyle);
     m_clearButton->setStyleSheet(buttonStyle);
 }

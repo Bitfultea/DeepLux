@@ -1,5 +1,6 @@
 #include "ViewportWidget.h"
 
+#include "../ThemeManager.h"
 #include "AppIconProvider.h"
 #include "HImageWidget.h"
 
@@ -631,59 +632,22 @@ void ViewportWidget::applyTheme(bool isDark) {
     m_actualSizeAction->setIcon(AppIconProvider::icon(AppIconProvider::Icon::ActualSize, 18, toolColor));
     m_closeAction->setIcon(AppIconProvider::icon(AppIconProvider::Icon::Close, 18, toolColor));
 
+    const ThemeTokens tokens = ThemeManager::tokens(isDark);
+    const LayoutMetrics metrics = ThemeManager::layoutMetrics();
+
+    // 设计稿 v2.5：画布两主题恒深 #12151a，浮条/读数不随浅色主题变白。
     QPalette imagePalette = m_imageWidget->palette();
-    imagePalette.setColor(QPalette::Window, isDark ? QColor("#1a1a1a") : QColor("#ffffff"));
+    imagePalette.setColor(QPalette::Window, QColor(tokens.canvas));
     m_imageWidget->setPalette(imagePalette);
 
-    if (isDark) {
-        setStyleSheet(R"(
-            ViewportWidget {
-                background-color: #1e1e1e;
-                border: none;
-            }
-            QWidget#ViewportTitleBar {
-                background-color: #2d2d2d;
-                border: none;
-                border-bottom: 1px solid #444444;
-            }
-        )");
-        m_titleBar->setStyleSheet(R"(
-            QLabel {
-                color: #ffffff;
-                font-size: 14px;
-                font-weight: 600;
-                background-color: transparent;
-            }
-        )");
-        m_imageWidget->setStyleSheet(R"(
-            background-color: #1e1e1e;
-            border: none;
-        )");
-    } else {
-        setStyleSheet(R"(
-            ViewportWidget {
-                background-color: #ffffff;
-                border: none;
-            }
-            QWidget#ViewportTitleBar {
-                background-color: #e8e8e8;
-                border: none;
-                border-bottom: 1px solid #cccccc;
-            }
-        )");
-        m_titleBar->setStyleSheet(R"(
-            QLabel {
-                color: #212121;
-                font-size: 14px;
-                font-weight: 600;
-                background-color: transparent;
-            }
-        )");
-        m_imageWidget->setStyleSheet(R"(
-            background-color: #ffffff;
-            border: none;
-        )");
-    }
+    setStyleSheet(QString("ViewportWidget { background-color: %1; border: none; }"
+                          "QWidget#ViewportTitleBar { background-color: %2; border: none; "
+                          "border-bottom: %3px solid %4; }")
+                      .arg(tokens.canvas, tokens.panel, QString::number(metrics.borderWidth), tokens.borderSoft));
+    m_titleBar->setStyleSheet(QString("QLabel { color: %1; font-size: %2px; font-weight: 600; "
+                                      "background-color: transparent; }")
+                                  .arg(tokens.text1, QString::number(metrics.headerFontSize)));
+    m_imageWidget->setStyleSheet(QString("background-color: %1; border: none;").arg(tokens.canvas));
 
     if (m_3dContent) {
         m_3dContent->applyTheme(isDark);

@@ -6,6 +6,7 @@
 #include "core/geometry/MeasurementData.h"
 
 #include <QCheckBox>
+#include <QFont>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -67,7 +68,8 @@ void ModuleInspectorPanel::setupHeader() {
     m_dirtyDot = new QLabel();
     m_dirtyDot->setObjectName("InspectorDirtyDot");
     m_dirtyDot->setFixedSize(10, 10);
-    m_dirtyDot->setStyleSheet(QStringLiteral("background-color: #F59E0B; border-radius: 5px;"));
+    m_dirtyDot->setStyleSheet(
+        QStringLiteral("background-color: %1; border-radius: 5px;").arg(ThemeManager::tokens(false).amber));
     m_dirtyDot->setVisible(false);
     headerLayout->addWidget(m_dirtyDot);
 
@@ -330,12 +332,20 @@ void ModuleInspectorPanel::setModule(IModule* module, const QString& instanceId,
 
 void ModuleInspectorPanel::setOutput(const ImageData& output, bool success, int elapsedMs) {
     setDirty(false);
+    const ThemeTokens tokens = ThemeManager::tokens(m_isDarkTheme);
+    const LayoutMetrics metrics = ThemeManager::layoutMetrics();
+    const QString badge = QStringLiteral("border-radius: %1px; padding: 1px 6px; font-size: %2px; font-weight: 600;")
+                              .arg(metrics.badgeRadius)
+                              .arg(metrics.baseFontSize);
     if (success) {
+        // 文案 + 颜色双重编码，灰度下仍可辨认。
         m_statusLabel->setText(tr("成功"));
-        m_statusLabel->setStyleSheet("color: #22C55E; font-size: 13px;");
+        m_statusLabel->setStyleSheet(
+            QStringLiteral("color: %1; background-color: %2; %3").arg(tokens.green, tokens.greenDim, badge));
     } else {
         m_statusLabel->setText(tr("失败"));
-        m_statusLabel->setStyleSheet("color: #EF4444; font-size: 13px;");
+        m_statusLabel->setStyleSheet(
+            QStringLiteral("color: %1; background-color: %2; %3").arg(tokens.red, tokens.redDim, badge));
     }
     m_elapsedLabel->setText(tr("%1 ms").arg(elapsedMs));
 
@@ -351,7 +361,7 @@ void ModuleInspectorPanel::setOutput(const ImageData& output, bool success, int 
         m_resultsTable->insertRow(0);
         m_resultsTable->setItem(0, 0, new QTableWidgetItem(tr("错误")));
         auto* errorItem = new QTableWidgetItem(errorMsg);
-        errorItem->setForeground(QColor("#EF4444"));
+        errorItem->setForeground(QColor(tokens.red));
         errorItem->setToolTip(errorMsg);
         m_resultsTable->setItem(0, 1, errorItem);
         m_resultsTable->resizeRowsToContents();
@@ -454,16 +464,28 @@ void ModuleInspectorPanel::setLayoutMode(LayoutMode mode) {
 
 void ModuleInspectorPanel::applyTheme(bool isDark) {
     m_isDarkTheme = isDark;
-    // P1: 结果表也需要主题
-    const QString bg = isDark ? "#252525" : "#ffffff";
-    const QString fg = isDark ? "#ffffff" : "#212121";
-    const QString gridCol = isDark ? "#333333" : "#eeeeee";
+    const ThemeTokens tokens = ThemeManager::tokens(isDark);
+    const LayoutMetrics metrics = ThemeManager::layoutMetrics();
     if (m_resultsTable) {
         m_resultsTable->setStyleSheet(
-            QString("QTableWidget { background-color: %1; color: %2; border: none; gridline-color: %3; }"
-                    "QTableWidget::item { border-bottom: 1px solid %3; }"
-                    "QHeaderView::section { background-color: %1; color: %2; padding: 4px; border: none; }")
-                .arg(bg, fg, gridCol));
+            QString("QTableWidget { background-color: %1; color: %2; border: 1px solid %3; border-radius: %4px; "
+                    "gridline-color: %5; }"
+                    "QTableWidget::item { border-bottom: 1px solid %5; }"
+                    "QHeaderView::section { background-color: %6; color: %7; padding: 4px; border: none; }")
+                .arg(tokens.panel, tokens.text1, tokens.border, QString::number(metrics.controlRadius),
+                     tokens.borderSoft, tokens.raised, tokens.text2));
+    }
+    if (m_dirtyDot) {
+        m_dirtyDot->setStyleSheet(QStringLiteral("background-color: %1; border-radius: 5px;").arg(tokens.amber));
+    }
+    if (m_statusLabel && !m_statusLabel->text().isEmpty()) {
+        const bool failed = m_statusLabel->text() == tr("失败");
+        const QString badgeFg = failed ? tokens.red : tokens.green;
+        const QString badgeBg = failed ? tokens.redDim : tokens.greenDim;
+        m_statusLabel->setStyleSheet(
+            QStringLiteral("color: %1; background-color: %2; border-radius: %3px; padding: 1px 6px; "
+                           "font-size: %4px; font-weight: 600;")
+                .arg(badgeFg, badgeBg, QString::number(metrics.badgeRadius), QString::number(metrics.baseFontSize)));
     }
     if (m_propertyPanel) {
         m_propertyPanel->applyTheme(isDark);
@@ -549,11 +571,21 @@ void ModuleInspectorPanel::refreshResults(const ImageData& output) {
     sortedKeys.append(unordered);
 
     int row = 0;
-    const auto addResultRow = [this, &row](const QString& label, const QString& value) {
+    const ThemeTokens tokens = ThemeManager::tokens(m_isDarkTheme);
+    const auto styleValueItem = [&tokens](QTableWidgetItem* item, bool isMeasurement) {
+        const int pointSize = ThemeManager::layoutMetrics().baseFontSize - 2;
+        item->setFont(QFont(ThemeManager::monoFamily(), isMeasurement ? 22 : pointSize));
+        item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        if (isMeasurement) {
+            item->setForeground(QColor(tokens.amber));
+        }
+        item->setToolTip(item->text());
+    };
+    const auto addResultRow = [this, &row, &styleValueItem](const QString& label, const QString& value) {
         m_resultsTable->insertRow(row);
         m_resultsTable->setItem(row, 0, new QTableWidgetItem(label));
         auto* valueItem = new QTableWidgetItem(value);
-        valueItem->setToolTip(value);
+        styleValueItem(valueItem, false);
         m_resultsTable->setItem(row, 1, valueItem);
         ++row;
     };
@@ -623,7 +655,7 @@ void ModuleInspectorPanel::refreshResults(const ImageData& output) {
         m_resultsTable->insertRow(row);
         m_resultsTable->setItem(row, 0, new QTableWidgetItem(labelText));
         auto* valueItem = new QTableWidgetItem(valueText);
-        valueItem->setToolTip(valueText);
+        styleValueItem(valueItem, value.canConvert<double>() && precision >= 0);
         m_resultsTable->setItem(row, 1, valueItem);
         row++;
     }
