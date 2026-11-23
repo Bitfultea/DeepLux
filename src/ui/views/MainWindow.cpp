@@ -18,6 +18,7 @@
 #include "../widgets/FlowCanvas.h"
 #include "../widgets/HImageWidget.h"
 #include "../widgets/ModuleInspectorPanel.h"
+#include "../widgets/PanelCornerOverlay.h"
 #include "../widgets/PluginDragPayload.h"
 #include "../widgets/TerminalWidget.h"
 #include "../widgets/TopArcDecoration.h"
@@ -2765,6 +2766,13 @@ void MainWindow::setupMainLayout() {
     mainContentLayout->addWidget(m_mainSplitter);
     setCentralWidget(mainContentWidget);
 
+    // 区域圆角：五个区域各挂一层角部覆盖层（设计稿 .panel 的 8px）。
+    // 视口由 DisplayManager 逐个创建，在 onViewportCreated 里补挂。
+    attachPanelCorner(m_toolBoxDock);
+    attachPanelCorner(processPanelWidget);
+    attachPanelCorner(m_inspectorPanel);
+    attachPanelCorner(m_logDock);
+
     // P2: 同步菜单勾选状态，自适应隐藏不设 userClosed
     // 高: setChecked 会触发 toggled → onToggleToolPanel → 设 userClosed，
     //     用 blockSignals 阻止 toggled 回调
@@ -3188,6 +3196,9 @@ void MainWindow::onProjectClosed() {
 void MainWindow::onViewportCreated(const QString& /*viewportId*/, ViewportWidget* viewport) {
     if (!viewport)
         return;
+    // 视口也是一块区域面板，角部同样要圆（标题条与底部状态条都是面板色）。
+    attachPanelCorner(viewport);
+    refreshPanelCorners();
     const QString viewportId = viewport->viewportId();
     connect(viewport, &ViewportWidget::contentGenerationChanged, this, [this, viewportId](quint64 generation) {
         if (m_pendingMeasurementInputId.isEmpty() ||
@@ -6959,6 +6970,27 @@ void MainWindow::applyTheme() {
     if (m_topArcDecoration) {
         m_topArcDecoration->setTheme(tokens, metrics);
         updateTopArcGeometry();
+    }
+    refreshPanelCorners();
+}
+
+void MainWindow::attachPanelCorner(QWidget* host) {
+    if (!host || host->findChild<PanelCornerOverlay*>(QString(), Qt::FindDirectChildrenOnly)) {
+        return;
+    }
+    // 不在这里登记指针：面板/视口会随数据源切换被销毁，登记表就得跟着做生命周期管理。
+    // 刷新时按控件树查找（refreshPanelCorners），天然不会命中已销毁的对象。
+    new PanelCornerOverlay(host, ThemeManager::layoutMetrics().panelRadius);
+}
+
+void MainWindow::refreshPanelCorners() {
+    const ThemeTokens tokens = ThemeManager::tokens(m_isDarkTheme);
+    const LayoutMetrics metrics = ThemeManager::layoutMetrics();
+    // 面板都落在 splitter 里，splitter 的底色就是 workspace —— 圆角外要露出的正是它。
+    const QList<PanelCornerOverlay*> overlays = findChildren<PanelCornerOverlay*>();
+    for (PanelCornerOverlay* overlay : overlays) {
+        overlay->setAppearance(QColor(tokens.panel), QColor(tokens.border), QColor(tokens.workspace),
+                               metrics.panelRadius);
     }
 }
 

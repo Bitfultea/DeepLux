@@ -923,13 +923,14 @@ void ViewportWidget::applyTheme(bool isDark) {
         QString("ViewportWidget { background-color: %1; border: none; }"
                 "QWidget#ViewportTitleBar { background-color: %2; border: none; border-bottom: %3px solid %4; }")
             .arg(tokens.canvas, tokens.panel, borderWidth, tokens.borderSoft);
-    // 浮层：设计稿 .vp-meta / .vp-read / .vp-tools 的深色半透明底 + 1px 描边 + 控件圆角。
+    // 浮层：设计稿 .vp-meta / .vp-read 用 --r-ctrl（6px），.vp-tools 用 --r-panel（8px）。
     viewportStyle +=
-        QString("QWidget#ViewportMetaOverlay, QWidget#ViewportReadoutOverlay, QToolBar#ViewportToolBar { "
+        QString("QWidget#ViewportMetaOverlay, QWidget#ViewportReadoutOverlay { "
                 "background-color: %1; border: 1px solid %2; border-radius: %3px; }"
-                "QToolBar#ViewportToolBar { padding: 2px; spacing: 2px; }"
+                "QToolBar#ViewportToolBar { background-color: %1; border: 1px solid %2; border-radius: %4px; "
+                "padding: 2px; spacing: 2px; }"
                 "QToolBar#ViewportToolBar::separator { background-color: %2; width: 1px; margin: 5px 3px; }")
-            .arg(canvasTokens.toolOverlayBg, canvasTokens.border, controlRadius);
+            .arg(canvasTokens.toolOverlayBg, canvasTokens.border, controlRadius, QString::number(metrics.panelRadius));
     viewportStyle += QString("QLabel#ViewportMetaOverlay { color: %3; font-family: %2; font-size: 11px; "
                              "padding: 5px 10px; }"
                              "QLabel#ViewportReadoutValue { color: %1; font-family: %2; font-size: 12px; "

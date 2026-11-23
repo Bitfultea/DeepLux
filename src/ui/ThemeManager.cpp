@@ -325,9 +325,14 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
                  "QSplitter#RightTopSplitter::handle { background-color: %1; border: none; }")
              .arg(splitterBg);
 
-    s += QString("QWidget#ToolPanelWidget, QWidget#ProcessPanelWidget, QWidget#ModuleInspectorPanel, "
-                 "QWidget#ProcessTabContent { background-color: %1; border: %2 solid %3; border-radius: %4; }")
+    s += QString("QWidget#ToolPanelWidget, QWidget#ProcessPanelWidget, QWidget#ModuleInspectorPanel "
+                 "{ background-color: %1; border: %2 solid %3; border-radius: %4; }")
              .arg(processPanelBg, borderW, t.border, panelRadius);
+    // 设计稿 v2.5 的 .panel 内部没有第二层卡片：.tabs / .ctrlbar / .tree 直接摞在面板里，
+    // 只用发丝线分隔。这里再给页签内容描一圈 8px 边框就变成「框套框」，
+    // 而且内框四角是直角，和外框圆角打架。
+    s += QString("QWidget#ProcessTabContent { background-color: %1; border: none; border-radius: 0; }")
+             .arg(processPanelBg);
     s += QString("QWidget#ImageDisplayWidget { background-color: %1; }").arg(imageDisplayBg);
     s += QString("QDockWidget#LogDock { border-top: %1 solid %2; }").arg(borderW, logDockBorderTop);
     s += QString("QWidget#LogCornerActions { background-color: %1; }").arg(tabBarBg);

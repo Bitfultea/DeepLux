@@ -12,6 +12,7 @@ set(UI_SOURCES
     widgets/PropertyPanel.cpp
     widgets/TerminalWidget.cpp
     widgets/TopArcDecoration.cpp
+    widgets/PanelCornerOverlay.cpp
     widgets/AgentActionLogWidget.cpp
     widgets/AnnotationOverlayWidget.cpp
     widgets/AgentChatPanel.cpp
@@ -65,6 +66,7 @@ set(UI_HEADERS
     widgets/PropertyPanel.h
     widgets/TerminalWidget.h
     widgets/TopArcDecoration.h
+    widgets/PanelCornerOverlay.h
     widgets/AgentActionLogWidget.h
     widgets/AgentChatPanel.h
     widgets/AgentMessageBubble.h

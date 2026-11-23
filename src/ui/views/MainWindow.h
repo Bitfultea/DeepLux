@@ -56,6 +56,7 @@ class ModuleInspectorPanel;
 class SamAnnotatorDialog;
 class SystemParamView;
 class TopArcDecoration;
+class PanelCornerOverlay;
 class ProcessNodeDelegate;
 class LogLevelBadgeDelegate;
 class LoginDialog;
@@ -278,6 +279,10 @@ protected:
     bool m_isDarkTheme = false;
     void applyTheme();
     void updateTopArcGeometry();
+    // 区域圆角：面板容器自己的 border-radius 会被不透明子控件盖住，
+    // 改由贴在面板之上的覆盖层补四个角（设计稿 .panel 的 --r-panel）。
+    void attachPanelCorner(QWidget* host);
+    void refreshPanelCorners();
     void setUiRunningState(bool running, bool cycleMode);
     void updateBreakpointRunControls(bool paused);
     Q_INVOKABLE bool syncModulesToRunEngine();
