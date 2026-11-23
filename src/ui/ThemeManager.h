@@ -4,6 +4,11 @@
 
 namespace DeepLux {
 
+/**
+ * @brief 兼容旧调用方的调色板快照。
+ *
+ * 新增字段追加在末尾，保持聚合初始化顺序兼容；数值统一从 ThemeTokens 派生。
+ */
 struct ThemePalette {
     QString bgColor;
     QString borderColor;
@@ -31,6 +36,52 @@ struct ThemePalette {
     QString logTabSelFg;
     QString logTabHoverBg;
     QString imageDisplayBg;
+    QString panelColor;
+    QString splitterColor;
+};
+
+/**
+ * @brief 设计稿 v2.5 的主题 token 单一真源。
+ *
+ * 每个字段对应设计稿中的一个 CSS 变量（或设计稿明确给出的固定色），
+ * 由 ThemeManager::tokens(bool) 一次生成，QSS、自绘组件与子控件共用同一组值。
+ */
+struct ThemeTokens {
+    QString page;
+    QString workspace;
+    QString panel;
+    QString raised;
+    QString hover;
+    QString active;
+    QString border;
+    QString borderSoft;
+    QString text1;
+    QString text2;
+    QString text3;
+    QString accent;
+    QString accentDim;
+    QString accentBorder;
+    QString amber;
+    QString amberBorder;
+    QString green;
+    QString greenDim;
+    QString greenBorder;
+    QString red;
+    QString redDim;
+    QString warn;
+    QString warnDim;
+    QString runBtnBg;
+    QString runBtnFg;
+    QString runBtnHover;
+    QString track;
+    QString canvas;
+    QString brandFrom;
+    QString brandTo;
+    QString brandBorder;
+    QString brandFg;
+    QString focusRing;
+    QString toolOverlayBg;
+    QString toolOverlayFg;
 };
 
 /**
@@ -57,7 +108,11 @@ struct LayoutMetrics {
     int contentMargin = 12; // 内容边距
 
     // 面板装饰
-    int panelRadius = 4;         // 面板圆角
+    int panelRadius = 8;         // 面板圆角
+    int controlRadius = 6;       // 控件圆角
+    int badgeRadius = 4;         // 徽标圆角
+    int arcRadius = 8;           // 顶栏外卷弧半径（与 panelRadius 同源）
+    int focusWidth = 3;          // 焦点环宽度
     int borderWidth = 1;         // 边框宽度
     int splitterHandleWidth = 6; // Splitter 拖动区宽度
 
@@ -88,7 +143,10 @@ class ThemeManager {
 public:
     static QString styleSheet(bool isDark);
     static ThemePalette palette(bool isDark);
+    static ThemeTokens tokens(bool isDark);
     static LayoutMetrics layoutMetrics();
+    static QString sansFamily();
+    static QString monoFamily();
 };
 
 } // namespace DeepLux

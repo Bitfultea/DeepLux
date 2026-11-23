@@ -64,6 +64,7 @@ set(TEST_SOURCES
     test_plyloader.cpp
     test_tiffloader.cpp
     test_himagewidget.cpp
+    test_toparcdecoration.cpp
     test_imagerefreshcoalescer.cpp
     test_flowidentitycontract.cpp
     test_flowcanvas.cpp

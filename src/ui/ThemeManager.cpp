@@ -6,6 +6,92 @@ LayoutMetrics ThemeManager::layoutMetrics() {
     return LayoutMetrics{};
 }
 
+ThemeTokens ThemeManager::tokens(bool isDark) {
+    ThemeTokens t;
+    if (isDark) {
+        t.page = QStringLiteral("#0b0d11");
+        t.workspace = QStringLiteral("#14161b");
+        t.panel = QStringLiteral("#1a1e25");
+        t.raised = QStringLiteral("#232936");
+        t.hover = QStringLiteral("#2a313e");
+        t.active = QStringLiteral("#323b4a");
+        t.border = QStringLiteral("#2d3542");
+        t.borderSoft = QStringLiteral("#252c37");
+        t.text1 = QStringLiteral("#e8ebf1");
+        t.text2 = QStringLiteral("#9aa4b3");
+        t.text3 = QStringLiteral("#6f7887");
+        t.accent = QStringLiteral("#6ea8fe");
+        t.accentDim = QStringLiteral("rgba(110,168,254,.14)");
+        t.accentBorder = QStringLiteral("rgba(110,168,254,.45)");
+        t.amber = QStringLiteral("#e6a844");
+        t.amberBorder = QStringLiteral("rgba(230,168,68,.32)");
+        t.green = QStringLiteral("#46b585");
+        t.greenDim = QStringLiteral("rgba(70,181,133,.14)");
+        t.greenBorder = QStringLiteral("rgba(70,181,133,.35)");
+        t.red = QStringLiteral("#e06c75");
+        t.redDim = QStringLiteral("rgba(224,108,117,.13)");
+        t.warn = QStringLiteral("#d9a13b");
+        t.warnDim = QStringLiteral("rgba(217,161,59,.14)");
+        t.runBtnBg = QStringLiteral("#46b585");
+        t.runBtnFg = QStringLiteral("#0c1512");
+        t.runBtnHover = QStringLiteral("#54c795");
+        t.track = QStringLiteral("#333b48");
+        t.brandFrom = QStringLiteral("#33405a");
+        t.brandTo = QStringLiteral("#1a2233");
+        t.brandBorder = QStringLiteral("#3a4a6b");
+        t.brandFg = QStringLiteral("#cfe0ff");
+        t.focusRing = QStringLiteral("#263143");
+        t.toolOverlayBg = QStringLiteral("rgba(24,28,35,.92)");
+        t.toolOverlayFg = QStringLiteral("#9aa4b3");
+    } else {
+        t.page = QStringLiteral("#eef1f6");
+        t.workspace = QStringLiteral("#e4e9f0");
+        t.panel = QStringLiteral("#ffffff");
+        t.raised = QStringLiteral("#f3f6fa");
+        t.hover = QStringLiteral("#edf2f8");
+        t.active = QStringLiteral("#e2eaf4");
+        t.border = QStringLiteral("#dce3ec");
+        t.borderSoft = QStringLiteral("#e7edf3");
+        t.text1 = QStringLiteral("#1f2733");
+        t.text2 = QStringLiteral("#55606f");
+        t.text3 = QStringLiteral("#7b8493");
+        t.accent = QStringLiteral("#2f6fd6");
+        t.accentDim = QStringLiteral("rgba(47,111,214,.10)");
+        t.accentBorder = QStringLiteral("rgba(47,111,214,.45)");
+        t.amber = QStringLiteral("#b57708");
+        t.amberBorder = QStringLiteral("rgba(181,119,8,.35)");
+        t.green = QStringLiteral("#157a52");
+        t.greenDim = QStringLiteral("rgba(21,122,82,.10)");
+        t.greenBorder = QStringLiteral("rgba(21,122,82,.32)");
+        t.red = QStringLiteral("#c8484f");
+        t.redDim = QStringLiteral("rgba(200,72,79,.10)");
+        t.warn = QStringLiteral("#a06a00");
+        t.warnDim = QStringLiteral("rgba(160,106,0,.12)");
+        t.runBtnBg = QStringLiteral("#157a52");
+        t.runBtnFg = QStringLiteral("#ffffff");
+        t.runBtnHover = QStringLiteral("#1b9163");
+        t.track = QStringLiteral("#d6dde8");
+        t.brandFrom = QStringLiteral("#e9eefb");
+        t.brandTo = QStringLiteral("#dde6f6");
+        t.brandBorder = QStringLiteral("#c9d8f2");
+        t.brandFg = QStringLiteral("#2f4d86");
+        t.focusRing = QStringLiteral("#eaf0fb");
+        t.toolOverlayBg = QStringLiteral("rgba(24,28,35,.92)");
+        t.toolOverlayFg = QStringLiteral("#9aa4b3");
+    }
+    // 设计稿明确：图像画布两主题恒深，保护图像判读。
+    t.canvas = QStringLiteral("#12151a");
+    return t;
+}
+
+QString ThemeManager::sansFamily() {
+    return QStringLiteral("\"IBM Plex Sans\",\"Noto Sans CJK SC\",\"PingFang SC\",\"Microsoft YaHei\",sans-serif");
+}
+
+QString ThemeManager::monoFamily() {
+    return QStringLiteral("\"IBM Plex Mono\",\"SF Mono\",\"JetBrains Mono\",Consolas,monospace");
+}
+
 namespace {
 
 /// 辅助函数：将整数转字符串并附加 "px"
