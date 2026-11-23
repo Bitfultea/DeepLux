@@ -27,6 +27,10 @@ namespace DeepLux {
 
 ModuleInspectorPanel::ModuleInspectorPanel(QWidget* parent) : QWidget(parent) {
     setObjectName("ModuleInspectorPanel");
+    // QWidget 子类默认不画样式表里的 background/border：不像 QFrame 那样在 paintEvent
+    // 里走 PE_Widget，结果是面板底色整块不画，透明子控件（结果页的 QScrollArea）后面
+    // 露出来的是 splitter 的 workspace 色。检查器「背景和设计不一样」的根因就是这条。
+    setAttribute(Qt::WA_StyledBackground, true);
     setupUi();
 }
 

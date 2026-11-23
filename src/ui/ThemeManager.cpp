@@ -111,6 +111,12 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
     const QString badgeRadius = px(m.badgeRadius);
     const QString panelRadius = px(m.panelRadius);
     const QString baseSpacing = px(m.baseSpacing);
+    // 页签条左侧让位：设计稿 .tabs{padding:0 8px} + 面板 1px 边框。
+    // 这个值同时是圆角覆盖层的缺口宽度——页签贴边就会被缺口啃掉左上角的描边。
+    const QString tabBarInset = px(m.panelRadius + m.borderWidth);
+    // 页签条顶部让位：设计稿 .tabs 高 37px、页签约 30px，上下各留 3~4px。
+    // 不让位的话页签会压在面板顶边的 1px 描边上，轮廓在页签处断一截。
+    const QString tabBarTopInset = px(m.borderWidth + 3);
     const QString toolbarContentHeight = px(m.toolbarHeight - m.borderWidth);
 
     // 所有色值唯一来源：设计稿 v2.5 的 token 真源。
@@ -335,6 +341,8 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
              .arg(processPanelBg);
     s += QString("QWidget#ImageDisplayWidget { background-color: %1; }").arg(imageDisplayBg);
     s += QString("QDockWidget#LogDock { border-top: %1 solid %2; }").arg(borderW, logDockBorderTop);
+    // 日志页签与流程面板同一口径：设计稿 .log-tabs{padding:0 8px}，页签不贴面板左上角。
+    s += QString("QTabWidget#LogTerminalTabs::tab-bar { left: %1; top: %2; }").arg(tabBarInset, tabBarTopInset);
     s += QString("QWidget#LogCornerActions { background-color: %1; }").arg(tabBarBg);
     s += QString("QToolButton#ClearLogButton, QToolButton#CollapseLogButton { background-color: transparent; "
                  "border: none; padding: 4px; }");
@@ -390,7 +398,7 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
              .arg(tabBarTabSelBg, t.accent, t.accentBorder);
     s += QString("QTabBar::tab:hover:!selected { background-color: %1; }").arg(tabBarTabHoverBg);
     s += QString("QTabWidget#ProcessTabWidget::pane { border: none; background-color: %1; }").arg(processPanelBg);
-    s += QString("QTabWidget#ProcessTabWidget::tab-bar { left: %1; }").arg(baseSpacing);
+    s += QString("QTabWidget#ProcessTabWidget::tab-bar { left: %1; top: %2; }").arg(tabBarInset, tabBarTopInset);
     s += QString("QTabWidget#ProcessTabWidget QTabBar::tab { background-color: transparent; color: %1; "
                  "font-size: %2; font-weight: 600; min-height: 30px; min-width: 56px; padding: 5px 14px; "
                  "border: 1px solid transparent; border-radius: %3; margin-right: %4; }")
@@ -421,6 +429,8 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
                  "QToolButton#InspectorCloseBtn:hover { background-color: %1; border-radius: %2; }")
              .arg(t.hover, badgeRadius);
     s += QString("QTabWidget#InspectorTabs::pane { border: none; background-color: %1; }").arg(inspectorPanelBg);
+    // 与流程/日志面板同一口径：检查器的「参数 / 结果」页签同样不贴左上角。
+    s += QString("QTabWidget#InspectorTabs::tab-bar { left: %1; top: %2; }").arg(tabBarInset, tabBarTopInset);
     s += QString("QTabWidget#InspectorTabs QTabBar::tab:selected { background-color: %1; color: %2; "
                  "border: 1px solid %3; border-radius: %4; }")
              .arg(inspectorTabSelBg, t.accent, t.accentBorder, controlRadius);
@@ -445,6 +455,11 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
     s += QString("QWidget#ProcessStatusWidget { background-color: %1; border-top: %2 solid %3; }")
              .arg(t.panel, borderW, t.borderSoft);
     s += QString("QTableWidget#LogTable { font-family: %1; }").arg(ThemeManager::sansFamily());
+    // 设计稿 .log{padding:3px 14px}：日志行文字离面板左缘 14px。
+    // 默认 item 只有 2px 文字边距，时间戳几乎贴着面板边缘，和页签内缩 9px 的行文也不齐。
+    s += QString("QTableWidget#LogTable::item { padding-left: %1; padding-right: 4px; "
+                 "border-bottom: %2 solid %3; }")
+             .arg(px(14), borderW, tableItemBorder);
 
     // 流程面板四态图例：文案用次级文字色；色点的颜色由 MainWindow::refreshLegendDots()
     // 逐点写局部样式表 —— 这几个 QLabel 的全局背景规则实测不渲染（QSS 里

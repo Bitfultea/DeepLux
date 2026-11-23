@@ -6987,10 +6987,10 @@ void MainWindow::refreshPanelCorners() {
     const ThemeTokens tokens = ThemeManager::tokens(m_isDarkTheme);
     const LayoutMetrics metrics = ThemeManager::layoutMetrics();
     // 面板都落在 splitter 里，splitter 的底色就是 workspace —— 圆角外要露出的正是它。
+    // 覆盖层只补缺口、不重画面板色，所以这里不需要传 panel。
     const QList<PanelCornerOverlay*> overlays = findChildren<PanelCornerOverlay*>();
     for (PanelCornerOverlay* overlay : overlays) {
-        overlay->setAppearance(QColor(tokens.panel), QColor(tokens.border), QColor(tokens.workspace),
-                               metrics.panelRadius);
+        overlay->setAppearance(QColor(tokens.border), QColor(tokens.workspace), metrics.panelRadius);
     }
 }
 

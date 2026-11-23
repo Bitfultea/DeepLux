@@ -10,15 +10,16 @@ using namespace DeepLux;
 
 namespace {
 
-const QColor kPanel("#1a1e25");
 const QColor kBorder("#252c37");
 const QColor kOutside("#14161b");
 // 用洋红标出「覆盖层完全没碰过」的位置：覆盖层只应改四个角，其余像素必须原样保留。
 const QColor kUntouched("#ff00ff");
+// 模拟「伸进角里的不透明子控件」（页签条、标题条）：覆盖层不许把它擦掉。
+const QColor kChild("#2e7d32");
 
-QImage renderOverlay(PanelCornerOverlay& overlay, const QSize& size) {
+QImage renderOverlay(PanelCornerOverlay& overlay, const QSize& size, const QColor& background) {
     QImage surface(size, QImage::Format_ARGB32_Premultiplied);
-    surface.fill(kUntouched);
+    surface.fill(background);
     QPainter painter(&surface);
     overlay.render(&painter);
     painter.end();
@@ -35,33 +36,51 @@ class TestPanelCornerOverlay : public QObject {
     Q_OBJECT
 
 private slots:
-    void testCornersAreRoundedAndInteriorStaysPanel() {
+    void testCornerTipIsCutAwayToOutsideColor() {
         QWidget host;
         host.resize(120, 80);
         PanelCornerOverlay overlay(&host);
-        overlay.setAppearance(kPanel, kBorder, kOutside, 8);
-        const QImage surface = renderOverlay(overlay, host.size());
+        overlay.setAppearance(kBorder, kOutside, 8);
+        const QImage surface = renderOverlay(overlay, host.size(), kUntouched);
 
+        // 角尖在圆外，必须让出「面板外」的底色 —— 圆角就是这么来的。
         const QColor topLeft = surface.pixelColor(0, 0);
         const QColor inner = surface.pixelColor(1, 1);
-        const QColor restored = surface.pixelColor(4, 4);
         QVERIFY2(colorDistance(topLeft, kOutside) < 12,
                  qPrintable(QString("corner tip must be the color behind the panel, got %1").arg(topLeft.name())));
         QVERIFY2(
             colorDistance(inner, kOutside) < 12,
             qPrintable(QString("pixel just inside the corner must still be outside color, got %1").arg(inner.name())));
-        QVERIFY2(
-            colorDistance(restored, kPanel) < 12,
-            qPrintable(
-                QString("inside the rounded corner must be restored to panel color, got %1").arg(restored.name())));
+    }
+
+    void testInsideTheArcIsNeverRepainted() {
+        // 这是「页签左上角缺像素」的回归用例：面板的左上角里坐着页签条，
+        // 覆盖层只该清掉圆角之外的缺口，圆角以内一个像素都不许动。
+        // 早先的实现会先刷整块外部色、再按圆角路径刷回面板色，
+        // 于是页签的描边被面板色盖掉，看起来就是「角上少了几个像素」。
+        QWidget host;
+        host.resize(120, 80);
+        PanelCornerOverlay overlay(&host);
+        overlay.setAppearance(kBorder, kOutside, 8);
+        const QImage surface = renderOverlay(overlay, host.size(), kChild);
+
+        const QPoint inside[] = {QPoint(4, 4), QPoint(6, 3), QPoint(3, 6), QPoint(5, 5)};
+        for (const QPoint& point : inside) {
+            const QColor got = surface.pixelColor(point);
+            QVERIFY2(colorDistance(got, kChild) < 12,
+                     qPrintable(QString("overlay must not repaint inside the arc at (%1,%2), got %3 (expected %4)")
+                                    .arg(point.x())
+                                    .arg(point.y())
+                                    .arg(got.name(), kChild.name())));
+        }
     }
 
     void testOnlyCornersAreTouched() {
         QWidget host;
         host.resize(120, 80);
         PanelCornerOverlay overlay(&host);
-        overlay.setAppearance(kPanel, kBorder, kOutside, 8);
-        const QImage surface = renderOverlay(overlay, host.size());
+        overlay.setAppearance(kBorder, kOutside, 8);
+        const QImage surface = renderOverlay(overlay, host.size(), kUntouched);
 
         // 直边与中心必须原样保留：面板自己的 QSS 边框已经在那里，重复描边会加粗。
         const QPoint untouched[] = {QPoint(60, 0), QPoint(60, 40), QPoint(60, 79), QPoint(0, 40), QPoint(119, 40)};
@@ -74,29 +93,29 @@ private slots:
         }
     }
 
-    void testCornerSquareIsPartiallyPainted() {
-        // 「只把角刷成外部色」与「按圆角还原内部」的差别就在于角块既不是纯外部色、
-        // 也不是纯面板色。这条断言能区分「圆角」与「把 8x8 角落整块涂掉」两种实现。
+    void testCornerSquareIsNotAFlatBlock() {
+        // 「补缺口」与「把 8x8 角块整块涂掉」的差别：角块里必须同时存在
+        // 缺口（外部色）、弧线描边，以及未被动过的内部像素。
         QWidget host;
         host.resize(120, 80);
         PanelCornerOverlay overlay(&host);
-        overlay.setAppearance(kPanel, kBorder, kOutside, 8);
-        const QImage surface = renderOverlay(overlay, host.size());
+        overlay.setAppearance(kBorder, kOutside, 8);
+        const QImage surface = renderOverlay(overlay, host.size(), kUntouched);
 
         int outsidePixels = 0;
-        int panelPixels = 0;
+        int untouchedPixels = 0;
         int borderPixels = 0;
         for (int y = 0; y < 8; ++y) {
             for (int x = 0; x < 8; ++x) {
                 const QColor color = surface.pixelColor(x, y);
                 outsidePixels += colorDistance(color, kOutside) < 12;
-                panelPixels += colorDistance(color, kPanel) < 12;
+                untouchedPixels += colorDistance(color, kUntouched) < 12;
                 borderPixels += colorDistance(color, kBorder) < 12;
             }
         }
         QVERIFY2(outsidePixels > 0, "corner must expose the color behind the panel");
-        QVERIFY2(panelPixels > 0, "corner must restore panel color inside the arc");
-        QVERIFY2(outsidePixels + panelPixels < 64, "corner must not be a flat block");
+        QVERIFY2(untouchedPixels > 0, "corner interior must be left alone (no repaint inside the arc)");
+        QVERIFY2(outsidePixels + untouchedPixels < 64, "corner must not be a flat block");
         QVERIFY2(borderPixels > 0, "rounded border stroke is missing");
     }
 
@@ -104,8 +123,8 @@ private slots:
         QWidget host;
         host.resize(120, 80);
         PanelCornerOverlay overlay(&host);
-        overlay.setAppearance(kPanel, kBorder, kOutside, 8);
-        const QImage surface = renderOverlay(overlay, host.size());
+        overlay.setAppearance(kBorder, kOutside, 8);
+        const QImage surface = renderOverlay(overlay, host.size(), kUntouched);
 
         const QPoint corners[] = {QPoint(0, 0), QPoint(119, 0), QPoint(0, 79), QPoint(119, 79)};
         for (const QPoint& corner : corners) {
@@ -118,8 +137,8 @@ private slots:
         QWidget host;
         host.resize(120, 80);
         PanelCornerOverlay overlay(&host);
-        overlay.setAppearance(kPanel, kBorder, kOutside, 0);
-        const QImage surface = renderOverlay(overlay, host.size());
+        overlay.setAppearance(kBorder, kOutside, 0);
+        const QImage surface = renderOverlay(overlay, host.size(), kUntouched);
         QCOMPARE(surface.pixelColor(0, 0), kUntouched);
         QCOMPARE(surface.pixelColor(119, 79), kUntouched);
     }
