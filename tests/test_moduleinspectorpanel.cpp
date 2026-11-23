@@ -1,4 +1,5 @@
 #include <QAction>
+#include <QColor>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -45,6 +46,34 @@ public:
     }
 };
 
+/// 使用真实插件契约形状的参数/输出：specUpperLimit（参数）+ is_pass（布尔输出）。
+class ToleranceTestModule : public ModuleBase {
+    Q_OBJECT
+
+public:
+    explicit ToleranceTestModule(bool pass) : m_pass(pass) {
+        m_moduleId = QStringLiteral("com.deeplux.plugin.gapmeasure3d");
+        m_name = QStringLiteral("Tolerance Test Module");
+        m_params = QJsonObject{{QStringLiteral("specUpperLimit"), 10.0}};
+        m_defaultParams = m_params;
+    }
+
+    bool process(const ImageData& input, ImageData& output) override {
+        Q_UNUSED(input)
+        output = ImageData(QImage(8, 8, QImage::Format_RGB32));
+        output.setData(QStringLiteral("gap_width"), 9.5);
+        output.setData(QStringLiteral("is_pass"), m_pass);
+        return true;
+    }
+
+    QWidget* createConfigWidget() override {
+        return nullptr;
+    }
+
+private:
+    bool m_pass = true;
+};
+
 class TestModuleInspectorPanel : public QObject {
     Q_OBJECT
 
@@ -55,6 +84,7 @@ private slots:
     void testEmptyStateWhenNoSelection();
     void testSetModuleShowsNameAndIcon();
     void testSetOutputShowsResultsData();
+    void testToleranceAndOkNgShownFromRealResultData();
     void testGrabImageResultsShowImageAndPointCloudInfo();
     void testFailureWithoutImageShowsReadableError();
     void testSetDirtyShowsRerunHint();
@@ -150,6 +180,75 @@ void TestModuleInspectorPanel::testSetOutputShowsResultsData() {
     QLabel* statusLabel = panel.findChild<QLabel*>("InspectorStatus");
     QVERIFY(statusLabel != nullptr);
     QVERIFY(statusLabel->text().contains(QStringLiteral("成功")));
+}
+
+void TestModuleInspectorPanel::testToleranceAndOkNgShownFromRealResultData() {
+    const auto findValue = [](QTableWidget* table, const QString& label) -> QString {
+        for (int row = 0; row < table->rowCount(); ++row) {
+            if (table->item(row, 0) && table->item(row, 0)->text() == label && table->item(row, 1)) {
+                return table->item(row, 1)->text();
+            }
+        }
+        return QString();
+    };
+    const auto findCell = [](QTableWidget* table, const QString& label) -> QTableWidgetItem* {
+        for (int row = 0; row < table->rowCount(); ++row) {
+            if (table->item(row, 0) && table->item(row, 0)->text() == label) {
+                return table->item(row, 1);
+            }
+        }
+        return nullptr;
+    };
+
+    PluginInfo info;
+    QJsonObject parameters;
+    QJsonObject specMeta;
+    specMeta[QStringLiteral("label")] = QStringLiteral("规格上限(mm)");
+    parameters[QStringLiteral("specUpperLimit")] = specMeta;
+    QJsonObject results;
+    QJsonObject gapMeta;
+    gapMeta[QStringLiteral("label")] = QStringLiteral("间隙宽度");
+    gapMeta[QStringLiteral("unit")] = QStringLiteral("mm");
+    gapMeta[QStringLiteral("precision")] = 3;
+    results[QStringLiteral("gap_width")] = gapMeta;
+    QJsonObject uiObj;
+    uiObj[QStringLiteral("parameters")] = parameters;
+    uiObj[QStringLiteral("results")] = results;
+    info.ui = uiObj;
+
+    ModuleInspectorPanel panel;
+    ToleranceTestModule passModule(true);
+    panel.setModule(&passModule, QStringLiteral("gap_1"), info);
+    ImageData output;
+    QVERIFY(passModule.process(ImageData(), output));
+    panel.setOutput(output, true, 12);
+
+    auto* table = panel.findChild<QTableWidget*>(QStringLiteral("InspectorResultsTable"));
+    QVERIFY(table != nullptr);
+    const QString toleranceText = findValue(table, QStringLiteral("公差"));
+    QVERIFY2(toleranceText.contains(QStringLiteral("10.000")),
+             "Tolerance must come from the module's real specUpperLimit parameter");
+    QVERIFY2(toleranceText.contains(QStringLiteral("mm")), "Tolerance must keep the real unit");
+
+    QTableWidgetItem* okCell = findCell(table, QStringLiteral("判定"));
+    QVERIFY2(okCell != nullptr, "Result verdict must be shown beside the measurement");
+    QCOMPARE(okCell->text(), QStringLiteral("OK"));
+    QCOMPARE(okCell->foreground().color(), QColor(ThemeManager::tokens(false).green));
+    QVERIFY2(okCell->background().color().alpha() > 0, "Verdict badge must carry a colored background");
+
+    ToleranceTestModule failModule(false);
+    ModuleInspectorPanel failPanel;
+    failPanel.setModule(&failModule, QStringLiteral("gap_2"), info);
+    ImageData failOutput;
+    QVERIFY(failModule.process(ImageData(), failOutput));
+    failPanel.setOutput(failOutput, true, 12);
+    auto* failTable = failPanel.findChild<QTableWidget*>(QStringLiteral("InspectorResultsTable"));
+    QVERIFY(failTable != nullptr);
+    QTableWidgetItem* ngCell = findCell(failTable, QStringLiteral("判定"));
+    QVERIFY2(ngCell != nullptr, "Failed verdict must also be shown");
+    QCOMPARE(ngCell->text(), QStringLiteral("NG"));
+    QCOMPARE(ngCell->foreground().color(), QColor(ThemeManager::tokens(false).red));
+    QVERIFY2(ngCell->background().color().alpha() > 0, "NG badge must carry a colored background");
 }
 
 void TestModuleInspectorPanel::testGrabImageResultsShowImageAndPointCloudInfo() {
