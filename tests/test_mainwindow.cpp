@@ -725,6 +725,7 @@ private slots:
     void cleanup();
 
     void testOpenProjectSyncsProcessTreeAndFlowCanvas();
+    void testProcessTreeShowsVisibleRunningStatusAndLegend();
     void testG4LegacyControlEdgeIncrementalSyncUsesInferredType();
     void testG4AgentRemoveUndoKeepsProcessTreeOrder();
     void testG4AgentMoveUndoKeepsProcessTreeOrder();
@@ -10150,6 +10151,58 @@ void TestMainWindow::testGrabImageEditorSurvivesCommitSignal() {
                                       Q_ARG(QString, QStringLiteral("grab_config_1"))));
     QCoreApplication::processEvents();
     QVERIFY(checkedDialog);
+}
+
+void TestMainWindow::testProcessTreeShowsVisibleRunningStatusAndLegend() {
+    MainWindow window;
+    Project* project = ProjectManager::instance().newProject();
+    QVERIFY(project != nullptr);
+
+    ModuleInstance module;
+    module.id = QStringLiteral("legend_module_1");
+    module.moduleId = QStringLiteral("SaveImage");
+    module.name = QStringLiteral("Legend module");
+    project->addModule(module);
+    QCoreApplication::processEvents();
+
+    QTreeWidget* tree = window.findChild<QTreeWidget*>(QStringLiteral("ProcessTree"));
+    QVERIFY(tree != nullptr);
+    QCOMPARE(tree->topLevelItemCount(), 1);
+
+    QVERIFY(QMetaObject::invokeMethod(&window, "setProcessItemStatusForTest", Qt::DirectConnection, Q_ARG(int, 0),
+                                      Q_ARG(QString, QStringLiteral("running")),
+                                      Q_ARG(QString, QStringLiteral("12 ms"))));
+    QCOMPARE(tree->topLevelItem(0)->text(1), QStringLiteral("运行中"));
+    QVERIFY(!tree->topLevelItem(0)->text(1).contains(QStringLiteral("ms")));
+    QVERIFY(!tree->topLevelItem(0)->toolTip(0).isEmpty());
+
+    QVERIFY(QMetaObject::invokeMethod(&window, "setProcessItemStatusForTest", Qt::DirectConnection, Q_ARG(int, 0),
+                                      Q_ARG(QString, QStringLiteral("success")),
+                                      Q_ARG(QString, QStringLiteral("12 ms"))));
+    QCOMPARE(tree->topLevelItem(0)->text(1), QStringLiteral("12 ms"));
+
+    QWidget* legend = window.findChild<QWidget*>(QStringLiteral("ProcessStatusLegend"));
+    QVERIFY2(legend != nullptr, "Process panel should expose a four-state legend");
+    const QStringList texts{QStringLiteral("成功"), QStringLiteral("运行中"), QStringLiteral("失败"),
+                            QStringLiteral("未运行")};
+    for (const QString& text : texts) {
+        bool found = false;
+        for (QLabel* label : legend->findChildren<QLabel*>()) {
+            if (label->text() == text && label->isVisibleTo(&window)) {
+                found = true;
+                break;
+            }
+        }
+        QVERIFY2(found, qPrintable(QStringLiteral("Legend text missing: %1").arg(text)));
+    }
+    for (const QString& objectName :
+         {QStringLiteral("ProcessLegendDotSuccess"), QStringLiteral("ProcessLegendDotRunning"),
+          QStringLiteral("ProcessLegendDotFailure"), QStringLiteral("ProcessLegendDotIdle")}) {
+        QVERIFY2(legend->findChild<QLabel*>(objectName) != nullptr,
+                 qPrintable(QStringLiteral("Legend color dot missing: %1").arg(objectName)));
+    }
+    ProjectManager::instance().closeProject();
+    QCoreApplication::processEvents();
 }
 
 void TestMainWindow::testOpenProjectSyncsProcessTreeAndFlowCanvas() {

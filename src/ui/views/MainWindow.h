@@ -93,6 +93,7 @@ public:
     Q_INVOKABLE void setInvalidateNextReorderForTest(bool enabled);
     // 测试辅助：最近一次结构编辑失败原因。
     Q_INVOKABLE QString lastStructureError() const;
+    Q_INVOKABLE void setProcessItemStatusForTest(int topLevelIndex, const QString& status, const QString& timeText);
     // 测试/截图辅助：统一选择入口（同步流程树/画布/检查器）
     void selectModuleForCapture(const QString& instanceId) {
         selectModule(instanceId, true, true);

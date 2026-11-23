@@ -7826,6 +7826,15 @@ void MainWindow::clearExecutionHighlight(QTreeWidgetItem* item) {
     }
 }
 
+#ifdef DEEPLUX_BUILD_TESTS
+void MainWindow::setProcessItemStatusForTest(int topLevelIndex, const QString& status, const QString& timeText) {
+    if (!m_processTreeController) {
+        return;
+    }
+    setProcessItemStatus(m_processTreeController->topLevelItem(topLevelIndex), status, timeText);
+}
+#endif
+
 void MainWindow::setProcessItemStatus(QTreeWidgetItem* item, const QString& status, const QString& timeText) {
     if (!item) {
         return;
