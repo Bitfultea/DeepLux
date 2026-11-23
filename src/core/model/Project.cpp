@@ -586,7 +586,11 @@ void Project::setLayoutInitialized(bool initialized) {
     if (m_layoutInitialized == initialized)
         return;
     m_layoutInitialized = initialized;
-    touch();
+    // 不调用 touch()：这是自动布局跑过一遍后写回的派生状态，不是用户的编辑动作。
+    // 布局真正改了什么（节点坐标）已经由 FlowLayoutCoordinator 里的 setModulePosition()
+    // 各自置脏，那一次 touch 会连带把本标记一起存盘；这里再 touch 一次只会让
+    // 「打开工程→自动布局空跑一次→关闭」被判成有未保存修改，就退出路径弹出
+    // 一个用户无从理解的保存询问（延迟关闭路径上还会把模态框开在运行收尾之间）。
 }
 
 ModuleInstance* Project::findModule(const QString& instanceId) {
