@@ -1,0 +1,650 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-page-node-id="8z3t7beXcOJJb6wm3gDHqA">
+<head data-page-node-id="nXghqF6HN1pZ4Zz8vvDAIv">
+<meta charset="UTF-8" data-page-node-id="8LcZ8kidKw48dTWanxDSV1">
+<meta name="viewport" content="width=device-width, initial-scale=1.0" data-page-node-id="FnHMZ7I57tjLowM8fJ9TMD">
+<title>DeepLux Vision · 界面重设计效果图 v1</title>
+<style>
+/* ============================================================
+   DeepLux Vision — UI Redesign v1 (布局不变 · 视觉与易用性升级)
+   调性：精密仪器 / 工业实用 / 克制的深色 + 单一钢蓝强调 + 琥珀信号点缀
+   ============================================================ */
+:root{
+  --bg-0:#101216;   /* 应用外框 / 分割区 */
+  --bg-1:#16191f;   /* 面板主体 */
+  --bg-2:#1c2027;   /* 面板标题 / 工具栏 / 菜单栏 */
+  --bg-3:#232833;   /* 输入框 / 参数卡片 */
+  --bg-hover:#2a303b;
+  --bg-active:#313947;
+  --border:#2c333f;
+  --border-soft:#232933;
+  --text-1:#e8ebf1;
+  --text-2:#9aa4b3;
+  --text-3:#6a7481;
+  --accent:#6ea8fe;         /* 钢蓝：选中 / 焦点 / 主 Tab */
+  --accent-dim:rgba(110,168,254,.13);
+  --accent-border:rgba(110,168,254,.45);
+  --amber:#e6a844;          /* 信号琥珀：品牌标记 / 关键测量读数 */
+  --green:#46b585;
+  --green-dim:rgba(70,181,133,.14);
+  --red:#e06c75;
+  --red-dim:rgba(224,108,117,.13);
+  --warn:#d9a13b;
+  --warn-dim:rgba(217,161,59,.14);
+  --sans:"IBM Plex Sans","Noto Sans CJK SC","PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,"SF Mono","JetBrains Mono",Consolas,monospace;
+  --r-panel:6px; --r-ctrl:5px; --r-badge:4px;
+  --shadow-pop:0 10px 30px rgba(0,0,0,.5);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#0b0d11;color:var(--text-1);font-family:var(--sans);font-size:13px;line-height:1.5;
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+svg.ic{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
+button{font-family:inherit;color:inherit;background:none;border:none;cursor:pointer}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:#2c333f;border-radius:6px;border:2px solid transparent;background-clip:content-box}
+::-webkit-scrollbar-track{background:transparent}
+
+/* ---------- 文档页 ---------- */
+.doc-head{max-width:1760px;margin:0 auto;padding:34px 28px 18px;display:flex;align-items:flex-end;gap:24px;flex-wrap:wrap}
+.doc-head h1{font-size:22px;font-weight:600;letter-spacing:.2px}
+.doc-head h1 .v{color:var(--text-3);font-weight:400;font-size:13px;margin-left:10px;font-family:var(--mono)}
+.doc-head p{color:var(--text-2);font-size:12.5px;max-width:760px;margin-top:6px}
+.zoom{margin-left:auto;display:flex;gap:6px;align-items:center;color:var(--text-3);font-size:12px}
+.zoom button{padding:5px 11px;border:1px solid var(--border);border-radius:var(--r-ctrl);color:var(--text-2);font-family:var(--mono);font-size:12px}
+.zoom button:hover{background:var(--bg-hover);color:var(--text-1)}
+.zoom button.on{border-color:var(--accent-border);color:var(--accent);background:var(--accent-dim)}
+.stage{padding:6px 28px 30px;overflow:auto}
+.app{width:1680px;min-width:1680px;margin:0 auto;background:var(--bg-0);border:1px solid var(--border);
+  border-radius:10px;overflow:hidden;transform-origin:top center;box-shadow:0 30px 80px rgba(0,0,0,.55)}
+
+/* ---------- 菜单栏 ---------- */
+.menubar{height:36px;background:var(--bg-2);display:flex;align-items:center;padding:0 12px;gap:2px;border-bottom:1px solid var(--border-soft)}
+.brand{display:flex;align-items:center;gap:9px;padding-right:16px;margin-right:8px;border-right:1px solid var(--border)}
+.brand .mark{width:22px;height:22px;border-radius:5px;
+  background:linear-gradient(135deg,#33405a,#1a2233);border:1px solid #3a4a6b;display:grid;place-items:center;color:var(--amber)}
+.brand .name{font-weight:600;font-size:13px;letter-spacing:.2px}
+.brand .name b{color:var(--amber);font-weight:600}
+.menu{padding:5px 11px;border-radius:var(--r-ctrl);color:var(--text-2);font-size:12.5px}
+.menu:hover{background:var(--bg-hover);color:var(--text-1)}
+.menubar .sp{flex:1}
+.msearch{display:flex;align-items:center;gap:7px;background:var(--bg-3);border:1px solid var(--border);
+  border-radius:var(--r-ctrl);padding:4px 10px;color:var(--text-3);font-size:12px;width:230px}
+.msearch kbd{margin-left:auto;font-family:var(--mono);font-size:10.5px;color:var(--text-3);border:1px solid var(--border);border-radius:3px;padding:0 5px}
+.avatar{width:23px;height:23px;border-radius:50%;background:#33405a;color:#cfe0ff;display:grid;place-items:center;font-size:11px;margin-left:12px;border:1px solid #3a4a6b}
+
+/* ---------- 工具栏 ---------- */
+.toolbar{height:54px;background:var(--bg-2);display:flex;align-items:center;padding:0 14px;gap:8px;border-bottom:1px solid var(--border)}
+.tgroup{display:flex;align-items:center;gap:3px}
+.tsep{width:1px;height:24px;background:var(--border);margin:0 8px}
+.tbtn{display:flex;align-items:center;gap:7px;padding:7px 11px;border-radius:var(--r-ctrl);color:var(--text-2);font-size:12.5px;border:1px solid transparent}
+.tbtn svg.ic{width:17px;height:17px}
+.tbtn:hover{background:var(--bg-hover);color:var(--text-1)}
+.tbtn:active{background:var(--bg-active)}
+.tbtn.primary{background:var(--green);color:#0c1512;font-weight:600;border-color:transparent;padding:7px 16px}
+.tbtn.primary:hover{background:#54c795;color:#0c1512}
+.tbtn.danger{color:var(--red)}
+.tbtn.danger:hover{background:var(--red-dim)}
+.tbtn.icon-only{padding:7px}
+.tbtn.on{background:var(--accent-dim);color:var(--accent);border-color:var(--accent-border)}
+.toolbar .sp{flex:1}
+.runstate{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-2);padding:5px 12px;border:1px solid var(--border);border-radius:20px;background:var(--bg-1)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--green);flex:none}
+.dot.blue{background:var(--accent)} .dot.amber{background:var(--amber)} .dot.red{background:var(--red)} .dot.grey{background:var(--text-3)}
+
+/* ---------- 主区 ---------- */
+.main{display:flex;height:896px}
+.panel{background:var(--bg-1);display:flex;flex-direction:column;min-width:0;min-height:0}
+.phead{height:36px;background:var(--bg-2);display:flex;align-items:center;padding:0 12px;gap:8px;
+  border-bottom:1px solid var(--border-soft);flex:none;font-size:12.5px;font-weight:600;color:var(--text-1)}
+.phead .sub{color:var(--text-3);font-weight:400;font-size:11.5px;font-family:var(--mono)}
+.phead .sp{flex:1}
+.hbtn{width:22px;height:22px;border-radius:4px;display:grid;place-items:center;color:var(--text-3)}
+.hbtn:hover{background:var(--bg-hover);color:var(--text-1)}
+.hbtn svg.ic{width:14px;height:14px}
+.vsep{width:5px;background:var(--bg-0);flex:none;cursor:col-resize}
+.hsep{height:5px;background:var(--bg-0);flex:none;cursor:row-resize}
+
+/* 左：工具箱 */
+.toolbox{width:252px;flex:none;border-right:1px solid var(--border-soft)}
+.search{margin:10px 12px;display:flex;align-items:center;gap:7px;background:var(--bg-3);border:1px solid var(--border);border-radius:var(--r-ctrl);padding:6px 10px;color:var(--text-3);font-size:12px}
+.search input{background:none;border:none;outline:none;color:var(--text-1);font-size:12px;width:100%;font-family:inherit}
+.tscroll{flex:1;overflow:auto;padding:0 8px 12px}
+.cat{margin-top:6px}
+.cat-h{display:flex;align-items:center;gap:7px;padding:6px 8px;color:var(--text-2);font-size:12px;font-weight:600;border-radius:var(--r-ctrl)}
+.cat-h:hover{background:var(--bg-hover)}
+.cat-h svg.ic{width:13px;height:13px;color:var(--text-3)}
+.cat-h .n{margin-left:auto;color:var(--text-3);font-family:var(--mono);font-size:10.5px;font-weight:400}
+.tool{display:flex;align-items:center;gap:9px;padding:6px 10px 6px 24px;border-radius:var(--r-ctrl);color:var(--text-1);font-size:12.5px;cursor:grab;border:1px solid transparent}
+.tool svg.ic{width:15px;height:15px;color:var(--text-2)}
+.tool:hover{background:var(--bg-hover)}
+.tool:hover svg.ic{color:var(--accent)}
+.tool.sel{background:var(--accent-dim);border-color:var(--accent-border)}
+.tool.sel svg.ic{color:var(--accent)}
+.tool .tag{margin-left:auto;font-size:10px;color:var(--amber);border:1px solid rgba(230,168,68,.35);border-radius:3px;padding:0 4px;font-family:var(--mono)}
+
+/* 右上区 */
+.right{flex:1;display:flex;flex-direction:column;min-width:0}
+.top{flex:1;display:flex;min-height:0}
+.process{width:296px;flex:none;border-right:1px solid var(--border-soft)}
+.tabs{display:flex;align-items:center;gap:2px;height:36px;background:var(--bg-2);border-bottom:1px solid var(--border-soft);padding:0 8px;flex:none}
+.tab{padding:7px 13px;font-size:12.5px;color:var(--text-2);border-bottom:2px solid transparent;display:flex;align-items:center;gap:7px}
+.tab:hover{color:var(--text-1)}
+.tab.on{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
+.tab .cnt{font-family:var(--mono);font-size:10px;background:var(--bg-3);border:1px solid var(--border);border-radius:8px;padding:0 5px;color:var(--text-2);line-height:1.5}
+.ctrlbar{display:flex;align-items:center;gap:4px;padding:9px 10px;border-bottom:1px solid var(--border-soft);flex:none}
+.cbtn{display:flex;align-items:center;gap:5px;font-size:12px;padding:5px 9px;border-radius:var(--r-ctrl);color:var(--text-2);border:1px solid transparent}
+.cbtn svg.ic{width:14px;height:14px}
+.cbtn:hover{background:var(--bg-hover);color:var(--text-1)}
+.cbtn.run{color:var(--green)} .cbtn.run:hover{background:var(--green-dim)}
+.cbtn.stop{color:var(--red)} .cbtn.stop:hover{background:var(--red-dim)}
+.tree{flex:1;overflow:auto;padding:8px}
+.node{display:flex;align-items:center;gap:9px;padding:7px 10px;border-radius:var(--r-ctrl);border:1px solid transparent;position:relative}
+.node+.node{margin-top:2px}
+.node:hover{background:var(--bg-hover)}
+.node.sel{background:var(--accent-dim);border-color:var(--accent-border)}
+.node.sel::before{content:"";position:absolute;left:-8px;top:8px;bottom:8px;width:2px;background:var(--accent);border-radius:2px}
+.node svg.ic{width:15px;height:15px;color:var(--text-2)}
+.node.sel svg.ic{color:var(--accent)}
+.node .nm{font-size:12.5px;color:var(--text-1)}
+.node .id{font-size:10.5px;color:var(--text-3);font-family:var(--mono);margin-left:2px}
+.node .ms{margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--text-2)}
+.node.sel .ms{color:var(--accent)}
+.node .st{width:7px;height:7px;border-radius:50%;flex:none}
+.node.running{background:linear-gradient(90deg,rgba(110,168,254,.10),transparent);border-color:var(--accent-border)}
+.node.running .nm{color:var(--accent)}
+.node.fail .nm{color:var(--red)}
+.legend{padding:9px 14px;border-top:1px solid var(--border-soft);display:flex;gap:14px;color:var(--text-3);font-size:11px;flex:none}
+.legend i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;vertical-align:middle}
+
+/* 图像视口 */
+.viewport{flex:1;min-width:0;background:#0e1013;display:flex;flex-direction:column}
+.vp-tabs{display:flex;align-items:center;height:36px;background:var(--bg-2);border-bottom:1px solid var(--border-soft);padding:0 8px;flex:none;gap:2px}
+.vp-tab{display:flex;align-items:center;gap:7px;padding:6px 12px;font-size:12px;color:var(--text-2);border:1px solid transparent;border-radius:var(--r-ctrl) var(--r-ctrl) 0 0}
+.vp-tab.on{background:#0e1013;color:var(--text-1);border-color:var(--border-soft);border-bottom-color:#0e1013;position:relative;top:1px}
+.vp-tab .dot{width:6px;height:6px}
+.vp-body{flex:1;position:relative;overflow:hidden}
+.vp-tools{position:absolute;top:12px;right:12px;display:flex;gap:2px;background:rgba(28,32,39,.92);border:1px solid var(--border);
+  border-radius:8px;padding:4px;box-shadow:var(--shadow-pop);backdrop-filter:blur(6px)}
+.vp-tools button{width:30px;height:30px;border-radius:5px;display:grid;place-items:center;color:var(--text-2)}
+.vp-tools button:hover{background:var(--bg-hover);color:var(--text-1)}
+.vp-tools button.on{color:var(--accent);background:var(--accent-dim)}
+.vp-tools .vr{width:1px;background:var(--border);margin:5px 3px}
+.vp-meta{position:absolute;top:14px;left:16px;font-family:var(--mono);font-size:11px;color:var(--text-2);
+  background:rgba(16,18,22,.72);border:1px solid var(--border-soft);border-radius:6px;padding:6px 10px;line-height:1.7}
+.vp-meta b{color:var(--text-1);font-weight:500}
+.vp-read{position:absolute;left:16px;bottom:14px;display:flex;gap:10px;align-items:center}
+.readout{background:rgba(16,18,22,.82);border:1px solid var(--border);border-radius:6px;padding:7px 12px;font-family:var(--mono);font-size:11px;color:var(--text-2)}
+.readout b{color:var(--amber);font-weight:600;font-size:13px}
+.vp-status{height:26px;background:var(--bg-2);border-top:1px solid var(--border-soft);display:flex;align-items:center;
+  padding:0 14px;gap:18px;font-family:var(--mono);font-size:11px;color:var(--text-3);flex:none}
+.vp-status b{color:var(--text-2);font-weight:400}
+
+/* 检查器 */
+.inspector{width:300px;flex:none;border-left:1px solid var(--border-soft)}
+.insp-scroll{flex:1;overflow:auto;padding:12px}
+.group{background:var(--bg-3);border:1px solid var(--border);border-radius:var(--r-panel);margin-bottom:12px;overflow:hidden}
+.group-h{padding:9px 12px;font-size:12px;font-weight:600;color:var(--text-1);border-bottom:1px solid var(--border);display:flex;align-items:center;gap:8px}
+.group-h svg.ic{width:13px;height:13px;color:var(--text-3)}
+.group-b{padding:11px 12px;display:flex;flex-direction:column;gap:11px}
+.field{display:flex;flex-direction:column;gap:5px}
+.field label{font-size:11.5px;color:var(--text-2);display:flex;align-items:center}
+.field label .val{margin-left:auto;font-family:var(--mono);color:var(--accent);font-size:11.5px}
+.input{background:var(--bg-1);border:1px solid var(--border);border-radius:var(--r-ctrl);padding:6px 9px;color:var(--text-1);font-size:12px;display:flex;align-items:center;gap:6px}
+.input:hover{border-color:#3a4453}
+.input.focus{border-color:var(--accent-border);box-shadow:0 0 0 3px var(--accent-dim)}
+.input .caret{margin-left:auto;color:var(--text-3)}
+.input.mono{font-family:var(--mono)}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.row4{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.row4 .input{padding:5px 6px;font-size:11px;justify-content:center}
+input[type=range]{-webkit-appearance:none;width:100%;height:4px;border-radius:3px;background:linear-gradient(90deg,var(--accent) 62%,#333b48 62%);outline:none}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:13px;height:13px;border-radius:50%;background:#dfe8ff;border:2px solid var(--accent);cursor:pointer}
+.switch{width:32px;height:18px;border-radius:10px;background:var(--green);position:relative;flex:none}
+.switch::after{content:"";position:absolute;top:2px;right:2px;width:14px;height:14px;border-radius:50%;background:#0e1512}
+.switch.off{background:#3a4250}.switch.off::after{right:auto;left:2px;background:#9aa4b3}
+.result{display:flex;align-items:baseline;gap:10px;background:var(--bg-1);border:1px solid rgba(230,168,68,.3);border-radius:var(--r-ctrl);padding:10px 12px}
+.result .k{font-size:11.5px;color:var(--text-2)}
+.result .v{font-family:var(--mono);font-size:22px;color:var(--amber);font-weight:600;letter-spacing:.5px;margin-left:auto}
+.result .u{font-size:12px;color:var(--text-2)}
+.okbadge{display:inline-flex;align-items:center;gap:5px;color:var(--green);background:var(--green-dim);border:1px solid rgba(70,181,133,.35);
+  font-size:11px;border-radius:var(--r-badge);padding:2px 8px;font-weight:600}
+
+/* 底部日志 */
+.bottom{height:212px;flex:none;border-top:1px solid var(--border)}
+.log-tabs{display:flex;align-items:center;height:34px;background:var(--bg-2);border-bottom:1px solid var(--border-soft);padding:0 8px;gap:2px;flex:none}
+.log-list{flex:1;overflow:auto;padding:6px 0;font-size:12px}
+.log{display:flex;align-items:baseline;gap:10px;padding:3px 14px;font-size:12px}
+.log:hover{background:var(--bg-hover)}
+.log .ts{font-family:var(--mono);color:var(--text-3);font-size:11px;flex:none}
+.lvl{flex:none;width:46px;text-align:center;font-family:var(--mono);font-size:10px;border-radius:3px;padding:0 0;line-height:1.7;font-weight:600}
+.lvl.info{color:var(--accent);background:var(--accent-dim)}
+.lvl.ok{color:var(--green);background:var(--green-dim)}
+.lvl.warn{color:var(--warn);background:var(--warn-dim)}
+.lvl.err{color:var(--red);background:var(--red-dim)}
+.log .src{color:var(--text-2);flex:none;font-size:11.5px}
+.log .msg{color:var(--text-1)}
+.log .msg .num{font-family:var(--mono);color:var(--text-2)}
+.log .msg .num.hot{color:var(--amber)}
+
+/* 状态栏 */
+.statusbar{height:28px;background:var(--bg-2);border-top:1px solid var(--border);display:flex;align-items:center;
+  padding:0 14px;gap:18px;font-size:11.5px;color:var(--text-2);flex:none}
+.statusbar .it{display:flex;align-items:center;gap:6px}
+.statusbar .mono{font-family:var(--mono);font-size:11px}
+.statusbar .sp{flex:1}
+.statusbar svg.ic{width:13px;height:13px}
+
+/* ---------- 规范区 ---------- */
+.spec{max-width:1760px;margin:0 auto;padding:10px 28px 70px}
+.spec h2{font-size:16px;margin:26px 0 4px;font-weight:600}
+.spec .note{color:var(--text-2);font-size:12.5px;margin-bottom:14px}
+.spec-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px}
+.card{background:var(--bg-1);border:1px solid var(--border);border-radius:8px;padding:16px}
+.card h3{font-size:12.5px;color:var(--text-2);font-weight:600;margin-bottom:12px;letter-spacing:.3px}
+.sw{display:flex;align-items:center;gap:10px;padding:5px 0;font-size:12px}
+.sw .chip{width:34px;height:22px;border-radius:4px;border:1px solid rgba(255,255,255,.09);flex:none}
+.sw .hex{font-family:var(--mono);color:var(--text-3);font-size:11px;margin-left:auto}
+.type-row{display:flex;align-items:baseline;gap:12px;padding:4px 0}
+.type-row .sz{font-family:var(--mono);font-size:10.5px;color:var(--text-3);width:64px;flex:none}
+.btn-demo{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+.spec ul{list-style:none}
+.spec li{padding:5px 0 5px 18px;position:relative;color:var(--text-2);font-size:12.5px}
+.spec li::before{content:"";position:absolute;left:2px;top:12px;width:5px;height:5px;border-radius:50%;background:var(--accent)}
+.spec li b{color:var(--text-1);font-weight:600}
+</style>
+</head>
+<body data-page-node-id="HL6SMIhAZTyDgH8RDom5Et">
+
+<!-- 可复用线性图标 -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" data-page-node-id="P8nBD1SHmmLnuDHg0x4m7B"><defs data-page-node-id="4Twf2nijFfH7A7BKel7Ruw">
+<symbol id="i-logo" viewBox="0 0 24 24" data-page-node-id="P02GSHGfmEBWchs1PnzPsr"><path d="M4 7h16M4 12h10M4 17h7" data-page-node-id="XyjPPF7zsnJ79XbptNu943"/><circle cx="18" cy="15" r="3.2" data-page-node-id="wyKhr4qZenqBxm22vmmmM8"/></symbol>
+<symbol id="i-new" viewBox="0 0 24 24" data-page-node-id="uMGc3i9xIDED6H6kwy9NlD"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" data-page-node-id="yfrVF3xldvqLoptnugSloO"/><path d="M14 3v5h5M12 11v6M9 14h6" data-page-node-id="iIWF7yGarHXM6HU5Ekkdn4"/></symbol>
+<symbol id="i-open" viewBox="0 0 24 24" data-page-node-id="Q4gEZyBgVixURnADiiW3qH"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" data-page-node-id="8evB6g5hN3ZxzIqtX7GOv5"/></symbol>
+<symbol id="i-save" viewBox="0 0 24 24" data-page-node-id="qkWbIOvbAQ0kPCxIm3I9ey"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" data-page-node-id="CWPmjZJPeuEMCn6z8L9unW"/><path d="M17 21v-8H7v8M7 3v5h8" data-page-node-id="yhblMT5g3BH7dLYnnODZ6q"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24" data-page-node-id="jFnwZ3OO44U8JffZLJ7ost"><path d="M6 4l14 8-14 8z" data-page-node-id="By8SqOP1AGsEjwL1iWKp8S"/></symbol>
+<symbol id="i-step" viewBox="0 0 24 24" data-page-node-id="wFJt1SQgliC7j88G2FrqWY"><path d="M5 4l10 8-10 8zM19 5v14" data-page-node-id="HBXlwCCihLE7GfByTDajpp"/></symbol>
+<symbol id="i-cycle" viewBox="0 0 24 24" data-page-node-id="eRwbZHmHbCfm7Az9zQzUAQ"><path d="M17 2l4 4-4 4" data-page-node-id="J1F5fXq4ovBS7qmYSg6pGE"/><path d="M3 11V9a4 4 0 0 1 4-4h14M7 22l-4-4 4-4" data-page-node-id="i2gz6tBnm4JWbHxHnWl3VG"/><path d="M21 13v2a4 4 0 0 1-4 4H3" data-page-node-id="jGI42eiQOJYGg1x3H9pHcd"/></symbol>
+<symbol id="i-stop" viewBox="0 0 24 24" data-page-node-id="fMC8ky1LJcbq4WkhwQoP0D"><rect x="6" y="6" width="12" height="12" rx="2" data-page-node-id="eGzxlnl1Jgu9ouJwdkGSGp"/></symbol>
+<symbol id="i-calib" viewBox="0 0 24 24" data-page-node-id="lyi0XfSdrOHs5NBhs58kcq"><circle cx="12" cy="12" r="7" data-page-node-id="nNVBXR5DH8T72BhsxAHBIz"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4" data-page-node-id="j00pFPXG2mCAmAGPK9cJjL"/></symbol>
+<symbol id="i-anno" viewBox="0 0 24 24" data-page-node-id="4ZTBeJ5uIdOnXe4Jx6SrA9"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" data-page-node-id="WtB73BqAcjUhabZ2z71T63"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24" data-page-node-id="kW9Naz5cXOsJWg0AXfhJi9"><circle cx="11" cy="11" r="7" data-page-node-id="KBByMJUFbbWSmV1OvkSD7s"/><path d="M21 21l-4.3-4.3" data-page-node-id="285zguf0e8t1KZ38BSthHX"/></symbol>
+<symbol id="i-chev" viewBox="0 0 24 24" data-page-node-id="2R9dsHXkE4y8GGonzOTQFB"><path d="M6 9l6 6 6-6" data-page-node-id="5tJC3dQxelWLqA8Do77wPj"/></symbol>
+<symbol id="i-close" viewBox="0 0 24 24" data-page-node-id="HhfsAjYrYn27AvKIqKXYZx"><path d="M18 6L6 18M6 6l12 12" data-page-node-id="3JCJXZGwFQqVwufm9GNH1C"/></symbol>
+<symbol id="i-cam" viewBox="0 0 24 24" data-page-node-id="v5fZMdbgq4T2YbSGBTx0kk"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" data-page-node-id="UEYXMRWJo66tWU2I4Zh70K"/><circle cx="12" cy="13" r="4" data-page-node-id="7dWiRHZT9OEcQGuReWD2HR"/></symbol>
+<symbol id="i-img" viewBox="0 0 24 24" data-page-node-id="seabkYYBvwKFs0EozzbsjK"><rect x="3" y="3" width="18" height="18" rx="2" data-page-node-id="UrRskf7iT1PvqOaJE3nhZy"/><circle cx="8.5" cy="8.5" r="1.5" data-page-node-id="Ulair3bziZybGQsqvQSy6Q"/><path d="M21 15l-5-5L5 21" data-page-node-id="wF5lvnSoDAwBoQDgBRKXOO"/></symbol>
+<symbol id="i-filter" viewBox="0 0 24 24" data-page-node-id="plUNytZDFeBtBPDqwzh99d"><path d="M22 3H2l8 9.5V19l4 2v-8.5z" data-page-node-id="ALNCijyWEcSeoP5kf76dWt"/></symbol>
+<symbol id="i-match" viewBox="0 0 24 24" data-page-node-id="67IKgrXA0XduanoCXnkuN1"><rect x="3" y="3" width="8" height="8" rx="1" data-page-node-id="G84ssFfIUgBSrEl4XYhoDd"/><rect x="13" y="13" width="8" height="8" rx="1" data-page-node-id="n8JCdHOTiEO7VW84K3whoR"/><path d="M11 7h6v6" data-page-node-id="BXRVINGqp3ue9zdWqoJEGG"/></symbol>
+<symbol id="i-edge" viewBox="0 0 24 24" data-page-node-id="t94KI8AYAWnECxLTihzgRB"><path d="M3 17l5-10 4 7 3-4 6 7" data-page-node-id="KQFBydzrDh6TnE8aKs79Im"/><path d="M3 21h18" data-page-node-id="vS6F77qhiGSRoZHqzaFeMO"/></symbol>
+<symbol id="i-measure" viewBox="0 0 24 24" data-page-node-id="NVG51GoKRD0tiEw0kYb7WS"><path d="M3 15L15 3l6 6L9 21z" data-page-node-id="bx2C51bOPTlvP5hHieOzZH"/><path d="M7 11l2 2M10 8l2 2M13 5l2 2" data-page-node-id="Ukef0ux1ws3ReZvBHPjLmu"/></symbol>
+<symbol id="i-ai" viewBox="0 0 24 24" data-page-node-id="3bFpiTjJrTJBA9mlpzbycw"><rect x="5" y="5" width="14" height="14" rx="2" data-page-node-id="JBwSAC7XmzAODxOLUHQFJx"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3" data-page-node-id="lDqJgOMAF5o6bbHNTzjIh5"/><circle cx="12" cy="12" r="2.5" data-page-node-id="EDqVMj02bydz7mHTyWprHn"/></symbol>
+<symbol id="i-out" viewBox="0 0 24 24" data-page-node-id="irYJ0c5WDkvzDPpSRjfRsA"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" data-page-node-id="qDA9ybxBnQyTGXa8RTDv5R"/></symbol>
+<symbol id="i-clear" viewBox="0 0 24 24" data-page-node-id="iK8GFfK6HSBozlsan7N04W"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" data-page-node-id="giPDV5vvIet6FLlP2AmcMj"/></symbol>
+<symbol id="i-zin" viewBox="0 0 24 24" data-page-node-id="CQV7bZdfXON5gaqABGjjBb"><circle cx="11" cy="11" r="7" data-page-node-id="7FYGxDC8ctIKfUV1ahMRst"/><path d="M21 21l-4.3-4.3M11 8v6M8 11h6" data-page-node-id="qV3NHjQa5wRnIFTpPiBqu9"/></symbol>
+<symbol id="i-zout" viewBox="0 0 24 24" data-page-node-id="NMschRtwbHJFjHHHw2NoZU"><circle cx="11" cy="11" r="7" data-page-node-id="sHuFPsNUJCJy4QkkAsgfjv"/><path d="M21 21l-4.3-4.3M8 11h6" data-page-node-id="VxqDTOSoaxwpH5OOpyy1Qe"/></symbol>
+<symbol id="i-fit" viewBox="0 0 24 24" data-page-node-id="uBNaaqmnrMH2wjuBONz19b"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3" data-page-node-id="n7yH0oN34NsbV27zMpLIUC"/></symbol>
+<symbol id="i-cross" viewBox="0 0 24 24" data-page-node-id="fN93kNEE8FuPhSM2LEvdxG"><circle cx="12" cy="12" r="8" data-page-node-id="87bnnenHbjHUWbHbswnoWa"/><path d="M12 4v16M4 12h16" data-page-node-id="ZSFX5zX30ZO84mscMyhAdn"/></symbol>
+<symbol id="i-snap" viewBox="0 0 24 24" data-page-node-id="JJpyYlkD8vWrrMxmhP3ujL"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" data-page-node-id="CVCiCABQRj0FpH0B4RgMze"/><circle cx="12" cy="13" r="3.5" data-page-node-id="by4HnoHIitc5wbQo8OEwBE"/></symbol>
+<symbol id="i-term" viewBox="0 0 24 24" data-page-node-id="PDtHidhXunQ8eGD9oQHhr2"><path d="M4 17l6-6-6-6M12 19h8" data-page-node-id="Ch3QLAG0PBkOJ1qeeXF4iZ"/></symbol>
+<symbol id="i-agent" viewBox="0 0 24 24" data-page-node-id="nVteaeApJW6ieC3JjOxeQE"><rect x="4" y="7" width="16" height="12" rx="3" data-page-node-id="jwhyWeFpdXGs2S23O0sjTB"/><path d="M12 7V4M8 12h.01M16 12h.01M9 16h6" data-page-node-id="hMaICZQVS5y4tnwTgiyVyh"/></symbol>
+<symbol id="i-theme" viewBox="0 0 24 24" data-page-node-id="z0xewz7nzD1EDlqCAXkrqJ"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" data-page-node-id="yueHdz3FBPaGKR5wrBRwiL"/></symbol>
+<symbol id="i-focus" viewBox="0 0 24 24" data-page-node-id="t4Hcan4IFWEBrDDGTHhKdZ"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3" data-page-node-id="eVdNoWZNxGzEdi6DbZAgko"/></symbol>
+<symbol id="i-pin" viewBox="0 0 24 24" data-page-node-id="FqHvD59HDO7S18jxm5Ank3"><path d="M12 17v5M9 3h6l1 7 3 3H5l3-3z" data-page-node-id="stlELaFG1tEzwWn3mqVZs4"/></symbol>
+</defs></svg>
+
+<header class="doc-head" data-page-node-id="mzeoi2cB5JxwFz1TpQLq4r">
+  <div data-page-node-id="PxD0SRzLgO4OdSnKavhZDt">
+    <h1 data-page-node-id="IpqyqV9jrvSIYAhWO17aFb">DeepLux Vision · 界面重设计<span class="v" data-page-node-id="AsQqlZ5FkwsgqS0Uadd57z">v1 / 深色 · 布局不变</span></h1>
+    <p data-page-node-id="8qadfovGz3ItjQEvuzAiXY">保留现有全部布局骨架与面板结构，仅升级视觉层级、排版、间距与组件状态。调性定位为「精密测量仪器」：克制的钢灰深色、单一钢蓝交互强调、琥珀色仅用于关键测量读数，语义色专属于运行状态。</p>
+  </div>
+  <div class="zoom" data-page-node-id="h85JMp19QEKEHtDYu2ueJb">缩放
+    <button data-z="1" class="on" data-page-node-id="JDrQVuoQy13wtEF06As892">100%</button><button data-z="0.85" data-page-node-id="QHSk8mrSBBLAgrXAsNXmOy">85%</button><button data-z="0.7" data-page-node-id="CHQ0W1U4OsGKHtl2SFznld">70%</button>
+  </div>
+</header>
+
+<div class="stage" data-page-node-id="cIK1H9YzYSakBOzGSS2SAN">
+<div class="app" id="app" data-page-node-id="kUJHrHcjQa66Fv03ANtUH3">
+
+  <!-- 菜单栏 -->
+  <div class="menubar" data-page-node-id="F6rVPkSjnn5Za0QgtSPYlL">
+    <div class="brand" data-page-node-id="XUOq5DH6fajMgIoa1FAamP">
+      <span class="mark" data-page-node-id="nS1EPl6RPA1WrpESpvn93z"><svg class="ic" data-page-node-id="unPEPkPEINuLEkTvH9cVVm"><use href="#i-logo" data-page-node-id="ErdfC4n5AjoU6yFlC7fT6e"/></svg></span>
+      <span class="name" data-page-node-id="iGhuPQfsoVVHRXWtZX72RR">DeepLux <b data-page-node-id="60Dwe877m2Z58wTiVG8Gw9">Vision</b></span>
+    </div>
+    <button class="menu" data-page-node-id="hBByofnCxEk09ilu2nEYws">文件</button><button class="menu" data-page-node-id="ViRYNVBUhuv0GspAxCc7Uj">编辑</button><button class="menu" data-page-node-id="D27EQWr84pe4YrNjP1GS39">视图</button>
+    <button class="menu" data-page-node-id="JRpMOlHvczGDuoeJxnRjpT">方案</button><button class="menu" data-page-node-id="ZAteiFbnAqTUsfLddCS0Bj">工具</button><button class="menu" data-page-node-id="HEEZAs0wZj9h1zQrAZbSq9">窗口</button><button class="menu" data-page-node-id="S1XGWMdfSEIjNfiZCyJXET">帮助</button>
+    <div class="sp" data-page-node-id="uWgHWQs9lEooPraCDCXxjO"></div>
+    <div class="msearch" data-page-node-id="M43r2GOSZERci836aTzdEP"><svg class="ic" style="width:13px;height:13px" data-page-node-id="KzjSl816r4mVEwSVeCktVn"><use href="#i-search" data-page-node-id="K60WZLi0gS4RMuPv4dbETv"/></svg>搜索工具 / 命令<kbd data-page-node-id="rGNnuPpk6eSxfs6idJAEJR">Ctrl K</kbd></div>
+    <div class="avatar" data-page-node-id="txNS7hdzJm7cLZq9niRaAy">C</div>
+  </div>
+
+  <!-- 工具栏 -->
+  <div class="toolbar" data-page-node-id="fljlal5TeAteMGrTCOOz4Y">
+    <div class="tgroup" data-page-node-id="F0CQJpd7WyyHfjOqqZIAWF">
+      <button class="tbtn" data-page-node-id="05FHaCvrfmrbPmDlsGa6NC"><svg class="ic" style="color:var(--accent)" data-page-node-id="CB4EHPjEJA3XvfcVndY2Ak"><use href="#i-new" data-page-node-id="D1Mh1GC2WLdxYZgmJwb8Lz"/></svg>新建方案</button>
+      <button class="tbtn" data-page-node-id="kibAltAL09Te67iFueH53x"><svg class="ic" style="color:var(--amber)" data-page-node-id="ZrFx5Wey6YslkhWQosyC0M"><use href="#i-open" data-page-node-id="0Zb7LuW3Kaqntz3SRaNnS9"/></svg>打开</button>
+      <button class="tbtn" data-page-node-id="zTdju3rFtGvdjQgE6p6A64"><svg class="ic" style="color:var(--green)" data-page-node-id="CE25aIFaNaFW7NqFgXZVI2"><use href="#i-save" data-page-node-id="ZIoVF5K3TFW45y8RK3Gt3q"/></svg>保存</button>
+    </div>
+    <div class="tsep" data-page-node-id="xPMZMMH9so7W4u6Epl1cUY"></div>
+    <div class="tgroup" data-page-node-id="s7lh6m9HAQth9h38Tb1AWB">
+      <button class="tbtn primary" data-page-node-id="pYJCVQiszgKJFhtwKClj5M"><svg class="ic" data-page-node-id="SEXPDzpTdxEHiHiZ6AB6bY"><use href="#i-play" data-page-node-id="bTtAFuC7X2q1zSw4HJbow1"/></svg>运行</button>
+      <button class="tbtn" data-page-node-id="faMpYyyH9foyfvJYZuvVIP"><svg class="ic" data-page-node-id="BXo7yDyMD1l0sgWFEhtFrY"><use href="#i-step" data-page-node-id="YpCRUh9Xz2XBEYUOGvEToB"/></svg>单步</button>
+      <button class="tbtn" data-page-node-id="D8KQ4XQE2e0pwfMl3y04Cq"><svg class="ic" data-page-node-id="YDlHuoLMbe38c7i0cmICtd"><use href="#i-cycle" data-page-node-id="3LRT1fVvdi23kAh0AkpLi2"/></svg>循环</button>
+      <button class="tbtn danger" data-page-node-id="De8KCmMC0QQLONDxnoEt23"><svg class="ic" data-page-node-id="6tLw2Cu6BCK6M3tmWW8pfi"><use href="#i-stop" data-page-node-id="ygkTARsFTVCDn66KB5XBDn"/></svg>停止</button>
+    </div>
+    <div class="tsep" data-page-node-id="OfZsaJASBhHHOl55nZwi4i"></div>
+    <div class="tgroup" data-page-node-id="iuEeLLunfhP0lEk53GrzU5">
+      <button class="tbtn" data-page-node-id="lx5eauf4I0hGYsxgB7i1Mp"><svg class="ic" data-page-node-id="KDJKNCM0ehLPt4g9dSfqjV"><use href="#i-calib" data-page-node-id="BBTVZXeTwr1owor8t3PiID"/></svg>标定</button>
+      <button class="tbtn" data-page-node-id="Qc2BoDh0ic8AhptNAEVGjI"><svg class="ic" data-page-node-id="sPvLiDK9fMGAp1oJqX5dZO"><use href="#i-anno" data-page-node-id="C7gcVsRAVKJvMbUJB7Lfz7"/></svg>快速标注</button>
+    </div>
+    <div class="sp" data-page-node-id="kVWKNKG2BRU3yYo8kBqIu3"></div>
+    <div class="runstate" data-page-node-id="0LkmEvUvIgAF4OkMBErssb"><span class="dot blue" data-page-node-id="I8IKffbPzkwkciEcCjq7Kn"></span>单步执行中 · 模板匹配</div>
+    <div class="tsep" data-page-node-id="OWoTybcenHDs2QI4hnFRmS"></div>
+    <button class="tbtn icon-only" title="聚焦模式 (Esc)" data-page-node-id="uSat8i36xA1j80f6Ru9UuR"><svg class="ic" data-page-node-id="ndxe7imEmLqDrmNPR0ZAYc"><use href="#i-focus" data-page-node-id="j6rwB0evseTb7vmaN74NKH"/></svg></button>
+    <button class="tbtn icon-only on" title="深色主题" data-page-node-id="G3vPBCUUkUhgUB0nGcConU"><svg class="ic" data-page-node-id="3hxferdcTt6KdIUIwkPGpq"><use href="#i-theme" data-page-node-id="UzKIUG7guHluWf17JFwk1s"/></svg></button>
+  </div>
+
+  <div class="main" data-page-node-id="MCJx9JwCMoZ4kbNILEykIf">
+    <!-- 左：工具箱 -->
+    <section class="panel toolbox" data-page-node-id="SLzkXCWQi7NL5k0IgRw4lU">
+      <div class="phead" data-page-node-id="vFCIiwABHxWBmusEn6AMbM">工具<span class="sub" data-page-node-id="CMFDX1m0YIpx4zMAYKtqm4">Toolbox</span><div class="sp" data-page-node-id="MEDWK2S6nEOon7Cr5W0sN2"></div>
+        <button class="hbtn" data-page-node-id="Bdgs9tXHId3j1blEIFm0iF"><svg class="ic" data-page-node-id="9UjFthoEpR9qErYlVi9DrA"><use href="#i-close" data-page-node-id="xe4IyLKsVhbNQBaDpiwlXi"/></svg></button></div>
+      <div class="search" data-page-node-id="0anV4Ek3TVZDFROweTTF5j"><svg class="ic" style="width:13px;height:13px" data-page-node-id="EcnGZM6IWgT0NXwfoBDXzJ"><use href="#i-search" data-page-node-id="u1uDtEOyUdbjLSocUXZVGn"/></svg><input placeholder="搜索工具，拖拽到流程" data-page-node-id="BEWf0Jegi2fy0GCtUcoxO4"></div>
+      <div class="tscroll" data-page-node-id="AQyID4jw1h1VyCGvy1xFf2">
+        <div class="cat" data-page-node-id="34ZrxzcFkAbQAdcBhJQlul"><div class="cat-h" data-page-node-id="kM9AhPYxaRKnUOe2BXZl5V"><svg class="ic" data-page-node-id="6IsvkubsFONK9SvZANM6i0"><use href="#i-chev" data-page-node-id="yydXhXHiaR9z4UIMMaiEGA"/></svg>图像采集<span class="n" data-page-node-id="kaLCSrsyt1V9yCzcKC5kZi">3</span></div>
+          <div class="tool" data-page-node-id="ZKSltM8We6PXM4UAAnCYyy"><svg class="ic" data-page-node-id="vsjy9wKDAb8wTInnM4lXAf"><use href="#i-cam" data-page-node-id="cn342cYRwKgLcdsUh5kGzQ"/></svg>相机采集</div>
+          <div class="tool" data-page-node-id="MIIQ5FpA0LvPGxvqAcRstf"><svg class="ic" data-page-node-id="gzAAl4glLMorSvhhGUqxTn"><use href="#i-img" data-page-node-id="oty6y3tUG2ynBJ5kusDmIy"/></svg>本地图像</div>
+          <div class="tool" data-page-node-id="lvI3kYI8vKUdPBoRAeayV5"><svg class="ic" data-page-node-id="wmnx1v8EEYbh1SqrsfvQAv"><use href="#i-img" data-page-node-id="kYzjwjxGTQm7mWJUQCf1yr"/></svg>图像缓存</div>
+        </div>
+        <div class="cat" data-page-node-id="sAhS6MUOVr1Glya9o3Z413"><div class="cat-h" data-page-node-id="tMY3OdmEPcUCKMrFAzZUwX"><svg class="ic" data-page-node-id="g8JMag6XecPJicgV2BEczO"><use href="#i-chev" data-page-node-id="Bkt4imlMSupan9Z88SqriJ"/></svg>图像处理<span class="n" data-page-node-id="ynENHjzHIHLCHTIcXfnDv7">6</span></div>
+          <div class="tool" data-page-node-id="ypBerggcpPBICnHj0QFySJ"><svg class="ic" data-page-node-id="RHULRSA3Rnt3Rl5v2mWHAi"><use href="#i-filter" data-page-node-id="VWFoEaPnpvfNpqfhgRfwrG"/></svg>灰度 / 滤波</div>
+          <div class="tool" data-page-node-id="B1DstQphiX7vsnYLGDcfLl"><svg class="ic" data-page-node-id="0Pmhqsy5wTAJ9Toykxegol"><use href="#i-filter" data-page-node-id="3ZIDYCMx67rmjPAzQVUIwa"/></svg>形态学</div>
+          <div class="tool" data-page-node-id="xOlWoMFsinGcHOwWyzI6zE"><svg class="ic" data-page-node-id="vNggTprWfkEpGCa1gi31TQ"><use href="#i-filter" data-page-node-id="1GmAO516wFh6papQMKUKJV"/></svg>二值化</div>
+          <div class="tool" data-page-node-id="NGFcKtkZR8pREDFf2OuZjD"><svg class="ic" data-page-node-id="sm8ueLU0S89MIqGfQMoHbi"><use href="#i-img" data-page-node-id="LxqSt8jQoO1LjkOdlHbCVF"/></svg>ROI 裁剪</div>
+        </div>
+        <div class="cat" data-page-node-id="pEpqzaJMkNUetKF10vaBsH"><div class="cat-h" data-page-node-id="BIYtRrtbCDyRH6f6ZccZCU"><svg class="ic" data-page-node-id="NbDNRz9zH7KrBjWsmmlo6N"><use href="#i-chev" data-page-node-id="tdEUTj4zEr0cOXzdtxUG6H"/></svg>定位与测量<span class="n" data-page-node-id="zeauKO36vuW5zZ558YCEkx">5</span></div>
+          <div class="tool" data-page-node-id="Ho6pOvrEJXvZvXokI7cn7u"><svg class="ic" data-page-node-id="ZkcKhgCYwcnlYyfCSRQfDy"><use href="#i-match" data-page-node-id="FVHbSa7oRUSHQVbosKtUqf"/></svg>模板匹配</div>
+          <div class="tool" data-page-node-id="Mqly5czz7ymFYhbQRXKe4d"><svg class="ic" data-page-node-id="qhBbaqONp5FEC4UQFgUZXb"><use href="#i-edge" data-page-node-id="8msEkJADX8dhHS1BQq6rIQ"/></svg>边缘检测</div>
+          <div class="tool sel" data-page-node-id="oCPa4LcViB1ymEpVDtSlOH"><svg class="ic" data-page-node-id="sLyhC6uxi57OfI2QBLByJK"><use href="#i-measure" data-page-node-id="wVNJ80pMiVL7febMFFEbYp"/></svg>尺寸测量</div>
+          <div class="tool" data-page-node-id="Jz9iBFSct9VLrQdVsF97OC"><svg class="ic" data-page-node-id="4DOWyuRpFyms41nD3QQmKa"><use href="#i-calib" data-page-node-id="QC8sKQTM7VHwsVb4el7Vth"/></svg>坐标标定</div>
+        </div>
+        <div class="cat" data-page-node-id="po9mxtxPtgkRYO6LE4MHrE"><div class="cat-h" data-page-node-id="DicUYe1RBqw2HVp1FSqQ39"><svg class="ic" data-page-node-id="AX5iHxvRijy8x6i2piIeU0"><use href="#i-chev" data-page-node-id="Gl7Yb9UB3itjrWTFhHr6Z5"/></svg>智能检测<span class="n" data-page-node-id="JXv3FwJIhxvqlo1XjIYZGK">4</span></div>
+          <div class="tool" data-page-node-id="GPgKz8EgPvim9DSLlJ0j64"><svg class="ic" data-page-node-id="ZMoSCr8ZWJPNm29wanUOdP"><use href="#i-ai" data-page-node-id="LHa6OWTWjrD90PyLHN2Osp"/></svg>缺陷检测<span class="tag" data-page-node-id="jrkn6WX6I5qoEtb2g8qAA8">AI</span></div>
+          <div class="tool" data-page-node-id="1IWF7nSk98eCzC3zt2CbEK"><svg class="ic" data-page-node-id="OlYqXEtYZhVZbnHf4cC7vY"><use href="#i-ai" data-page-node-id="tqhULaJRZjo382GX61oHRt"/></svg>SAM 分割<span class="tag" data-page-node-id="JCmZsUvPaYsavAwWhGDxvV">AI</span></div>
+          <div class="tool" data-page-node-id="HhCJeHK3LyR9SZz6dXOF2A"><svg class="ic" data-page-node-id="tVWkIWn7IDCiGWjrhoEHQT"><use href="#i-ai" data-page-node-id="qhznLdvsn9FoIqcEOpwghW"/></svg>OCR 识别</div>
+        </div>
+        <div class="cat" data-page-node-id="Xl6ZhxJIsWSPHV0B538HP5"><div class="cat-h" data-page-node-id="5TqdTmj5amSMnaKqGuYUO0"><svg class="ic" data-page-node-id="bBgUAow48c55taTNf8OPC8"><use href="#i-chev" data-page-node-id="AnjkKDaRa2LoB8FflnEr9e"/></svg>输出与通信<span class="n" data-page-node-id="inekbktXeMER7B8IHq4qfh">3</span></div>
+          <div class="tool" data-page-node-id="GjznevpQtxjGhJGndQaQne"><svg class="ic" data-page-node-id="Vqv4ozUsx8GYEf0GXqpNsR"><use href="#i-out" data-page-node-id="YxAZCacNirKDGXNYgdnjuq"/></svg>结果输出</div>
+          <div class="tool" data-page-node-id="QDWdZ3RiLEREnxS7XiOM10"><svg class="ic" data-page-node-id="eAQ5JFrDh3XcuBhUPNsBk6"><use href="#i-term" data-page-node-id="7bcB1TiHe8AJj1oVwDUXsO"/></svg>PLC 通信</div>
+        </div>
+      </div>
+    </section>
+
+    <div class="vsep" data-page-node-id="TNvgCHywnFfK17zxzGqrCD"></div>
+
+    <!-- 右侧 -->
+    <div class="right" data-page-node-id="MtOTxubsj7wN6wdOF4TBso">
+      <div class="top" data-page-node-id="xpvTaXh6pVBTOfOPDARX8k">
+        <!-- 流程 -->
+        <section class="panel process" data-page-node-id="GGAviubSBJTxIbtgO1nTRz">
+          <div class="tabs" data-page-node-id="S5qcpmE9K88fEtLpUGt02N">
+            <button class="tab on" data-page-node-id="Y72TAKgKWYYjexp71ToTjY">流程<span class="cnt" data-page-node-id="9hXuDgDvdPzLR1GGEUaBWw">7</span></button>
+            <button class="tab" data-page-node-id="aps2RCDmmyEfFWkJE3TKPz">画布</button>
+          </div>
+          <div class="ctrlbar" data-page-node-id="T5AaGRNWelw6rR9HVCHuP2">
+            <button class="cbtn run" data-page-node-id="xamHgsq80WlXXONUXvYm8f"><svg class="ic" data-page-node-id="MrG9PXQjAWNERghNBcdGqQ"><use href="#i-play" data-page-node-id="tC6MG4uFq86RnAvYkc7JkO"/></svg>运行</button>
+            <button class="cbtn" data-page-node-id="FyXF59zW2bE3RgmhT7WGEs"><svg class="ic" data-page-node-id="MswR6DF1MtagCcHTITobAw"><use href="#i-step" data-page-node-id="brpoi9vRkJDuhYYznnP4GO"/></svg>单步</button>
+            <button class="cbtn" data-page-node-id="TB0VqpzQycCcZCzECkyNTI"><svg class="ic" data-page-node-id="7YUkrFrNu7DfGDbPoeDCs1"><use href="#i-cycle" data-page-node-id="6hu3HaQ6fyRCBgUwGGjSQz"/></svg>循环</button>
+            <button class="cbtn stop" data-page-node-id="FjwULDQ2BGb4S2fqg3Eqt3"><svg class="ic" data-page-node-id="og5jCxnTWFfpgR4oK7buDf"><use href="#i-stop" data-page-node-id="y7NkiRMYMzRV9mKnqydsNw"/></svg>停止</button>
+          </div>
+          <div class="tree" data-page-node-id="THUyDHfLICqgOYW01QtoQG">
+            <div class="node" data-page-node-id="A73XYTVCLq6hxMbOx8XC7j"><span class="st" style="background:var(--green)" data-page-node-id="OyqJcvddK7vwhon3QdDMGP"></span><svg class="ic" data-page-node-id="bbwAnZLghbtB2ViaU73vUg"><use href="#i-cam" data-page-node-id="3QVNiT3qKcZVyFQWMNQp0X"/></svg><span class="nm" data-page-node-id="iatgwI860qPu791ciI0s0F">图像采集</span><span class="ms" data-page-node-id="ebuFhuJ129GpGnBmqzlz9k">12.4 ms</span></div>
+            <div class="node" data-page-node-id="tqpnMu87mffcwnCwiXNf5e"><span class="st" style="background:var(--green)" data-page-node-id="05EuH3jilBYzBzTgNPoyWq"></span><svg class="ic" data-page-node-id="VrtBZM81Wkw4rGsBB76nq0"><use href="#i-filter" data-page-node-id="DS9CzCCFlmaWOMDH5sCjNg"/></svg><span class="nm" data-page-node-id="OsoXUTrY8lT3bufH980ojE">预处理</span><span class="ms" data-page-node-id="USJEGBDrtuzpHO4QBSwWQq">3.1 ms</span></div>
+            <div class="node running" data-page-node-id="dGF2n3IiXKdnCLHqRJyjzL"><span class="st" style="background:var(--accent)" data-page-node-id="UaaW5SfpCCSSaN9cdKkM30"></span><svg class="ic" style="color:var(--accent)" data-page-node-id="W13vH9KHZvHEgYrFfcilHs"><use href="#i-match" data-page-node-id="AZ0CVOkAQHIqJrH48UiEde"/></svg><span class="nm" data-page-node-id="IwU8woXqaG4kQu8X7Bq4o3">模板匹配</span><span class="ms" style="color:var(--accent)" data-page-node-id="DVX6P1o0NoO5p6iHoyqjFP">运行中</span></div>
+            <div class="node" data-page-node-id="DnFiKj7d5egbPzQPwr6wR8"><span class="st" style="background:var(--green)" data-page-node-id="0EMw38sCdv5fTfNziB5DFT"></span><svg class="ic" data-page-node-id="ShEWZ8TQVnjMj2sFV30yoN"><use href="#i-edge" data-page-node-id="iG9B3mg0VxZnZVc5c0FTNB"/></svg><span class="nm" data-page-node-id="DkHnW0MItDQEHJHAAryYCo">边缘检测</span><span class="ms" data-page-node-id="xVHCyjMjIpoamKMFbzZEPo">5.6 ms</span></div>
+            <div class="node sel" data-page-node-id="QUSHzzcT6IVCGTVlqZgDmS"><span class="st" style="background:var(--green)" data-page-node-id="V85kROcYT2j0lxLHVdRdat"></span><svg class="ic" data-page-node-id="OxYzZHmKT0MLAFUPtFrg4X"><use href="#i-measure" data-page-node-id="ah8iNTD4cFD76WD3LNqWyC"/></svg><span class="nm" data-page-node-id="GBcbDmGuWcDsk0hqltmglo">尺寸测量</span><span class="ms" data-page-node-id="cSaFGfNwxHdCQWSyNhhIG2">1.2 ms</span></div>
+            <div class="node fail" data-page-node-id="uYYxqtTqwXVrW8FjYnxbDd"><span class="st" style="background:var(--red)" data-page-node-id="inPlATMfumDlHUwn6LwEIV"></span><svg class="ic" style="color:var(--red)" data-page-node-id="ub7VtpiSoE2XZzYhzMgt9B"><use href="#i-ai" data-page-node-id="RFlLGMp1q0tdddhvamzctR"/></svg><span class="nm" data-page-node-id="jqDZKQkN2m8Pi2aI62WIV3">缺陷检测</span><span class="id" data-page-node-id="COAoqIxAnLvc2g3WJ6THxF">NG</span><span class="ms" data-page-node-id="880LPP3dK3ULn1WPckjodD">45.8 ms</span></div>
+            <div class="node" data-page-node-id="GmbuGCtluRZWJuEutFMV50"><span class="st" style="background:var(--text-3)" data-page-node-id="6fFHmeB8ntz5ZWN5jD6fNJ"></span><svg class="ic" data-page-node-id="IHHh7GCnQX2ZJws438Ying"><use href="#i-out" data-page-node-id="yi5gXJPGmbRDFSRhZR2g0K"/></svg><span class="nm" data-page-node-id="Ts59lvyJ2wW8HN5v4SceTo">结果输出</span><span class="ms" style="color:var(--text-3)" data-page-node-id="LDtmFqEQoAUtTZMhH6VdFs">—</span></div>
+          </div>
+          <div class="legend" data-page-node-id="MIZVWvuxpWpFKIJHOuhFwY">
+            <span data-page-node-id="NIecMdtVXsfgTC9T1410AC"><i style="background:var(--green)" data-page-node-id="1oFVvzA1hbkosxekpXij1M"></i>成功</span><span data-page-node-id="cgHQkLgpRC3hJazcdgIGbo"><i style="background:var(--accent)" data-page-node-id="LwdDQgDOcoljsSJzcK0KkR"></i>运行中</span>
+            <span data-page-node-id="bKpl0kvwubk9RGNp7Mf6sN"><i style="background:var(--red)" data-page-node-id="pq5OvYRMUkCxdFleJ9cJM4"></i>失败</span><span data-page-node-id="1seo3f6lSeFXzz1vIzpmbI"><i style="background:var(--text-3)" data-page-node-id="sSFvqOYcqvTa1EMZtHDbY6"></i>未运行</span>
+          </div>
+        </section>
+
+        <div class="vsep" data-page-node-id="X8IaR2vcm0apBhgrPk7F05"></div>
+
+        <!-- 图像视口 -->
+        <section class="viewport" data-page-node-id="b5UFVKvMWDffcwWPiIfP6j">
+          <div class="vp-tabs" data-page-node-id="PZ8Ov82NDaWjGl1oypfKxQ">
+            <button class="vp-tab on" data-page-node-id="ynmGR4mULFXJ3ASCY14uDp"><span class="dot green" data-page-node-id="Vgp7rldEShSCgmFCp0L7Rm"></span>相机 01 · 检测结果</button>
+            <button class="vp-tab" data-page-node-id="gv9JXCrZdFG90OfuHoNPqv"><span class="dot grey" data-page-node-id="mEWS0U1RGK3BBsTOoSTrRf"></span>原图</button>
+            <button class="vp-tab" data-page-node-id="PwpGJjBS4uTewwBg9U5X23"><span class="dot grey" data-page-node-id="mROllNFSYpIJcEsPCFeLwK"></span>点云 3D</button>
+          </div>
+          <div class="vp-body" data-page-node-id="Bt1SE9A2c5Ecr7rGJBzFQE">
+            <svg width="100%" height="100%" viewBox="0 0 760 560" preserveAspectRatio="xMidYMid meet" data-page-node-id="l3YRPwFsY6ONGF3FIAcDyX">
+              <defs data-page-node-id="tcFDHYgcbZdhMvnLEsDGal">
+                <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse" data-page-node-id="Q7prTDJyNJMlDFLfcwOA9H">
+                  <circle cx="1.2" cy="1.2" r="1.1" fill="#22262e" data-page-node-id="JtCfuDHcB67GAfafC140J2"/>
+                </pattern>
+                <linearGradient id="pcb" x1="0" y1="0" x2="1" y2="1" data-page-node-id="qB8Bxesc22nCLAxoN00NBc">
+                  <stop offset="0" stop-color="#20302c" data-page-node-id="2WgTxArnAf4PgeQKQwCYAi"/><stop offset="1" stop-color="#182322" data-page-node-id="O8X2iefhaDCVsGphWKDJeK"/>
+                </linearGradient>
+                <linearGradient id="chip" x1="0" y1="0" x2="0" y2="1" data-page-node-id="lTt6hNq0CyCBFxT1jj3dWu">
+                  <stop offset="0" stop-color="#3a4250" data-page-node-id="wVXxujMV3QeWS9D0dsGCZ7"/><stop offset="1" stop-color="#2a313c" data-page-node-id="mhArdxu8iU8nmu6IKaDW7Q"/>
+                </linearGradient>
+              </defs>
+              <rect width="760" height="560" fill="#0e1013" data-page-node-id="HeBXKsZ5GRI4QFsnaCOCI4"/>
+              <rect width="760" height="560" fill="url(#dots)" data-page-node-id="ftkeBxb3KSydMfAOOc3rbs"/>
+              <!-- PCB 工件 -->
+              <g transform="translate(150,110)" data-page-node-id="YktNSns88nKHOj37HAgZ4W">
+                <rect x="-6" y="-6" width="472" height="352" rx="10" fill="#000" opacity=".35" data-page-node-id="IxVFkXBclk2eYN9gJ9wu94"/>
+                <rect width="460" height="340" rx="8" fill="url(#pcb)" stroke="#33443f" stroke-width="1.5" data-page-node-id="EaCbHxWBxdog5HGgxTGsaI"/>
+                <rect x="14" y="14" width="432" height="312" rx="4" fill="none" stroke="#2a3a35" stroke-dasharray="3 4" data-page-node-id="MjiVDfreZZU9u3sdfeZxRw"/>
+                <!-- 主芯片 -->
+                <g transform="translate(170,105)" data-page-node-id="TlufCXEuDw3FhUHmjyGiEw">
+                  <rect x="-14" y="12" width="148" height="14" fill="#11171a" data-page-node-id="oYMtJhSgOOUq1fMJkrIOrv"/>
+                  <rect width="120" height="90" rx="4" fill="url(#chip)" stroke="#4a5566" stroke-width="1.2" data-page-node-id="8IkT9xaxCCWBPqJuSgZuJt"/>
+                  <rect x="14" y="14" width="92" height="62" rx="2" fill="#222832" stroke="#39424f" data-page-node-id="4aEQbryZDthtaAOz51G86o"/>
+                  <text x="60" y="44" fill="#8fa3bd" font-family="IBM Plex Mono,monospace" font-size="13" text-anchor="middle" data-page-node-id="rdVdIw3TuLJHDdsnvcrzuG">MCU-32</text>
+                  <text x="60" y="62" fill="#5b6a7f" font-family="IBM Plex Mono,monospace" font-size="9" text-anchor="middle" data-page-node-id="pvCQy7MYHGJCjQOSwKfW3U">A7 · 2026</text>
+                </g>
+                <!-- 电容/元件 -->
+                <g fill="#2c3542" stroke="#414c5c" data-page-node-id="auzfmLSzt6le3ozXsdWBzW">
+                  <rect x="40" y="60" width="26" height="40" rx="3" data-page-node-id="27uA2qLPeUvA060KfZyxk6"/><rect x="80" y="60" width="26" height="40" rx="3" data-page-node-id="uiGRLtbjdiJMnpRjEPL09T"/>
+                  <rect x="40" y="130" width="26" height="40" rx="3" data-page-node-id="QrmOXuxvhNYmMrHBzpZd8H"/><rect x="80" y="130" width="26" height="40" rx="3" data-page-node-id="gJrlGxTsuru0Y4Gii8krYA"/>
+                  <rect x="360" y="70" width="60" height="26" rx="3" data-page-node-id="Bs1G1MxLn5mp9l3beg4Zag"/><rect x="360" y="120" width="60" height="26" rx="3" data-page-node-id="h5AypykMMEq0yxh1MnWRXH"/>
+                </g>
+                <g fill="#3f4b3a" stroke="#57654a" data-page-node-id="ROH8nUzpxDkiMRkgPYGiUH"><rect x="40" y="230" width="120" height="60" rx="4" data-page-node-id="xxXScHZEndNfHg24icKfie"/></g>
+                <g stroke="#3a4a6b" stroke-width="1" data-page-node-id="sy6TDNrCf7YLa41GxR7nc4"><path d="M66 100V150H170M106 100V150M290 150H360V96M230 195V240H160" data-page-node-id="ABWpErfEClZKktYocdaBDi"/></g>
+                <!-- 检测框：OK -->
+                <g data-page-node-id="ozZ6YjXThuNfVfK7v3gMvL">
+                  <rect x="164" y="99" width="132" height="102" fill="rgba(70,181,133,.07)" stroke="#46b585" stroke-width="1.6" data-page-node-id="O9a65anjK54d3jgAqHKeRf"/>
+                  <rect x="164" y="79" width="86" height="20" rx="3" fill="#12241d" stroke="#46b585" data-page-node-id="KBLRZz1kXqMqQjCvAlGc1F"/>
+                  <text x="172" y="93" fill="#46b585" font-size="11" font-family="IBM Plex Mono,monospace" data-page-node-id="6LXGanlCC8W5JGxj2wCV6a">MCU · OK</text>
+                </g>
+                <!-- 检测框：NG -->
+                <g data-page-node-id="0nSF6vTSGCHiwXQF8XcYmo">
+                  <rect x="354" y="64" width="72" height="88" fill="rgba(224,108,117,.08)" stroke="#e06c75" stroke-width="1.6" data-page-node-id="f9bA8HJBbV2nGFVwQqKZEb"/>
+                  <rect x="354" y="44" width="92" height="20" rx="3" fill="#2a1518" stroke="#e06c75" data-page-node-id="iSqULes99mDFI22xKWdG1C"/>
+                  <text x="362" y="58" fill="#e06c75" font-size="11" font-family="IBM Plex Mono,monospace" data-page-node-id="lZ4SEJiit8f90D5SGIaCGW">CAP-2 · NG</text>
+                </g>
+                <!-- ROI 虚线 -->
+                <rect x="30" y="50" width="90" height="130" fill="none" stroke="#6ea8fe" stroke-width="1.2" stroke-dasharray="5 4" data-page-node-id="d1cyrzIlqJMoY7PFwH4b4B"/>
+                <text x="34" y="42" fill="#6ea8fe" font-size="10.5" font-family="IBM Plex Mono,monospace" data-page-node-id="Jz7pE4t7I6MHMliY5OOIF5">ROI-01</text>
+              </g>
+              <!-- 尺寸测量标注 -->
+              <g font-family="IBM Plex Mono,monospace" data-page-node-id="Sf8Nf2ZfVeHzSzeJqecJL7">
+                <line x1="314" y1="470" x2="434" y2="470" stroke="#e6a844" stroke-width="1.4" data-page-node-id="ag70C4mVlHwkPzNAlbITnQ"/>
+                <line x1="314" y1="462" x2="314" y2="478" stroke="#e6a844" stroke-width="1.4" data-page-node-id="n15NgyujEbqLDSzcHjjl7E"/>
+                <line x1="434" y1="462" x2="434" y2="478" stroke="#e6a844" stroke-width="1.4" data-page-node-id="eDSczccltU6l6cfP1xCdvJ"/>
+                <line x1="314" y1="452" x2="314" y2="215" stroke="#e6a844" stroke-width=".7" stroke-dasharray="2 4" opacity=".45" data-page-node-id="YvV4tCXFfiiUXmMSAGVgos"/>
+                <line x1="434" y1="452" x2="434" y2="215" stroke="#e6a844" stroke-width=".7" stroke-dasharray="2 4" opacity=".45" data-page-node-id="PImHwMbJVoS78GzVMPrVY1"/>
+                <rect x="312" y="482" width="126" height="24" rx="4" fill="#1d1a12" stroke="#e6a844" data-page-node-id="mVsZKPSks3IJXaZoEhg4PH"/>
+                <text x="375" y="498" fill="#e6a844" font-size="13" text-anchor="middle" font-weight="600" data-page-node-id="stEV4yyRVvBFheMH86B5DX">12.345 mm</text>
+              </g>
+            </svg>
+            <div class="vp-meta" data-page-node-id="inKGHczBVjJJeVCipxyRlL"><b data-page-node-id="1e2MFS1t64Kc7VtnhvL66A">CAM-01</b> · 2448 × 2048<br data-page-node-id="dnjhwM0HlM0MTBY104bAmL">曝光 <b data-page-node-id="MhtUA7fkAjP7G1qXpcW9sN">8.0 ms</b> · 增益 <b data-page-node-id="pv3xmWa1UViYaVQvRtP0rV">1.0</b></div>
+            <div class="vp-tools" data-page-node-id="ElNH1S1fGi2cFcCG9Tneta">
+              <button title="缩小" data-page-node-id="EeIddnBsOWEAFz6JtgpzNc"><svg class="ic" data-page-node-id="xmi4GoeSEQPLOmz3bbTmcY"><use href="#i-zout" data-page-node-id="AkA97DVQTt6pmEEAZlWPHz"/></svg></button>
+              <button title="放大" data-page-node-id="q2cvhAMDEIvkN35GacpDWF"><svg class="ic" data-page-node-id="1yc1ktuucwTnplFu22809u"><use href="#i-zin" data-page-node-id="nGpUi6CoykRzeoN3jkdSw1"/></svg></button>
+              <button title="适应窗口" data-page-node-id="cPX8JT5tTaUdF9OtVhJFXL"><svg class="ic" data-page-node-id="zkEOzFEobCaYstFhg07viG"><use href="#i-fit" data-page-node-id="ORETGtdNR06iIriwlO3IEu"/></svg></button>
+              <button title="实际像素" data-page-node-id="O5Pecq43wWXzqF6uOagtxu"><span style="font-family:var(--mono);font-size:11px" data-page-node-id="B0e9jMPaCPeiRZfIqpJiZh">1:1</span></button>
+              <div class="vr" data-page-node-id="AtA8Am6Y81ADmjW0pSDWMY"></div>
+              <button class="on" title="十字测量" data-page-node-id="pxb5DAj1UKM02DvdvYBCn9"><svg class="ic" data-page-node-id="2Dw3QcZxHEP6R92QOy3XMN"><use href="#i-cross" data-page-node-id="BzA0dZLiIiIA51NJX98Mol"/></svg></button>
+              <button title="标注" data-page-node-id="M1Am6MWlY6gHG9vzuZzs9F"><svg class="ic" data-page-node-id="QnoLI4kiwWh7pdj1agvDka"><use href="#i-anno" data-page-node-id="yWoHynlUZj2lBpHiDBfR7p"/></svg></button>
+              <button title="截图" data-page-node-id="ZjO4kWrWHPQ5GBMnEnOh5i"><svg class="ic" data-page-node-id="sLRGIzduwyoB07AsgReAu3"><use href="#i-snap" data-page-node-id="QsBc40dOpmeWhF2C6bEKcy"/></svg></button>
+            </div>
+            <div class="vp-read" data-page-node-id="HGbJa9OU7eQln3bkwtmvBt">
+              <div class="readout" data-page-node-id="dWa5KynBLN2demnDmlBOHH">间距 <b data-page-node-id="ARrcNjnfDGj1gsykpOovTX">12.345</b> mm</div>
+              <div class="readout" data-page-node-id="kxL6cCveEpSfMrJzBzqQWG">匹配分 <b style="color:var(--accent)" data-page-node-id="KuAZxZhIPCS2NMhS6QpbQc">0.972</b></div>
+              <span class="okbadge" data-page-node-id="BvsQyB5afshT9PRMOFNlAT"><svg class="ic" style="width:12px;height:12px" data-page-node-id="4IASzdpFfdWZLcCyiY35P1"><use href="#i-play" data-page-node-id="GwgQSUg6sLuQLYeZY4KQHQ"/></svg>本帧 OK</span>
+            </div>
+          </div>
+          <div class="vp-status" data-page-node-id="VnuCoCAqtk8SP4oFLs3JhO">
+            <span data-page-node-id="H5LsgNPF5gPdAEti2GhShO">缩放 <b data-page-node-id="qIKguMRqPNb02KXBLcIPZb">66.7%</b></span><span data-page-node-id="lDXCxtxfAC4SgB5yp8nmum">X <b data-page-node-id="diUczHqAEXe9HTxcwGbvCD">1024</b> Y <b data-page-node-id="8RdDOKootuV4a3eigzzVEd">1536</b></span>
+            <span data-page-node-id="3k0F9FlmiMCKyvOEQ0BVp7">灰度 <b data-page-node-id="KovmnGIkRrVUsk487HVVTV">128</b></span><span data-page-node-id="Ny05HCsJsKDaL0CcKJSG9h">帧率 <b data-page-node-id="iz5J4GYfmudtdMXEqr4vTb">25 fps</b></span>
+          </div>
+        </section>
+
+        <div class="vsep" data-page-node-id="fXkYUAZvscxzvTq0wBGJcD"></div>
+
+        <!-- 检查器 -->
+        <section class="panel inspector" data-page-node-id="Z5PD4U3fq9N6dVHDfFhwva">
+          <div class="tabs" data-page-node-id="lWeXk50vWFWth4AcwGJfcI">
+            <button class="tab on" data-page-node-id="yVwFL3Fi8bRZy68WrtBpTR">参数</button><button class="tab" data-page-node-id="N9B2ePp3m92Hj9iHnAuWH9">属性</button><button class="tab" data-page-node-id="vrx49GM1CB3wBdz5mHBQXe">输出</button>
+          </div>
+          <div class="insp-scroll" data-page-node-id="PDSx1ubTS70bWQWYzER7kh">
+            <div class="group" data-page-node-id="w4L6Y6bM8FLRu0ZPBdyPBv"><div class="group-h" data-page-node-id="BkX4LEHULKtd7iA6p2HrnK"><svg class="ic" data-page-node-id="s5JQupUGuDULpKt8E7frYg"><use href="#i-measure" data-page-node-id="S7GBhRI8AbeV4TJ8gmjwrK"/></svg>尺寸测量<span style="margin-left:auto" class="okbadge" data-page-node-id="JD8GajR3M7RM2tOEcviABM">已启用</span></div>
+              <div class="group-b" data-page-node-id="IVj9ZZPFxNzbCw0gOGZOqN">
+                <div class="field" data-page-node-id="3N4vMqsHPUlOxZxLJJnSSX"><label data-page-node-id="DFFpiHP10fiO9IN94ly3Vw">模块名称</label><div class="input focus" data-page-node-id="JlsbY2HrpKGORsYpAQAxOs">尺寸测量<span class="caret" data-page-node-id="yabCaL4vlHi0P5sErCJEMh">✎</span></div></div>
+                <div class="field" data-page-node-id="pda3oKEsXZy5OIEdrtOfnt"><label data-page-node-id="7l4pFUxjGW4YaDdv2bp4bV">测量类型</label><div class="input" data-page-node-id="rnMpu8DoU1nkza92XTEHYP">边缘间距<svg class="ic" style="margin-left:auto;width:12px;height:12px;color:var(--text-3)" data-page-node-id="A1knMyE8vODIzmMEHRJVRn"><use href="#i-chev" data-page-node-id="SXDqADw8uLk7DRxtw3etjB"/></svg></div></div>
+              </div>
+            </div>
+            <div class="group" data-page-node-id="NHcb1CINdaLKeoxxwdk1rk"><div class="group-h" data-page-node-id="ZaWkt9ZQeqhxUK6hPP09cm"><svg class="ic" data-page-node-id="y30BwWRud293XSDuzllVWS"><use href="#i-edge" data-page-node-id="bJTFkVxuW1n0V7nDe3A2SC"/></svg>边缘参数</div>
+              <div class="group-b" data-page-node-id="xZ9DXxr4E61jIn6dvylITI">
+                <div class="field" data-page-node-id="jqRw7RM1zHq6ErcwR9EFM2"><label data-page-node-id="DEEUbnEeuEZr9TQ5mucf74">边缘阈值<span class="val" data-page-node-id="M7A1n3u9HOT3b1jMCDHGHT">62</span></label><input type="range" value="62" data-page-node-id="Fh4erQF4E3FNA57D4GJf5t"></div>
+                <div class="field" data-page-node-id="WVEuUNGGhcXWz6IGSDeco6"><label data-page-node-id="PgSGXmKhQcVk2cxS2BKzbl">最小对比度<span class="val" data-page-node-id="flE6cQOouWDBm6asIHqZXA">35</span></label><input type="range" value="35" style="background:linear-gradient(90deg,var(--accent) 35%,#333b48 35%)" data-page-node-id="SpGAFsJXWsMyiBwAPcjUWN"></div>
+                <div class="row2" data-page-node-id="uDhdJmZotN1Y6t7vOtYPRc">
+                  <div class="field" data-page-node-id="ENBZcnfkFGotiSnUihyAgm"><label data-page-node-id="TPYJ44RWBoi32tzcrCpcWc">极性</label><div class="input" data-page-node-id="JINeHHqwSC6V1nfUANLkby">由明到暗</div></div>
+                  <div class="field" data-page-node-id="OKLNF7SaZimAkoqp7c1cnM"><label data-page-node-id="Bv6MPCzhd0eC54pdQRwmBV">平滑</label><div class="input mono" data-page-node-id="7LiAWrKpMdBlxWQ3PQCEck">2.0 px</div></div>
+                </div>
+              </div>
+            </div>
+            <div class="group" data-page-node-id="irESGiRaM0DUmisxU7uA3Z"><div class="group-h" data-page-node-id="yFzOxn2rmS1WKqteMWFY9z"><svg class="ic" data-page-node-id="DY1Wq1izXt0cfr4JPVZKN9"><use href="#i-fit" data-page-node-id="LG72YYNVSfGXgbkYRktgZa"/></svg>ROI 区域<span style="margin-left:auto;color:var(--text-3);font-size:11px;font-weight:400" data-page-node-id="XaESHs0Z6nRoa7VC8VYtJo">像素</span></div>
+              <div class="group-b" data-page-node-id="bChPWJcLDZjwOPm6CfJH7Q"><div class="row4" data-page-node-id="k3VPIF6YJYiivnGvE8lIYE">
+                <div class="input mono" data-page-node-id="jJ1KLA4lPCEpiBfvOcdwHr">X 164</div><div class="input mono" data-page-node-id="m0uArdIepmnCmBzCeJS0rG">Y 99</div><div class="input mono" data-page-node-id="QRormxVm3KMX2r44E5jMHL">W 132</div><div class="input mono" data-page-node-id="gJCRtxZiQaYpqkVf8igter">H 102</div>
+              </div></div>
+            </div>
+            <div class="group" data-page-node-id="T6m3fHrWhVFtqF0sGhIWNe"><div class="group-h" data-page-node-id="7XNJv5y2fJSaUQziLzXTkg"><svg class="ic" data-page-node-id="xPCFmSGlI8jn4gxBUd5yFL"><use href="#i-out" data-page-node-id="6LWHNyHz2Nq6JC1jSbRIcX"/></svg>测量结果</div>
+              <div class="group-b" data-page-node-id="xRRnhPACjIpJgqE2MbeACJ">
+                <div class="result" data-page-node-id="qe3kbk1Hkk9EMoBuqnOAHH"><span class="k" data-page-node-id="e2uwJKjQ1SpepgXjsy7YhR">间距</span><span class="v" data-page-node-id="6I3LBUqnWTObKJgDmrBlXg">12.345</span><span class="u" data-page-node-id="QkQR6fYlHPhHRFRy51mnpH">mm</span></div>
+                <div style="display:flex;align-items:center;justify-content:space-between" data-page-node-id="CjsbPL7VDi4inOOApDEtda">
+                  <span style="font-size:11.5px;color:var(--text-2)" data-page-node-id="tNJ10F2lVHDqP7QfR3a1a1">公差 12.000 – 12.800</span><span class="okbadge" data-page-node-id="K0fQiPnQ5pvOLg6g707q47">OK</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div class="hsep" data-page-node-id="N9507CmYwpZbdaX6PM1iho"></div>
+
+      <!-- 底部日志 -->
+      <section class="panel bottom" data-page-node-id="CfMjB7VVGsCekClOzDp30J">
+        <div class="log-tabs" data-page-node-id="MorzbhCTxbqlG20kHGMd5z">
+          <button class="tab on" data-page-node-id="lB40oXy0xzzjJfAfmXoOeM">运行日志<span class="cnt" data-page-node-id="PKsg9qMzTIxcNDJisSfhAk">128</span></button>
+          <button class="tab" data-page-node-id="e77CzByNVmxaf7W1tmlfQU"><svg class="ic" style="width:13px;height:13px" data-page-node-id="C8j6rFqAB2IonzGhY7klo6"><use href="#i-term" data-page-node-id="C8ZRsKRZzk5FKAhO08fARI"/></svg>终端</button>
+          <button class="tab" data-page-node-id="z33BrCrM13phw3AyGoFmYL"><svg class="ic" style="width:13px;height:13px" data-page-node-id="LqG9GtU0qHHAduLJHA7Ho8"><use href="#i-agent" data-page-node-id="UxEo55HSetXyeASYFG5Nnc"/></svg>Agent</button>
+          <button class="tab" data-page-node-id="F1lnMCTMjzvXDzlqxe2vUg">Agent 日志</button>
+          <div class="sp" style="flex:1" data-page-node-id="CN8N4oPsRJ3Tr8xnsqUn3m"></div>
+          <button class="hbtn" title="清空" data-page-node-id="267XumWYgVDvcNTuWa1OrL"><svg class="ic" data-page-node-id="gN6tIAY3MfVSeYIt57V8KF"><use href="#i-clear" data-page-node-id="0e6RrGbaVqs8QeAjxqzB0q"/></svg></button>
+          <button class="hbtn" title="折叠" data-page-node-id="ZOt6nUXGu5EH3uubGxWAqx"><svg class="ic" style="transform:rotate(180deg)" data-page-node-id="sbcV60CCZWAlFsWDXLN4m4"><use href="#i-chev" data-page-node-id="cIRMF5ENwxMYdgfHOEndN9"/></svg></button>
+        </div>
+        <div class="log-list" data-page-node-id="lppget8ZmlxPn7dPjrJzPx">
+          <div class="log" data-page-node-id="g1HAuWKgAHCahzHvz9UB54"><span class="ts" data-page-node-id="3zk4QpSav9p5O3BF6isb6q">10:24:31.208</span><span class="lvl info" data-page-node-id="ipgVntKTS26rUsCyaFX9YK">INFO</span><span class="src" data-page-node-id="kIuWXP9cputEqHVlIpeaDz">流程</span><span class="msg" data-page-node-id="Bzoys67wsa3PLXvEwmE4wL">开始单步执行 · 方案 <span class="num" data-page-node-id="zmAT4qlm8JCPGgzPZK5Gk5">pin_inspection.dlx</span></span></div>
+          <div class="log" data-page-node-id="ZKtCQBWx3XHMkXYlmkM5Lc"><span class="ts" data-page-node-id="BxKDQJi5367EGUBmLdpFBg">10:24:31.221</span><span class="lvl ok" data-page-node-id="95FU66xXpA7zhJqldvqxU8">OK</span><span class="src" data-page-node-id="DPFNggLJ3MUThJVJhlKNFz">图像采集</span><span class="msg" data-page-node-id="oU1RBPl5a1rt4nL2zO7X4q">采集完成 <span class="num" data-page-node-id="kJdQNEwIPxDkDY5qXNniaV">2448×2048</span>，耗时 <span class="num" data-page-node-id="cDt5YA0BGRLBAMHQ43pWso">12.4 ms</span></span></div>
+          <div class="log" data-page-node-id="qqLvvtuzIVMTcpW5qKoOw2"><span class="ts" data-page-node-id="ivLV9xNPWa9NFmCJDgfi0Z">10:24:31.225</span><span class="lvl ok" data-page-node-id="bMjXNcxGxi5rOJxr3DFnZj">OK</span><span class="src" data-page-node-id="gxVS5dFE47yPAITVSXHcIs">预处理</span><span class="msg" data-page-node-id="2rzvjtU0fKo3UyuhYpfGgL">高斯滤波完成，耗时 <span class="num" data-page-node-id="8zZJdM3W8OTWjY8xI9kiNR">3.1 ms</span></span></div>
+          <div class="log" data-page-node-id="D3sUp64qwmuDjAPcnfs6cr"><span class="ts" data-page-node-id="UuKSIr02wBGB85n3zRQXEN">10:24:31.240</span><span class="lvl warn" data-page-node-id="G187kHafjcsEvTnHdoD7wG">WARN</span><span class="src" data-page-node-id="r6oA1AoPHbeA3YV9GctLmG">模板匹配</span><span class="msg" data-page-node-id="1xehUuCrfrksi87v7oSHdJ">光照均值低于建议区间（<span class="num hot" data-page-node-id="e1UdHY6D27szVEp0j47dFJ">96 &lt; 110</span>），匹配分可能下降</span></div>
+          <div class="log" data-page-node-id="uBstkaXo9KDxWdLY71Ih7I"><span class="ts" data-page-node-id="GrERQnSdRuhXfuawmSyZ9F">10:24:31.262</span><span class="lvl ok" data-page-node-id="b1Iuu0RLklmG6CFIQTzGLi">OK</span><span class="src" data-page-node-id="9Pl6ZBO3DVqwbU9l3Tl6e0">尺寸测量</span><span class="msg" data-page-node-id="PRs22z2ztNY34GzONoSste">间距 <span class="num hot" data-page-node-id="DamBlxVYF2yU0eLwq8Gu04">12.345 mm</span>，位于公差带内</span></div>
+          <div class="log" data-page-node-id="L3Bf7KIwEoIQObm7zlOYNq"><span class="ts" data-page-node-id="tn3Ta6rACoD6zw7spTa3wK">10:24:31.308</span><span class="lvl err" data-page-node-id="rSIAg8nYqA6Sub3BVGnc9y">ERROR</span><span class="src" data-page-node-id="YAOl6ipId5DFUth6k5VcNw">缺陷检测</span><span class="msg" data-page-node-id="RqHZUY6Ctve2zpFfvIRrSV">CAP-2 区域检出缺陷（置信度 <span class="num" data-page-node-id="BDCJTHCJmX7cbHVyliGHR1">0.91</span>），判定 NG</span></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- 状态栏 -->
+  <div class="statusbar" data-page-node-id="lEl4ElyTwTpIxhMbDiDcss">
+    <span class="it" data-page-node-id="QOdOTh26g7FL6l1TaFNHEM"><span class="dot green" data-page-node-id="hJcWA7gEC7nKk0tyIf67CJ"></span>就绪</span>
+    <span class="it" data-page-node-id="5huHGPbjvp29u6guJmaIZX"><svg class="ic" data-page-node-id="SsEQ4tSUSgpYnXXE8Lzh7X"><use href="#i-cam" data-page-node-id="9nGgeTHAc0pGIQUjjYEdDA"/></svg>相机 2/2 已连接</span>
+    <span class="it mono" data-page-node-id="l3YB2FKl1PoBuwqSYfFDtf">pin_inspection.dlx</span>
+    <div class="sp" data-page-node-id="S8fEbYr22mVeXQQ1fFJHaQ"></div>
+    <span class="it mono" data-page-node-id="zWKBuR6KIwqGVI61euwRIx">X 1024 · Y 1536</span><span class="it mono" data-page-node-id="IDHcvq9fNdXM1CgV4SZGte">66.7%</span>
+    <span class="it mono" data-page-node-id="yuNObfeGhDv8eB8EerSz1q">25 fps</span><span class="it mono" data-page-node-id="ALkAWO7ieAFkVUAC2L5EBt">内存 1.2 GB</span>
+    <span class="it" data-page-node-id="mPRf9I7aYS2HD2FZHwAA91"><svg class="ic" data-page-node-id="EZz42NhQhR8bH2RvUTQKB7"><use href="#i-pin" data-page-node-id="fX1lXSCBRzID4QFGwBHDHn"/></svg></span>
+  </div>
+</div>
+</div>
+
+<!-- ================= 设计规范 ================= -->
+<section class="spec" data-page-node-id="HhFF8WSehVRApjqTs5C1r4">
+  <h2 data-page-node-id="MJ4KaPrL1JFlHDnOAhoGqE">设计规范（随效果图交付）</h2>
+  <p class="note" data-page-node-id="fACagnJ5Jr7tvj2k0e0Owe">以下 token 可直接映射到 <code style="font-family:var(--mono);color:var(--accent)" data-page-node-id="HMOExkjh2DZeVutZxuGeWC">ThemeManager.cpp</code> 的色组与 LayoutMetrics，布局尺寸与 Splitter 结构不变。</p>
+  <div class="spec-grid" data-page-node-id="RoYJ00eqQ98rHH28OHWN8c">
+    <div class="card" data-page-node-id="7o9Qbu8hTKGIgviEm0LFz7"><h3 data-page-node-id="DL1ZY3ANGVARqDGS21KjCu">背景层级（由深到浅 = 由底到顶）</h3>
+      <div class="sw" data-page-node-id="J9k9pAuOLsiIjXsaO6iJhR"><span class="chip" style="background:#101216" data-page-node-id="CnegYBjIVAeE223G2kV5jP"></span>应用外框 / 分割区<span class="hex" data-page-node-id="zBIhuj618lVrZmY1Fgm2L0">#101216</span></div>
+      <div class="sw" data-page-node-id="ToNLsh0WdbXA3aUF6eNmnR"><span class="chip" style="background:#16191f" data-page-node-id="77li7eKjpAA2LSHLO8Gohy"></span>面板主体<span class="hex" data-page-node-id="Q9dYE9lDdNWDhEyPynME4s">#16191f</span></div>
+      <div class="sw" data-page-node-id="Yf8vybALT5DqzhIIz7fukN"><span class="chip" style="background:#1c2027" data-page-node-id="9AUmNH8uyt7zNFE7KkqBbs"></span>标题栏 / 工具栏<span class="hex" data-page-node-id="CkLlYD9knMGvqWZ21OJYXR">#1C2027</span></div>
+      <div class="sw" data-page-node-id="CVXPjloIsd7JnQhW5fqNmq"><span class="chip" style="background:#232833" data-page-node-id="CpEQlYN1DplxR9b25FeNGl"></span>输入框 / 参数卡片<span class="hex" data-page-node-id="Mk1vpTNyepT6eq33FSGsz9">#232833</span></div>
+      <div class="sw" data-page-node-id="BnV3IDDteFWqGXPuwBJhku"><span class="chip" style="background:#2a303b" data-page-node-id="NlkZIESOz0Ym8ZeCBcmBMg"></span>悬停 Hover<span class="hex" data-page-node-id="y6AMHh86iUElV2eaDO3hFB">#2A303B</span></div>
+    </div>
+    <div class="card" data-page-node-id="SEFEfhYX4Y7o8qh886JzXC"><h3 data-page-node-id="vAJEapwwHWb7rFXoTOWgXi">文本与边框（对比度 ≥ WCAG AA）</h3>
+      <div class="sw" data-page-node-id="JvED5Bvvbj1OR6Ozhr5RyK"><span class="chip" style="background:#e8ebf1" data-page-node-id="WuAz7CHmrajiAv3GfaPhCB"></span>主文本 · 13.8:1<span class="hex" data-page-node-id="DNy09dGAGpAtqMsjrAYJX6">#E8EBF1</span></div>
+      <div class="sw" data-page-node-id="lMWRiM78PLd47vsd6xcmVR"><span class="chip" style="background:#9aa4b3" data-page-node-id="rZs2jJQuew8N7aDJtsAodD"></span>次文本 · 7.2:1<span class="hex" data-page-node-id="FPXdGGkbnwzZcBPPMJ1ID4">#9AA4B3</span></div>
+      <div class="sw" data-page-node-id="bQPalvE5DKeRDxTftQSOQV"><span class="chip" style="background:#6a7481" data-page-node-id="HmHbCV3QGqCQA6TRexh0KU"></span>辅助文本 · 4.6:1<span class="hex" data-page-node-id="2zfSOEmj5DGdG4tdAmHJnf">#6A7481</span></div>
+      <div class="sw" data-page-node-id="zmcnYkQo12VQeSjCYs6dSc"><span class="chip" style="background:#2c333f" data-page-node-id="1bRk2q21yEOYwO0yk07zvs"></span>边框 / 分隔线<span class="hex" data-page-node-id="6FwEkCgAD1nWh1XqnBi5Oc">#2C333F</span></div>
+    </div>
+    <div class="card" data-page-node-id="6njYyvgfI7ECDjUrZJyiCb"><h3 data-page-node-id="eITUYrldKqBzIvQneAdcHt">强调与语义色（各司其职，不混用）</h3>
+      <div class="sw" data-page-node-id="nB92IFlPhrOx9iZ0yr1nPO"><span class="chip" style="background:#6ea8fe" data-page-node-id="GQCBHPJ8BTPAlDhWBJtbcz"></span>钢蓝 · 选中 / 焦点 / 主 Tab<span class="hex" data-page-node-id="JBZjYiwHEWcF8gcjtwhixT">#6EA8FE</span></div>
+      <div class="sw" data-page-node-id="QmVe8hgOfKbJLzF7KwkJmF"><span class="chip" style="background:#e6a844" data-page-node-id="d6FbaiFq0LjSwRfnc8FPjF"></span>琥珀 · 测量读数 / 品牌标记<span class="hex" data-page-node-id="kcrBiUkKJPekNpOJfK6eSG">#E6A844</span></div>
+      <div class="sw" data-page-node-id="dKXRyETwTS1FSGlPycxFiG"><span class="chip" style="background:#46b585" data-page-node-id="7R1CulDksV6UEQ36fn0NE7"></span>绿 · 成功 / 运行主按钮<span class="hex" data-page-node-id="9EdCpkIp2RmftllpIkIqO1">#46B585</span></div>
+      <div class="sw" data-page-node-id="JgBbulWbJjJsn4NecNm0Bj"><span class="chip" style="background:#d9a13b" data-page-node-id="esiL7VkDblJ90pQCz2r8D2"></span>黄 · 警告<span class="hex" data-page-node-id="Zg4cTQEzpTSyecJK1w6rkZ">#D9A13B</span></div>
+      <div class="sw" data-page-node-id="FZqMfqGPtcVIRlRhMshOvM"><span class="chip" style="background:#e06c75" data-page-node-id="HHxAdgaYe8eoJL3HCP5i2S"></span>红 · 失败 / 停止 / NG<span class="hex" data-page-node-id="hEXXmoDAPwF2H1fwGYDppE">#E06C75</span></div>
+    </div>
+    <div class="card" data-page-node-id="4rAQ19doHeinpeQwZNEaEY"><h3 data-page-node-id="D6PYUMGdBkCeEtPwTGu5dg">字体阶梯（IBM Plex + Noto Sans CJK）</h3>
+      <div class="type-row" data-page-node-id="zrUTnuHABN8G02T3wkYHYJ"><span class="sz" data-page-node-id="Uw3rq3kGv7qrvgKHgzRjEE">11 / 辅助</span><span style="font-size:11px;color:var(--text-2)" data-page-node-id="fDWukLUPE9WA9YCmh9fhID">状态栏 · 时间戳 · 图注（等宽 Mono）</span></div>
+      <div class="type-row" data-page-node-id="IzPCiFQQR1oi9QBsWAcprE"><span class="sz" data-page-node-id="HbACmp3Z3N0InkI9ulh5Kr">12 / 正文</span><span style="font-size:12px" data-page-node-id="R353WupUysSgItt96d8foS">列表、日志、参数标签</span></div>
+      <div class="type-row" data-page-node-id="7NvgGbAlDNX7CLN5WYdBSM"><span class="sz" data-page-node-id="KswUnsejyNnA2XSR0lntWU">12.5 / 控件</span><span style="font-size:12.5px" data-page-node-id="Vy7dKJtafgUXlh5nVr0vU3">按钮、菜单、面板标题</span></div>
+      <div class="type-row" data-page-node-id="uMC54TERwgoeB03DCTt2B2"><span class="sz" data-page-node-id="rdDOaEiuAqy5jCQeFXypZp">16 / 区块</span><span style="font-size:16px;font-weight:600" data-page-node-id="LdaArnv0p2YURXopMAcrX4">对话框与区块标题</span></div>
+      <div class="type-row" data-page-node-id="QDaWDFEuj0ij4ozaPsTMA8"><span class="sz" data-page-node-id="u4donOUJ8E0THQtHp2q6P7">Mono / 读数</span><span style="font-family:var(--mono);font-size:20px;color:var(--amber);font-weight:600" data-page-node-id="dueOI3B3Ma23BZJCUHkK2i">12.345 mm</span></div>
+    </div>
+    <div class="card" data-page-node-id="GJbg3Gqvl9u510Yaca8mZp"><h3 data-page-node-id="PDICH8MyN2KdcZgTbdsAqn">组件状态（以按钮为例）</h3>
+      <div class="btn-demo" data-page-node-id="DY60cMKHtr4z8fioMDLc3j"><button class="tbtn primary" data-page-node-id="2hHtKbWPkAuNFQcA8hJc0I"><svg class="ic" data-page-node-id="m64eYUNMx78lUzhHVFk500"><use href="#i-play" data-page-node-id="rnDB6hqVmjnnKMmuSE2nEQ"/></svg>运行</button>
+        <button class="tbtn" style="background:var(--bg-2);border-color:var(--border)" data-page-node-id="sU1uJR298v7HeY9k3rubDG">默认</button>
+        <button class="tbtn" style="background:var(--bg-hover)" data-page-node-id="bzy8ppKFzUXSvsAkEH0rms">悬停</button></div>
+      <div class="btn-demo" data-page-node-id="CyU2OFvJgHSCWHty7DIOYV"><button class="tbtn on" data-page-node-id="Iii4WXFKbl64OmEgwSTOdq">选中 / 焦点</button>
+        <button class="tbtn" style="opacity:.45;cursor:not-allowed" data-page-node-id="Agf5gLCSnYGFeG86w61wc6">禁用</button>
+        <span class="okbadge" data-page-node-id="Lnvj8gh3oI3XAkXU6OBEB7">状态徽标</span></div>
+      <p style="color:var(--text-3);font-size:11.5px;line-height:1.7" data-page-node-id="eKcogadCvOz6iHQGjCnr12">焦点态统一 3px 钢蓝外发光描边；圆角：面板 6 / 控件 5 / 徽标 4；间距基于 4px 网格（4·8·12·16·24）。</p>
+    </div>
+    <div class="card" data-page-node-id="sgZXyg23G8FGsoD4IHOL6V"><h3 data-page-node-id="Cka5AUVKbovfdXUPITIGS3">易用性要点（本版已内建）</h3>
+      <ul data-page-node-id="pLBHUYIy7O7xAlXUFJZc8n">
+        <li data-page-node-id="vOmQxHJISWJN3ZXkMiBEIb"><b data-page-node-id="3IK0Y2FZDGpn6OK0s1KHIF">状态可视：</b>流程节点四态色点 + 运行中高亮描边 + 等宽耗时右对齐</li>
+        <li data-page-node-id="wum7jtgBzbNOTSeGX5jJE1"><b data-page-node-id="zcdneNWxeqQujRHAh4EAsU">读数聚焦：</b>测量值用大号等宽琥珀色，与公差、OK/NG 同组呈现</li>
+        <li data-page-node-id="gaAVbulJFxpFsNVRh9WGEO"><b data-page-node-id="joP7SYBofOEfVhIEVQ7nTx">主操作唯一：</b>仅「运行」为实心主按钮，其余为幽灵按钮，降低误触</li>
+        <li data-page-node-id="qrG4vAoePPlw1E3nCHdX8D"><b data-page-node-id="QpBzkKoD05BoPyuA7V3vtb">日志分级：</b>级别彩色徽标 + 时间戳弱化 + 关键数值高亮</li>
+        <li data-page-node-id="SUEkDPSfo8p3p8ogxiSfZH"><b data-page-node-id="Tc7vt06B6ixs5WKIkDvvWA">可达性：</b>正文对比度 ≥ 4.5:1，焦点可见，状态不依赖单一颜色（配文字）</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<script>
+const app=document.getElementById('app');
+document.querySelectorAll('.zoom button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('.zoom button').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on');app.style.transform=`scale(${b.dataset.z})`;
+});
+</script>
+</body>
+</html>

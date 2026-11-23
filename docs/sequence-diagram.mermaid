@@ -1,0 +1,49 @@
+sequenceDiagram
+    autonumber
+    participant App as main.cpp
+    participant MW as MainWindow
+    participant Cfg as ConfigManager
+    participant TM as ThemeManager
+    participant CD as TopArcDecoration
+    participant VP as ViewportWidget
+    participant Log as Logger
+
+    Note over App,Log: ① 启动 / 初始化
+    App->>MW: MainWindow 构造
+    MW->>MW: setupMenuBar() 建立 cornerWidget(AppBrandHeader)
+    MW->>MW: setupToolBar() 保存 m_mainToolbar 成员
+    MW->>MW: setupMainLayout() 建立三层 Splitter (6px handle / 面板 8px 圆角)
+    MW->>CD: new TopArcDecoration(this)
+    CD->>CD: setAttribute(WA_TransparentForMouseEvents, true)
+    MW->>Cfg: groupBool("appearance","darkTheme",false)
+    Cfg-->>MW: isDark
+    MW->>MW: m_isDarkTheme = isDark
+    MW->>MW: applyTheme()
+
+    Note over MW,VP: ② 主题切换后的样式与自绘同步（applyTheme 内部）
+    MW->>TM: styleSheet(isDark)
+    TM-->>MW: 全量 QSS（token 驱动 / 圆角 / 6px 缝 / 统一 Tab / 画布恒深）
+    MW->>MW: setStyleSheet(QSS)
+    MW->>TM: tokens(isDark)
+    TM-->>MW: ThemeTokens（panel / canvas / accent ...）
+    MW->>TM: palette(isDark) / layoutMetrics()
+    MW->>CD: setTheme(tokens, metrics) → setMode(Outward/Round/Off)
+    MW->>CD: updateTopArcGeometry(): bottomY = m_mainToolbar->mapTo(this, QPoint(0,h)).y()
+    MW->>CD: setGeometry(0, bottomY, width(), arcRadius+1); raise()
+    CD->>CD: update()
+    MW->>MW: 子控件局部 QSS 清空/改为 token（LogTable / LogTabs 等）
+    MW->>VP: applyTheme(isDark)
+    VP->>VP: canvas 与浮条恒用深色 token（不随浅色主题变白）
+    MW->>Log: info("切换到深色/浅色主题")（主题工具调用路径）
+
+    Note over MW,CD: ③ 窗口 resize / show 后外卷弧重定位重绘
+    MW->>MW: resizeEvent(event) / showEvent(event)
+    MW->>MW: QMainWindow::resizeEvent(event) / showEvent(event)
+    MW->>CD: updateTopArcGeometry()
+    CD->>CD: setGeometry(...) → raise() → update()
+    CD->>CD: paintEvent(): QPainter + QPainterPath::arcTo 填充左右卷脚（panel 色）
+
+    Note over Cfg,MW: ④ 主题来源：菜单 / Agent set_theme / 配置回填
+    Cfg-->>MW: 配置变更（appearance.darkTheme）
+    MW->>MW: m_isDarkTheme 更新
+    MW->>MW: applyTheme() → 重复 ②

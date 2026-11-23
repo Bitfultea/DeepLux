@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DeepLux Vision · 界面重设计效果图 v2（深色 / 浅色）</title>
+<style>
+/* ============================================================
+   DeepLux Vision — UI Redesign v2
+   布局骨架不变 · 新增浅色主题 · 区域过渡重做 · 圆角体系统一
+   分隔语言：统一工作区底板 + 6px 等距间隙 + 1px 柔和边框（无黑缝）
+   圆角语言：面板 8 / 控件 6 / 徽标 4 / 圆形 full
+   ============================================================ */
+:root{
+  --r-panel:8px; --r-ctrl:6px; --r-badge:4px;
+  --sans:"IBM Plex Sans","Noto Sans CJK SC","PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,"SF Mono","JetBrains Mono",Consolas,monospace;
+  --shadow-pop:0 8px 24px rgba(15,23,42,.18);
+}
+/* ---------- 深色主题 ---------- */
+[data-theme="dark"]{
+  --page:#0b0d11;
+  --ws:#14161b;            /* 工作区统一底板 */
+  --panel:#1a1e25;         /* 面板 */
+  --raised:#232936;        /* 输入框 / 参数卡片 */
+  --hover:#2a313e;
+  --active:#323b4a;
+  --border:#2d3542;
+  --border-soft:#252c37;
+  --text-1:#e8ebf1; --text-2:#9aa4b3; --text-3:#6f7887;
+  --accent:#6ea8fe; --accent-dim:rgba(110,168,254,.14); --accent-border:rgba(110,168,254,.45);
+  --amber:#e6a844; --amber-border:rgba(230,168,68,.32);
+  --green:#46b585; --green-dim:rgba(70,181,133,.14); --green-border:rgba(70,181,133,.35);
+  --red:#e06c75;   --red-dim:rgba(224,108,117,.13);
+  --warn:#d9a13b;  --warn-dim:rgba(217,161,59,.14);
+  --run-btn-bg:#46b585; --run-btn-fg:#0c1512; --run-btn-hover:#54c795;
+  --track:#333b48;
+  --brand-bg:linear-gradient(135deg,#33405a,#1a2233); --brand-border:#3a4a6b; --brand-fg:#cfe0ff;
+  --canvas:#0e1013;
+  --app-shadow:0 30px 80px rgba(0,0,0,.55);
+  color-scheme:dark;
+}
+/* ---------- 浅色主题 ---------- */
+[data-theme="light"]{
+  --page:#eef1f6;
+  --ws:#e4e9f0;
+  --panel:#ffffff;
+  --raised:#f3f6fa;
+  --hover:#edf2f8;
+  --active:#e2eaf4;
+  --border:#dce3ec;
+  --border-soft:#e7edf3;
+  --text-1:#1f2733; --text-2:#55606f; --text-3:#7b8493;
+  --accent:#2f6fd6; --accent-dim:rgba(47,111,214,.10); --accent-border:rgba(47,111,214,.45);
+  --amber:#b57708; --amber-border:rgba(181,119,8,.35);
+  --green:#157a52; --green-dim:rgba(21,122,82,.10); --green-border:rgba(21,122,82,.32);
+  --red:#c8484f;   --red-dim:rgba(200,72,79,.10);
+  --warn:#a06a00;  --warn-dim:rgba(160,106,0,.12);
+  --run-btn-bg:#157a52; --run-btn-fg:#ffffff; --run-btn-hover:#1b9163;
+  --track:#d6dde8;
+  --brand-bg:linear-gradient(135deg,#e9eefb,#dde6f6); --brand-border:#c9d8f2; --brand-fg:#2f4d86;
+  --canvas:#12151a;   /* 浅色主题下图像画布仍保持深色 */
+  --app-shadow:0 24px 60px rgba(30,45,80,.18);
+  color-scheme:light;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:var(--page);color:var(--text-1);font-family:var(--sans);font-size:13px;line-height:1.5;
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;transition:background .25s}
+svg.ic{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
+button{font-family:inherit;color:inherit;background:none;border:none;cursor:pointer}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:var(--border);border-radius:6px;border:2px solid transparent;background-clip:content-box}
+::-webkit-scrollbar-track{background:transparent}
+
+/* ---------- 文档页 ---------- */
+.doc-head{max-width:1760px;margin:0 auto;padding:32px 28px 18px;display:flex;align-items:flex-end;gap:20px;flex-wrap:wrap}
+.doc-head h1{font-size:22px;font-weight:600;letter-spacing:.2px}
+.doc-head h1 .v{color:var(--text-3);font-weight:400;font-size:13px;margin-left:10px;font-family:var(--mono)}
+.doc-head p{color:var(--text-2);font-size:12.5px;max-width:820px;margin-top:6px}
+.controls{margin-left:auto;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.seg{display:flex;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:3px;gap:2px}
+.seg button{padding:5px 14px;border-radius:var(--r-ctrl);color:var(--text-2);font-size:12px;display:flex;align-items:center;gap:6px}
+.seg button.on{background:var(--accent-dim);color:var(--accent);font-weight:600}
+.seg button:hover:not(.on){background:var(--hover)}
+.seg .lbl{font-size:11.5px;color:var(--text-3);margin-right:6px}
+.seg button.mono{font-family:var(--mono)}
+.stage{padding:6px 28px 30px;overflow:auto}
+.app{width:1680px;min-width:1680px;margin:0 auto;background:var(--ws);border:1px solid var(--border);--arc:8px;
+  border-radius:12px;overflow:hidden;transform-origin:top center;box-shadow:var(--app-shadow)}
+
+/* ---------- 菜单栏 ---------- */
+.menubar{height:38px;background:var(--panel);display:flex;align-items:center;padding:0 12px;gap:2px;border-bottom:1px solid var(--border-soft)}
+.brand{display:flex;align-items:center;gap:9px;padding-right:16px;margin-right:8px;border-right:1px solid var(--border-soft)}
+.brand .mark{width:23px;height:23px;border-radius:var(--r-ctrl);background:var(--brand-bg);border:1px solid var(--brand-border);display:grid;place-items:center;color:var(--amber)}
+.brand .name{font-weight:600;font-size:13px;letter-spacing:.2px}
+.brand .name b{color:var(--amber);font-weight:600}
+.menu{padding:5px 11px;border-radius:var(--r-ctrl);color:var(--text-2);font-size:12.5px}
+.menu:hover{background:var(--hover);color:var(--text-1)}
+.menubar .sp{flex:1}
+.msearch{display:flex;align-items:center;gap:7px;background:var(--raised);border:1px solid var(--border);
+  border-radius:var(--r-ctrl);padding:4px 10px;color:var(--text-3);font-size:12px;width:230px}
+.msearch kbd{margin-left:auto;font-family:var(--mono);font-size:10.5px;color:var(--text-3);border:1px solid var(--border);border-radius:var(--r-badge);padding:0 5px}
+.avatar{width:24px;height:24px;border-radius:50%;background:var(--brand-bg);border:1px solid var(--brand-border);color:var(--brand-fg);display:grid;place-items:center;font-size:11px;margin-left:12px}
+
+/* ---------- 顶部框架：底边两端外卷弧（默认，向外向下翻卷的弧脚） ---------- */
+.topframe{position:relative;background:var(--panel)}
+.topframe::before,.topframe::after{content:"";position:absolute;bottom:calc(-1 * var(--arc));width:var(--arc);height:var(--arc);pointer-events:none;z-index:5}
+/* 左外卷脚：圆心在方块右下，圆内透明、圆外条带色 → 弧线向外凸出 */
+.topframe::before{left:0;background:radial-gradient(circle at 100% 100%,transparent calc(var(--arc) - .6px),var(--panel) var(--arc))}
+.topframe::after{right:0;background:radial-gradient(circle at 0 100%,transparent calc(var(--arc) - .6px),var(--panel) var(--arc))}
+/* 上下间距与左右间距统一为 6px；卷脚与面板同为 --panel 色，下伸后与面板顶边自然衔接 */
+.topframe + .main{padding-top:6px}
+/* 备选：正弧（常规下圆角） */
+.topframe.arc-round{border-radius:0 0 var(--arc) var(--arc);overflow:hidden}
+.topframe.arc-round::before,.topframe.arc-round::after{display:none}
+.topframe.arc-round + .main{padding-top:6px}
+/* 备选：直角 */
+.topframe.no-arc{border-bottom:1px solid var(--border-soft)}
+.topframe.no-arc::before,.topframe.no-arc::after{display:none}
+.topframe.no-arc + .main{padding-top:6px}
+
+/* ---------- 工具栏 ---------- */
+.toolbar{height:54px;background:var(--panel);display:flex;align-items:center;padding:0 14px;gap:8px}
+.tgroup{display:flex;align-items:center;gap:3px}
+.tsep{width:1px;height:22px;background:var(--border-soft);margin:0 8px}
+.tbtn{display:flex;align-items:center;gap:7px;padding:7px 11px;border-radius:var(--r-ctrl);color:var(--text-2);font-size:12.5px;border:1px solid transparent}
+.tbtn svg.ic{width:17px;height:17px}
+.tbtn:hover{background:var(--hover);color:var(--text-1)}
+.tbtn:active{background:var(--active)}
+.tbtn.primary{background:var(--run-btn-bg);color:var(--run-btn-fg);font-weight:600;padding:7px 16px}
+.tbtn.primary:hover{background:var(--run-btn-hover);color:var(--run-btn-fg)}
+.tbtn.danger{color:var(--red)}
+.tbtn.danger:hover{background:var(--red-dim)}
+.tbtn.icon-only{padding:7px}
+.tbtn.on{background:var(--accent-dim);color:var(--accent);border-color:var(--accent-border)}
+.toolbar .sp{flex:1}
+.runstate{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-2);padding:5px 12px;border:1px solid var(--border);border-radius:20px;background:var(--raised)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--green);flex:none}
+.dot.blue{background:var(--accent)} .dot.amber{background:var(--amber)} .dot.red{background:var(--red)} .dot.grey{background:var(--text-3)}
+
+/* ---------- 主区：统一底板 + 等距间隙 + 圆角面板 ---------- */
+.main{display:flex;gap:6px;padding:6px;background:var(--ws);height:896px}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:var(--r-panel);
+  display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+.phead{height:36px;display:flex;align-items:center;padding:0 12px;gap:8px;flex:none;
+  border-bottom:1px solid var(--border-soft);font-size:12.5px;font-weight:600;color:var(--text-1)}
+.phead .sub{color:var(--text-3);font-weight:400;font-size:11.5px;font-family:var(--mono)}
+.phead .sp{flex:1}
+.hbtn{width:22px;height:22px;border-radius:var(--r-badge);display:grid;place-items:center;color:var(--text-3)}
+.hbtn:hover{background:var(--hover);color:var(--text-1)}
+.hbtn svg.ic{width:14px;height:14px}
+
+/* 左：工具箱 */
+.toolbox{width:252px;flex:none}
+.search{margin:10px 12px;display:flex;align-items:center;gap:7px;background:var(--raised);border:1px solid var(--border);border-radius:var(--r-ctrl);padding:6px 10px;color:var(--text-3);font-size:12px}
+.search input{background:none;border:none;outline:none;color:var(--text-1);font-size:12px;width:100%;font-family:inherit}
+.tscroll{flex:1;overflow:auto;padding:0 8px 12px}
+.cat{margin-top:6px}
+.cat-h{display:flex;align-items:center;gap:7px;padding:6px 8px;color:var(--text-2);font-size:12px;font-weight:600;border-radius:var(--r-ctrl)}
+.cat-h:hover{background:var(--hover)}
+.cat-h svg.ic{width:13px;height:13px;color:var(--text-3)}
+.cat-h .n{margin-left:auto;color:var(--text-3);font-family:var(--mono);font-size:10.5px;font-weight:400}
+.tool{display:flex;align-items:center;gap:9px;padding:6px 10px 6px 24px;border-radius:var(--r-ctrl);color:var(--text-1);font-size:12.5px;cursor:grab;border:1px solid transparent}
+.tool svg.ic{width:15px;height:15px;color:var(--text-2)}
+.tool:hover{background:var(--hover)}
+.tool:hover svg.ic{color:var(--accent)}
+.tool.sel{background:var(--accent-dim);border-color:var(--accent-border)}
+.tool.sel svg.ic{color:var(--accent)}
+.tool .tag{margin-left:auto;font-size:10px;color:var(--amber);border:1px solid var(--amber-border);border-radius:var(--r-badge);padding:0 4px;font-family:var(--mono)}
+
+/* 右上区 */
+.right{flex:1;display:flex;flex-direction:column;gap:6px;min-width:0}
+.top{flex:1;display:flex;gap:6px;min-height:0}
+.process{width:296px;flex:none}
+/* 统一 Tab：圆角选中底 + 主色文字（不再混用下划线/直角） */
+.tabs{display:flex;align-items:center;gap:4px;height:37px;border-bottom:1px solid var(--border-soft);padding:0 8px;flex:none}
+.tab{padding:5px 12px;font-size:12.5px;color:var(--text-2);border-radius:var(--r-ctrl);display:flex;align-items:center;gap:7px;border:1px solid transparent}
+.tab:hover{color:var(--text-1);background:var(--hover)}
+.tab.on{color:var(--accent);background:var(--accent-dim);font-weight:600}
+.tab .cnt{font-family:var(--mono);font-size:10px;background:var(--raised);border:1px solid var(--border);border-radius:8px;padding:0 5px;color:var(--text-2);line-height:1.5}
+.ctrlbar{display:flex;align-items:center;gap:4px;padding:9px 10px;border-bottom:1px solid var(--border-soft);flex:none}
+.cbtn{display:flex;align-items:center;gap:5px;font-size:12px;padding:5px 9px;border-radius:var(--r-ctrl);color:var(--text-2);border:1px solid transparent}
+.cbtn svg.ic{width:14px;height:14px}
+.cbtn:hover{background:var(--hover);color:var(--text-1)}
+.cbtn.run{color:var(--green)} .cbtn.run:hover{background:var(--green-dim)}
+.cbtn.stop{color:var(--red)} .cbtn.stop:hover{background:var(--red-dim)}
+.tree{flex:1;overflow:auto;padding:8px}
+.node{display:flex;align-items:center;gap:9px;padding:7px 10px;border-radius:var(--r-ctrl);border:1px solid transparent;position:relative}
+.node+.node{margin-top:2px}
+.node:hover{background:var(--hover)}
+.node.sel{background:var(--accent-dim);border-color:var(--accent-border)}
+.node.sel::before{content:"";position:absolute;left:-8px;top:8px;bottom:8px;width:2px;background:var(--accent);border-radius:2px}
+.node svg.ic{width:15px;height:15px;color:var(--text-2)}
+.node.sel svg.ic{color:var(--accent)}
+.node .nm{font-size:12.5px;color:var(--text-1)}
+.node .id{font-size:10.5px;color:var(--text-3);font-family:var(--mono);margin-left:2px}
+.node .ms{margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--text-2)}
+.node.sel .ms{color:var(--accent)}
+.node .st{width:7px;height:7px;border-radius:50%;flex:none}
+.node.running{background:var(--accent-dim);border-color:var(--accent-border)}
+.node.running .nm{color:var(--accent)}
+.node.fail .nm{color:var(--red)}
+.legend{padding:9px 14px;border-top:1px solid var(--border-soft);display:flex;gap:14px;color:var(--text-3);font-size:11px;flex:none}
+.legend i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;vertical-align:middle}
+
+/* 图像视口（画布恒深色） */
+.viewport{flex:1;min-width:0}
+.vp-body{flex:1;position:relative;overflow:hidden;background:var(--canvas)}
+.vp-tools{position:absolute;top:12px;right:12px;display:flex;gap:2px;background:rgba(24,28,35,.92);border:1px solid #333b48;
+  border-radius:var(--r-panel);padding:4px;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+.vp-tools button{width:30px;height:30px;border-radius:var(--r-ctrl);display:grid;place-items:center;color:#9aa4b3}
+.vp-tools button:hover{background:#2a313e;color:#e8ebf1}
+.vp-tools button.on{color:#6ea8fe;background:rgba(110,168,254,.16)}
+.vp-tools .vr{width:1px;background:#333b48;margin:5px 3px}
+.vp-meta{position:absolute;top:14px;left:16px;font-family:var(--mono);font-size:11px;color:#9aa4b3;
+  background:rgba(16,19,24,.78);border:1px solid #2b333f;border-radius:var(--r-ctrl);padding:6px 10px;line-height:1.7}
+.vp-meta b{color:#e8ebf1;font-weight:500}
+.vp-read{position:absolute;left:16px;bottom:14px;display:flex;gap:10px;align-items:center}
+.readout{background:rgba(16,19,24,.85);border:1px solid #2b333f;border-radius:var(--r-ctrl);padding:7px 12px;font-family:var(--mono);font-size:11px;color:#9aa4b3}
+.readout b{color:#e6a844;font-weight:600;font-size:13px}
+/* 画布上的徽标固定亮绿：画布两主题恒深色，不随主题加深 */
+.vp-read .okbadge{color:#46b585;border-color:rgba(70,181,133,.45)}
+.vp-status{height:27px;border-top:1px solid var(--border-soft);display:flex;align-items:center;
+  padding:0 14px;gap:18px;font-family:var(--mono);font-size:11px;color:var(--text-3);flex:none}
+.vp-status b{color:var(--text-2);font-weight:400}
+
+/* 检查器 */
+.inspector{width:300px;flex:none}
+.insp-scroll{flex:1;overflow:auto;padding:12px}
+.group{background:var(--raised);border:1px solid var(--border);border-radius:var(--r-ctrl);margin-bottom:12px;overflow:hidden}
+.group-h{padding:9px 12px;font-size:12px;font-weight:600;color:var(--text-1);border-bottom:1px solid var(--border-soft);display:flex;align-items:center;gap:8px}
+.group-h svg.ic{width:13px;height:13px;color:var(--text-3)}
+.group-b{padding:11px 12px;display:flex;flex-direction:column;gap:11px}
+.field{display:flex;flex-direction:column;gap:5px}
+.field label{font-size:11.5px;color:var(--text-2);display:flex;align-items:center}
+.field label .val{margin-left:auto;font-family:var(--mono);color:var(--accent);font-size:11.5px}
+.input{background:var(--panel);border:1px solid var(--border);border-radius:var(--r-ctrl);padding:6px 9px;color:var(--text-1);font-size:12px;display:flex;align-items:center;gap:6px}
+.input:hover{border-color:var(--accent-border)}
+.input.focus{border-color:var(--accent-border);box-shadow:0 0 0 3px var(--accent-dim)}
+.input .caret{margin-left:auto;color:var(--text-3)}
+.input.mono{font-family:var(--mono)}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.row4{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.row4 .input{padding:5px 6px;font-size:11px;justify-content:center}
+input[type=range]{-webkit-appearance:none;width:100%;height:4px;border-radius:3px;background:linear-gradient(90deg,var(--accent) 62%,var(--track) 62%);outline:none}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:13px;height:13px;border-radius:50%;background:var(--panel);border:2px solid var(--accent);cursor:pointer}
+.result{display:flex;align-items:baseline;gap:10px;background:var(--panel);border:1px solid var(--amber-border);border-radius:var(--r-ctrl);padding:10px 12px}
+.result .k{font-size:11.5px;color:var(--text-2)}
+.result .v{font-family:var(--mono);font-size:22px;color:var(--amber);font-weight:600;letter-spacing:.5px;margin-left:auto}
+.result .u{font-size:12px;color:var(--text-2)}
+.okbadge{display:inline-flex;align-items:center;gap:5px;color:var(--green);background:var(--green-dim);border:1px solid var(--green-border);
+  font-size:11px;border-radius:var(--r-badge);padding:2px 8px;font-weight:600}
+
+/* 底部日志 */
+.bottom{height:212px;flex:none}
+.log-tabs{display:flex;align-items:center;gap:4px;height:37px;border-bottom:1px solid var(--border-soft);padding:0 8px;flex:none}
+.log-list{flex:1;overflow:auto;padding:6px 0;font-size:12px}
+.log{display:flex;align-items:baseline;gap:10px;padding:3px 14px;font-size:12px;border-radius:0}
+.log:hover{background:var(--hover)}
+.log .ts{font-family:var(--mono);color:var(--text-3);font-size:11px;flex:none}
+.lvl{flex:none;width:46px;text-align:center;font-family:var(--mono);font-size:10px;border-radius:var(--r-badge);line-height:1.7;font-weight:600}
+.lvl.info{color:var(--accent);background:var(--accent-dim)}
+.lvl.ok{color:var(--green);background:var(--green-dim)}
+.lvl.warn{color:var(--warn);background:var(--warn-dim)}
+.lvl.err{color:var(--red);background:var(--red-dim)}
+.log .src{color:var(--text-2);flex:none;font-size:11.5px}
+.log .msg{color:var(--text-1)}
+.log .msg .num{font-family:var(--mono);color:var(--text-2)}
+.log .msg .num.hot{color:var(--amber)}
+
+/* 状态栏 */
+.statusbar{height:28px;background:var(--panel);border-top:1px solid var(--border-soft);display:flex;align-items:center;
+  padding:0 14px;gap:18px;font-size:11.5px;color:var(--text-2);flex:none}
+.statusbar .it{display:flex;align-items:center;gap:6px}
+.statusbar .mono{font-family:var(--mono);font-size:11px}
+.statusbar .sp{flex:1}
+.statusbar svg.ic{width:13px;height:13px}
+
+/* ---------- 规范区 ---------- */
+.spec{max-width:1760px;margin:0 auto;padding:10px 28px 70px}
+.spec h2{font-size:16px;margin:26px 0 4px;font-weight:600}
+.spec .note{color:var(--text-2);font-size:12.5px;margin-bottom:14px}
+.spec-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:var(--r-panel);padding:16px}
+.card h3{font-size:12.5px;color:var(--text-2);font-weight:600;margin-bottom:12px;letter-spacing:.3px}
+.sw{display:flex;align-items:center;gap:10px;padding:5px 0;font-size:12px}
+.sw .chip{width:34px;height:22px;border-radius:var(--r-badge);border:1px solid var(--border);flex:none}
+.sw .hex{font-family:var(--mono);color:var(--text-3);font-size:11px;margin-left:auto}
+.spec ul{list-style:none}
+.spec li{padding:5px 0 5px 18px;position:relative;color:var(--text-2);font-size:12.5px}
+.spec li::before{content:"";position:absolute;left:2px;top:12px;width:5px;height:5px;border-radius:50%;background:var(--accent)}
+.spec li b{color:var(--text-1);font-weight:600}
+.r-demo{display:flex;gap:12px;align-items:flex-end;margin-bottom:8px}
+.r-demo .box{background:var(--raised);border:1px solid var(--border);display:grid;place-items:center;font-family:var(--mono);font-size:10.5px;color:var(--text-2)}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="i-logo" viewBox="0 0 24 24"><path d="M4 7h16M4 12h10M4 17h7"/><circle cx="18" cy="15" r="3.2"/></symbol>
+<symbol id="i-new" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 11v6M9 14h6"/></symbol>
+<symbol id="i-open" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+<symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24"><path d="M6 4l14 8-14 8z"/></symbol>
+<symbol id="i-step" viewBox="0 0 24 24"><path d="M5 4l10 8-10 8zM19 5v14"/></symbol>
+<symbol id="i-cycle" viewBox="0 0 24 24"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></symbol>
+<symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+<symbol id="i-calib" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></symbol>
+<symbol id="i-anno" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></symbol>
+<symbol id="i-chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+<symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></symbol>
+<symbol id="i-cam" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></symbol>
+<symbol id="i-img" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></symbol>
+<symbol id="i-filter" viewBox="0 0 24 24"><path d="M22 3H2l8 9.5V19l4 2v-8.5z"/></symbol>
+<symbol id="i-match" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/><path d="M11 7h6v6"/></symbol>
+<symbol id="i-edge" viewBox="0 0 24 24"><path d="M3 17l5-10 4 7 3-4 6 7"/><path d="M3 21h18"/></symbol>
+<symbol id="i-measure" viewBox="0 0 24 24"><path d="M3 15L15 3l6 6L9 21z"/><path d="M7 11l2 2M10 8l2 2M13 5l2 2"/></symbol>
+<symbol id="i-ai" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/><circle cx="12" cy="12" r="2.5"/></symbol>
+<symbol id="i-out" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></symbol>
+<symbol id="i-clear" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></symbol>
+<symbol id="i-zin" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M11 8v6M8 11h6"/></symbol>
+<symbol id="i-zout" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6"/></symbol>
+<symbol id="i-fit" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></symbol>
+<symbol id="i-cross" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4v16M4 12h16"/></symbol>
+<symbol id="i-snap" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+<symbol id="i-term" viewBox="0 0 24 24"><path d="M4 17l6-6-6-6M12 19h8"/></symbol>
+<symbol id="i-agent" viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 7V4M8 12h.01M16 12h.01M9 16h6"/></symbol>
+<symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+<symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol>
+<symbol id="i-focus" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></symbol>
+<symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5M9 3h6l1 7 3 3H5l3-3z"/></symbol>
+</defs></svg>
+
+<header class="doc-head">
+  <div>
+    <h1>DeepLux Vision · 界面重设计<span class="v">v2.5 / 深色 + 浅色 · 间距统一 · 顶栏外卷弧</span></h1>
+    <p>v2.5 定稿：外卷半径 <b>8px</b>（与面板圆角同曲率、弧线平行），<b>上下间距与左右间距统一为 6px</b>——顶栏与工作区、上方面板与底部日志、工作区四周全部 6px，节奏一致。深浅主题、统一底板、圆角 token（面板 8 / 控件 6 / 徽标 4）延续 v2。可切换「外卷 / 正弧 / 直角」对比。</p>
+  </div>
+  <div class="controls">
+    <div class="seg" id="themeSeg"><span class="lbl">主题</span>
+      <button data-t="light" class="on"><svg class="ic" style="width:13px;height:13px"><use href="#i-sun"/></svg>浅色</button>
+      <button data-t="dark"><svg class="ic" style="width:13px;height:13px"><use href="#i-moon"/></svg>深色</button>
+    </div>
+    <div class="seg" id="zoomSeg"><span class="lbl">缩放</span>
+      <button data-z="1" class="on mono">100%</button><button data-z="0.85" class="mono">85%</button><button data-z="0.7" class="mono">70%</button>
+    </div>
+    <div class="seg" id="arcSeg"><span class="lbl">顶栏底边</span>
+      <button data-arc="out" class="on">外卷</button><button data-arc="round">正弧</button><button data-arc="off">直角</button>
+    </div>
+  </div>
+</header>
+
+<div class="stage">
+<div class="app" id="app">
+
+  <!-- 顶部框架：菜单栏 + 工具栏（底边两端反弧） -->
+  <div class="topframe" id="topframe">
+  <!-- 菜单栏 -->
+  <div class="menubar">
+    <div class="brand">
+      <span class="mark"><svg class="ic"><use href="#i-logo"/></svg></span>
+      <span class="name">DeepLux <b>Vision</b></span>
+    </div>
+    <button class="menu">文件</button><button class="menu">编辑</button><button class="menu">视图</button>
+    <button class="menu">方案</button><button class="menu">工具</button><button class="menu">窗口</button><button class="menu">帮助</button>
+    <div class="sp"></div>
+    <div class="msearch"><svg class="ic" style="width:13px;height:13px"><use href="#i-search"/></svg>搜索工具 / 命令<kbd>Ctrl K</kbd></div>
+    <div class="avatar">C</div>
+  </div>
+
+  <!-- 工具栏 -->
+  <div class="toolbar">
+    <div class="tgroup">
+      <button class="tbtn"><svg class="ic" style="color:var(--accent)"><use href="#i-new"/></svg>新建方案</button>
+      <button class="tbtn"><svg class="ic" style="color:var(--amber)"><use href="#i-open"/></svg>打开</button>
+      <button class="tbtn"><svg class="ic" style="color:var(--green)"><use href="#i-save"/></svg>保存</button>
+    </div>
+    <div class="tsep"></div>
+    <div class="tgroup">
+      <button class="tbtn primary"><svg class="ic"><use href="#i-play"/></svg>运行</button>
+      <button class="tbtn"><svg class="ic"><use href="#i-step"/></svg>单步</button>
+      <button class="tbtn"><svg class="ic"><use href="#i-cycle"/></svg>循环</button>
+      <button class="tbtn danger"><svg class="ic"><use href="#i-stop"/></svg>停止</button>
+    </div>
+    <div class="tsep"></div>
+    <div class="tgroup">
+      <button class="tbtn"><svg class="ic"><use href="#i-calib"/></svg>标定</button>
+      <button class="tbtn"><svg class="ic"><use href="#i-anno"/></svg>快速标注</button>
+    </div>
+    <div class="sp"></div>
+    <div class="runstate"><span class="dot blue"></span>单步执行中 · 模板匹配</div>
+    <div class="tsep"></div>
+    <button class="tbtn icon-only" title="聚焦模式 (Esc)"><svg class="ic"><use href="#i-focus"/></svg></button>
+    <button class="tbtn icon-only on" title="主题"><svg class="ic"><use href="#i-moon"/></svg></button>
+  </div>
+  </div><!-- /topframe -->
+
+  <div class="main">
+    <!-- 左：工具箱 -->
+    <section class="panel toolbox">
+      <div class="phead">工具<span class="sub">Toolbox</span><div class="sp"></div>
+        <button class="hbtn"><svg class="ic"><use href="#i-close"/></svg></button></div>
+      <div class="search"><svg class="ic" style="width:13px;height:13px"><use href="#i-search"/></svg><input placeholder="搜索工具，拖拽到流程"></div>
+      <div class="tscroll">
+        <div class="cat"><div class="cat-h"><svg class="ic"><use href="#i-chev"/></svg>图像采集<span class="n">3</span></div>
+          <div class="tool"><svg class="ic"><use href="#i-cam"/></svg>相机采集</div>
+          <div class="tool"><svg class="ic"><use href="#i-img"/></svg>本地图像</div>
+          <div class="tool"><svg class="ic"><use href="#i-img"/></svg>图像缓存</div>
+        </div>
+        <div class="cat"><div class="cat-h"><svg class="ic"><use href="#i-chev"/></svg>图像处理<span class="n">6</span></div>
+          <div class="tool"><svg class="ic"><use href="#i-filter"/></svg>灰度 / 滤波</div>
+          <div class="tool"><svg class="ic"><use href="#i-filter"/></svg>形态学</div>
+          <div class="tool"><svg class="ic"><use href="#i-filter"/></svg>二值化</div>
+          <div class="tool"><svg class="ic"><use href="#i-img"/></svg>ROI 裁剪</div>
+        </div>
+        <div class="cat"><div class="cat-h"><svg class="ic"><use href="#i-chev"/></svg>定位与测量<span class="n">5</span></div>
+          <div class="tool"><svg class="ic"><use href="#i-match"/></svg>模板匹配</div>
+          <div class="tool"><svg class="ic"><use href="#i-edge"/></svg>边缘检测</div>
+          <div class="tool sel"><svg class="ic"><use href="#i-measure"/></svg>尺寸测量</div>
+          <div class="tool"><svg class="ic"><use href="#i-calib"/></svg>坐标标定</div>
+        </div>
+        <div class="cat"><div class="cat-h"><svg class="ic"><use href="#i-chev"/></svg>智能检测<span class="n">4</span></div>
+          <div class="tool"><svg class="ic"><use href="#i-ai"/></svg>缺陷检测<span class="tag">AI</span></div>
+          <div class="tool"><svg class="ic"><use href="#i-ai"/></svg>SAM 分割<span class="tag">AI</span></div>
+          <div class="tool"><svg class="ic"><use href="#i-ai"/></svg>OCR 识别</div>
+        </div>
+        <div class="cat"><div class="cat-h"><svg class="ic"><use href="#i-chev"/></svg>输出与通信<span class="n">3</span></div>
+          <div class="tool"><svg class="ic"><use href="#i-out"/></svg>结果输出</div>
+          <div class="tool"><svg class="ic"><use href="#i-term"/></svg>PLC 通信</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右侧 -->
+    <div class="right">
+      <div class="top">
+        <!-- 流程 -->
+        <section class="panel process">
+          <div class="tabs">
+            <button class="tab on">流程<span class="cnt">7</span></button>
+            <button class="tab">画布</button>
+          </div>
+          <div class="ctrlbar">
+            <button class="cbtn run"><svg class="ic"><use href="#i-play"/></svg>运行</button>
+            <button class="cbtn"><svg class="ic"><use href="#i-step"/></svg>单步</button>
+            <button class="cbtn"><svg class="ic"><use href="#i-cycle"/></svg>循环</button>
+            <button class="cbtn stop"><svg class="ic"><use href="#i-stop"/></svg>停止</button>
+          </div>
+          <div class="tree">
+            <div class="node"><span class="st" style="background:var(--green)"></span><svg class="ic"><use href="#i-cam"/></svg><span class="nm">图像采集</span><span class="ms">12.4 ms</span></div>
+            <div class="node"><span class="st" style="background:var(--green)"></span><svg class="ic"><use href="#i-filter"/></svg><span class="nm">预处理</span><span class="ms">3.1 ms</span></div>
+            <div class="node running"><span class="st" style="background:var(--accent)"></span><svg class="ic" style="color:var(--accent)"><use href="#i-match"/></svg><span class="nm">模板匹配</span><span class="ms" style="color:var(--accent)">运行中</span></div>
+            <div class="node"><span class="st" style="background:var(--green)"></span><svg class="ic"><use href="#i-edge"/></svg><span class="nm">边缘检测</span><span class="ms">5.6 ms</span></div>
+            <div class="node sel"><span class="st" style="background:var(--green)"></span><svg class="ic"><use href="#i-measure"/></svg><span class="nm">尺寸测量</span><span class="ms">1.2 ms</span></div>
+            <div class="node fail"><span class="st" style="background:var(--red)"></span><svg class="ic" style="color:var(--red)"><use href="#i-ai"/></svg><span class="nm">缺陷检测</span><span class="id">NG</span><span class="ms">45.8 ms</span></div>
+            <div class="node"><span class="st" style="background:var(--text-3)"></span><svg class="ic"><use href="#i-out"/></svg><span class="nm">结果输出</span><span class="ms" style="color:var(--text-3)">—</span></div>
+          </div>
+          <div class="legend">
+            <span><i style="background:var(--green)"></i>成功</span><span><i style="background:var(--accent)"></i>运行中</span>
+            <span><i style="background:var(--red)"></i>失败</span><span><i style="background:var(--text-3)"></i>未运行</span>
+          </div>
+        </section>
+
+        <!-- 图像视口 -->
+        <section class="panel viewport">
+          <div class="tabs">
+            <button class="tab on"><span class="dot green"></span>相机 01 · 检测结果</button>
+            <button class="tab"><span class="dot grey"></span>原图</button>
+            <button class="tab"><span class="dot grey"></span>点云 3D</button>
+          </div>
+          <div class="vp-body">
+            <svg width="100%" height="100%" viewBox="0 0 760 560" preserveAspectRatio="xMidYMid meet">
+              <defs>
+                <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+                  <circle cx="1.2" cy="1.2" r="1.1" fill="#232831"/>
+                </pattern>
+                <linearGradient id="pcb" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0" stop-color="#20302c"/><stop offset="1" stop-color="#182322"/>
+                </linearGradient>
+                <linearGradient id="chip" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="#3a4250"/><stop offset="1" stop-color="#2a313c"/>
+                </linearGradient>
+              </defs>
+              <rect width="760" height="560" fill="#101318"/>
+              <rect width="760" height="560" fill="url(#dots)"/>
+              <g transform="translate(150,110)">
+                <rect x="-6" y="-6" width="472" height="352" rx="10" fill="#000" opacity=".35"/>
+                <rect width="460" height="340" rx="8" fill="url(#pcb)" stroke="#33443f" stroke-width="1.5"/>
+                <rect x="14" y="14" width="432" height="312" rx="4" fill="none" stroke="#2a3a35" stroke-dasharray="3 4"/>
+                <g transform="translate(170,105)">
+                  <rect x="-14" y="12" width="148" height="14" fill="#11171a"/>
+                  <rect width="120" height="90" rx="4" fill="url(#chip)" stroke="#4a5566" stroke-width="1.2"/>
+                  <rect x="14" y="14" width="92" height="62" rx="2" fill="#222832" stroke="#39424f"/>
+                  <text x="60" y="44" fill="#8fa3bd" font-family="IBM Plex Mono,monospace" font-size="13" text-anchor="middle">MCU-32</text>
+                  <text x="60" y="62" fill="#5b6a7f" font-family="IBM Plex Mono,monospace" font-size="9" text-anchor="middle">A7 · 2026</text>
+                </g>
+                <g fill="#2c3542" stroke="#414c5c">
+                  <rect x="40" y="60" width="26" height="40" rx="3"/><rect x="80" y="60" width="26" height="40" rx="3"/>
+                  <rect x="40" y="130" width="26" height="40" rx="3"/><rect x="80" y="130" width="26" height="40" rx="3"/>
+                  <rect x="360" y="70" width="60" height="26" rx="3"/><rect x="360" y="120" width="60" height="26" rx="3"/>
+                </g>
+                <g fill="#3f4b3a" stroke="#57654a"><rect x="40" y="230" width="120" height="60" rx="4"/></g>
+                <g stroke="#3a4a6b" stroke-width="1"><path d="M66 100V150H170M106 100V150M290 150H360V96M230 195V240H160"/></g>
+                <g>
+                  <rect x="164" y="99" width="132" height="102" fill="rgba(70,181,133,.07)" stroke="#46b585" stroke-width="1.6"/>
+                  <rect x="164" y="79" width="86" height="20" rx="3" fill="#12241d" stroke="#46b585"/>
+                  <text x="172" y="93" fill="#46b585" font-size="11" font-family="IBM Plex Mono,monospace">MCU · OK</text>
+                </g>
+                <g>
+                  <rect x="354" y="64" width="72" height="88" fill="rgba(224,108,117,.08)" stroke="#e06c75" stroke-width="1.6"/>
+                  <rect x="354" y="44" width="92" height="20" rx="3" fill="#2a1518" stroke="#e06c75"/>
+                  <text x="362" y="58" fill="#e06c75" font-size="11" font-family="IBM Plex Mono,monospace">CAP-2 · NG</text>
+                </g>
+                <rect x="30" y="50" width="90" height="130" fill="none" stroke="#6ea8fe" stroke-width="1.2" stroke-dasharray="5 4"/>
+                <text x="34" y="42" fill="#6ea8fe" font-size="10.5" font-family="IBM Plex Mono,monospace">ROI-01</text>
+              </g>
+              <g font-family="IBM Plex Mono,monospace">
+                <line x1="314" y1="470" x2="434" y2="470" stroke="#e6a844" stroke-width="1.4"/>
+                <line x1="314" y1="462" x2="314" y2="478" stroke="#e6a844" stroke-width="1.4"/>
+                <line x1="434" y1="462" x2="434" y2="478" stroke="#e6a844" stroke-width="1.4"/>
+                <line x1="314" y1="452" x2="314" y2="215" stroke="#e6a844" stroke-width=".7" stroke-dasharray="2 4" opacity=".45"/>
+                <line x1="434" y1="452" x2="434" y2="215" stroke="#e6a844" stroke-width=".7" stroke-dasharray="2 4" opacity=".45"/>
+                <rect x="312" y="482" width="126" height="24" rx="4" fill="#1d1a12" stroke="#e6a844"/>
+                <text x="375" y="498" fill="#e6a844" font-size="13" text-anchor="middle" font-weight="600">12.345 mm</text>
+              </g>
+            </svg>
+            <div class="vp-meta"><b>CAM-01</b> · 2448 × 2048<br>曝光 <b>8.0 ms</b> · 增益 <b>1.0</b></div>
+            <div class="vp-tools">
+              <button title="缩小"><svg class="ic"><use href="#i-zout"/></svg></button>
+              <button title="放大"><svg class="ic"><use href="#i-zin"/></svg></button>
+              <button title="适应窗口"><svg class="ic"><use href="#i-fit"/></svg></button>
+              <button title="实际像素"><span style="font-family:var(--mono);font-size:11px">1:1</span></button>
+              <div class="vr"></div>
+              <button class="on" title="十字测量"><svg class="ic"><use href="#i-cross"/></svg></button>
+              <button title="标注"><svg class="ic"><use href="#i-anno"/></svg></button>
+              <button title="截图"><svg class="ic"><use href="#i-snap"/></svg></button>
+            </div>
+            <div class="vp-read">
+              <div class="readout">间距 <b>12.345</b> mm</div>
+              <div class="readout">匹配分 <b style="color:#6ea8fe">0.972</b></div>
+              <span class="okbadge" style="background:rgba(16,19,24,.85)">本帧 OK</span>
+            </div>
+          </div>
+          <div class="vp-status">
+            <span>缩放 <b>66.7%</b></span><span>X <b>1024</b> Y <b>1536</b></span>
+            <span>灰度 <b>128</b></span><span>帧率 <b>25 fps</b></span>
+          </div>
+        </section>
+
+        <!-- 检查器 -->
+        <section class="panel inspector">
+          <div class="tabs">
+            <button class="tab on">参数</button><button class="tab">属性</button><button class="tab">输出</button>
+          </div>
+          <div class="insp-scroll">
+            <div class="group"><div class="group-h"><svg class="ic"><use href="#i-measure"/></svg>尺寸测量<span style="margin-left:auto" class="okbadge">已启用</span></div>
+              <div class="group-b">
+                <div class="field"><label>模块名称</label><div class="input focus">尺寸测量<span class="caret">✎</span></div></div>
+                <div class="field"><label>测量类型</label><div class="input">边缘间距<svg class="ic" style="margin-left:auto;width:12px;height:12px;color:var(--text-3)"><use href="#i-chev"/></svg></div></div>
+              </div>
+            </div>
+            <div class="group"><div class="group-h"><svg class="ic"><use href="#i-edge"/></svg>边缘参数</div>
+              <div class="group-b">
+                <div class="field"><label>边缘阈值<span class="val">62</span></label><input type="range" value="62"></div>
+                <div class="field"><label>最小对比度<span class="val">35</span></label><input type="range" value="35" style="background:linear-gradient(90deg,var(--accent) 35%,var(--track) 35%)"></div>
+                <div class="row2">
+                  <div class="field"><label>极性</label><div class="input">由明到暗</div></div>
+                  <div class="field"><label>平滑</label><div class="input mono">2.0 px</div></div>
+                </div>
+              </div>
+            </div>
+            <div class="group"><div class="group-h"><svg class="ic"><use href="#i-fit"/></svg>ROI 区域<span style="margin-left:auto;color:var(--text-3);font-size:11px;font-weight:400">像素</span></div>
+              <div class="group-b"><div class="row4">
+                <div class="input mono">X 164</div><div class="input mono">Y 99</div><div class="input mono">W 132</div><div class="input mono">H 102</div>
+              </div></div>
+            </div>
+            <div class="group"><div class="group-h"><svg class="ic"><use href="#i-out"/></svg>测量结果</div>
+              <div class="group-b">
+                <div class="result"><span class="k">间距</span><span class="v">12.345</span><span class="u">mm</span></div>
+                <div style="display:flex;align-items:center;justify-content:space-between">
+                  <span style="font-size:11.5px;color:var(--text-2)">公差 12.000 – 12.800</span><span class="okbadge">OK</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- 底部日志 -->
+      <section class="panel bottom">
+        <div class="log-tabs">
+          <button class="tab on">运行日志<span class="cnt">128</span></button>
+          <button class="tab"><svg class="ic" style="width:13px;height:13px"><use href="#i-term"/></svg>终端</button>
+          <button class="tab"><svg class="ic" style="width:13px;height:13px"><use href="#i-agent"/></svg>Agent</button>
+          <button class="tab">Agent 日志</button>
+          <div style="flex:1"></div>
+          <button class="hbtn" title="清空"><svg class="ic"><use href="#i-clear"/></svg></button>
+          <button class="hbtn" title="折叠"><svg class="ic" style="transform:rotate(180deg)"><use href="#i-chev"/></svg></button>
+        </div>
+        <div class="log-list">
+          <div class="log"><span class="ts">10:24:31.208</span><span class="lvl info">INFO</span><span class="src">流程</span><span class="msg">开始单步执行 · 方案 <span class="num">pin_inspection.dlx</span></span></div>
+          <div class="log"><span class="ts">10:24:31.221</span><span class="lvl ok">OK</span><span class="src">图像采集</span><span class="msg">采集完成 <span class="num">2448×2048</span>，耗时 <span class="num">12.4 ms</span></span></div>
+          <div class="log"><span class="ts">10:24:31.225</span><span class="lvl ok">OK</span><span class="src">预处理</span><span class="msg">高斯滤波完成，耗时 <span class="num">3.1 ms</span></span></div>
+          <div class="log"><span class="ts">10:24:31.240</span><span class="lvl warn">WARN</span><span class="src">模板匹配</span><span class="msg">光照均值低于建议区间（<span class="num hot">96 &lt; 110</span>），匹配分可能下降</span></div>
+          <div class="log"><span class="ts">10:24:31.262</span><span class="lvl ok">OK</span><span class="src">尺寸测量</span><span class="msg">间距 <span class="num hot">12.345 mm</span>，位于公差带内</span></div>
+          <div class="log"><span class="ts">10:24:31.308</span><span class="lvl err">ERROR</span><span class="src">缺陷检测</span><span class="msg">CAP-2 区域检出缺陷（置信度 <span class="num">0.91</span>），判定 NG</span></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- 状态栏 -->
+  <div class="statusbar">
+    <span class="it"><span class="dot green"></span>就绪</span>
+    <span class="it"><svg class="ic"><use href="#i-cam"/></svg>相机 2/2 已连接</span>
+    <span class="it mono">pin_inspection.dlx</span>
+    <div class="sp"></div>
+    <span class="it mono">X 1024 · Y 1536</span><span class="it mono">66.7%</span>
+    <span class="it mono">25 fps</span><span class="it mono">内存 1.2 GB</span>
+    <span class="it"><svg class="ic"><use href="#i-pin"/></svg></span>
+  </div>
+</div>
+</div>
+
+<!-- ================= 设计规范 ================= -->
+<section class="spec">
+  <h2>v2 修订要点与设计规范</h2>
+  <p class="note">切换右上角主题可同步查看规范区色板。以下 token 可映射到 <code style="font-family:var(--mono);color:var(--accent)">ThemeManager.cpp</code>：QSplitter handle 由实心条改为 6px 透明间隙，QDockWidget/QTabWidget/控件统一 radius。</p>
+  <div class="spec-grid">
+    <div class="card"><h3>① 区域过渡：从「黑缝硬切」到「底板嵌入」</h3>
+      <ul>
+        <li><b>统一工作区底板</b>：所有面板浮于同一底板之上，靠明度差分层，不再用黑色粗条隔断</li>
+        <li><b>6px 等距间隙</b>：Splitter 间隙全局一致，拖拽热区不变，视觉更透气</li>
+        <li><b>1px 柔和边框</b>：面板用低对比描边界定，替代高反差黑线</li>
+        <li><b>框架三级过渡</b>：菜单/工具栏（面板色）→ 工作区（底板色）→ 面板（面板色），明度自然衔接</li>
+        <li><b>顶栏外卷弧（v2.5，默认）</b>：两端向下向外翻卷 <b>8px</b> 弧形脚，与面板 8px 圆角同曲率、弧线平行；<b>上下与左右间距统一 6px</b>（顶栏↔工作区、上下面板、四周留白一致）；正弧 / 直角可在右上角切换对比</li>
+      </ul>
+    </div>
+    <div class="card"><h3>② 圆角体系：一套 token，全局统一</h3>
+      <div class="r-demo">
+        <div class="box" style="width:64px;height:48px;border-radius:8px">8 面板</div>
+        <div class="box" style="width:56px;height:40px;border-radius:6px">6 控件</div>
+        <div class="box" style="width:44px;height:28px;border-radius:4px">4 徽标</div>
+        <div class="box" style="width:32px;height:32px;border-radius:50%">full</div>
+      </div>
+      <ul>
+        <li><b>8px</b>：Dock 面板、浮动工具条、对话框</li>
+        <li><b>6px</b>：按钮、输入框、Tab、树行、参数卡片</li>
+        <li><b>4px</b>：徽标、标签、小按钮</li>
+        <li><b>Tab 统一</b>：全部改为圆角选中底 + 主色文字，取消下划线与直角混用</li>
+      </ul>
+    </div>
+    <div class="card"><h3>③ 浅色主题色板（当前主题实时生效）</h3>
+      <div class="sw"><span class="chip" style="background:var(--ws)"></span>工作区底板<span class="hex">--ws</span></div>
+      <div class="sw"><span class="chip" style="background:var(--panel)"></span>面板 / 框架<span class="hex">--panel</span></div>
+      <div class="sw"><span class="chip" style="background:var(--raised)"></span>输入框 / 卡片<span class="hex">--raised</span></div>
+      <div class="sw"><span class="chip" style="background:var(--border)"></span>边框 / 分隔<span class="hex">--border</span></div>
+      <div class="sw"><span class="chip" style="background:var(--canvas)"></span>图像画布（两主题恒深色）<span class="hex">--canvas</span></div>
+    </div>
+    <div class="card"><h3>④ 强调与语义色（随主题自适应明度）</h3>
+      <div class="sw"><span class="chip" style="background:var(--accent)"></span>钢蓝 · 选中 / 焦点 / 主 Tab<span class="hex">--accent</span></div>
+      <div class="sw"><span class="chip" style="background:var(--amber)"></span>琥珀 · 测量读数 / 品牌标记<span class="hex">--amber</span></div>
+      <div class="sw"><span class="chip" style="background:var(--green)"></span>绿 · 成功 / 运行<span class="hex">--green</span></div>
+      <div class="sw"><span class="chip" style="background:var(--warn)"></span>黄 · 警告<span class="hex">--warn</span></div>
+      <div class="sw"><span class="chip" style="background:var(--red)"></span>红 · 失败 / 停止 / NG<span class="hex">--red</span></div>
+    </div>
+    <div class="card"><h3>⑤ 浅色主题的可读性处理</h3>
+      <ul>
+        <li><b>文本</b>：主 #1F2733 / 次 #55606F / 辅助 #7B8493，正文对比度 ≥ 4.5:1</li>
+        <li><b>强调色加深</b>：浅色下钢蓝、琥珀、语义色统一加深，避免亮底上发飘</li>
+        <li><b>运行主按钮</b>：浅底上用深绿 + 白字，保证按钮文字对比度</li>
+        <li><b>图像画布恒深色</b>：浅色主题下图像区、浮条、读数仍深色，保护图像判读</li>
+      </ul>
+    </div>
+    <div class="card"><h3>⑥ 保持不变的部分</h3>
+      <ul>
+        <li>面板划分、Splitter 层级、Tab 数量与顺序、工具栏分组</li>
+        <li>流程节点四态色点 + 等宽耗时右对齐</li>
+        <li>测量读数大号等宽琥珀 + 公差 + OK/NG 同组</li>
+        <li>日志级别徽标 + 时间戳弱化；状态栏信息布局</li>
+        <li>4px 间距网格；焦点 3px 钢蓝描边；键盘可达</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<script>
+const root=document.documentElement,app=document.getElementById('app');
+document.querySelectorAll('#themeSeg button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('#themeSeg button').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on');root.setAttribute('data-theme',b.dataset.t);
+});
+document.querySelectorAll('#zoomSeg button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('#zoomSeg button').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on');app.style.transform=`scale(${b.dataset.z})`;
+});
+document.querySelectorAll('#arcSeg button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('#arcSeg button').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on');
+  const tf=document.getElementById('topframe');
+  tf.classList.toggle('arc-round',b.dataset.arc==='round');
+  tf.classList.toggle('no-arc',b.dataset.arc==='off');
+});
+</script>
+</body>
+</html>

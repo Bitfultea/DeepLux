@@ -1,0 +1,131 @@
+classDiagram
+    class ThemeTokens {
+        +QString page
+        +QString workspace
+        +QString panel
+        +QString raised
+        +QString hover
+        +QString active
+        +QString border
+        +QString borderSoft
+        +QString text1
+        +QString text2
+        +QString text3
+        +QString accent
+        +QString accentDim
+        +QString accentBorder
+        +QString amber
+        +QString amberBorder
+        +QString green
+        +QString greenDim
+        +QString greenBorder
+        +QString red
+        +QString redDim
+        +QString warn
+        +QString warnDim
+        +QString runBtnBg
+        +QString runBtnFg
+        +QString runBtnHover
+        +QString track
+        +QString canvas
+        +QString brandFrom
+        +QString brandTo
+        +QString brandBorder
+        +QString brandFg
+        +QString focusRing
+        +QString toolOverlayBg
+        +QString toolOverlayFg
+    }
+
+    class LayoutMetrics {
+        +int baseFontSize
+        +int headerFontSize
+        +int controlHeight
+        +int compactIconButtonSize
+        +int toolbarHeight
+        +int iconSize
+        +int baseSpacing
+        +int contentMargin
+        +int panelRadius
+        +int controlRadius
+        +int badgeRadius
+        +int arcRadius
+        +int focusWidth
+        +int borderWidth
+        +int splitterHandleWidth
+        +int splitterHandleWidthForTheme() const
+    }
+
+    class ThemePalette {
+        +QString bgColor
+        +QString borderColor
+        +QString textColor
+        +QString panelColor
+        +QString imageDisplayBg
+        +QString logTableBg
+        +QString logTextColor
+        +QString splitterColor
+    }
+
+    class ThemeManager {
+        +static QString styleSheet(bool isDark)$
+        +static ThemePalette palette(bool isDark)$
+        +static ThemeTokens tokens(bool isDark)$
+        +static LayoutMetrics layoutMetrics()$
+        +static QString sansFamily()$
+        +static QString monoFamily()$
+    }
+
+    class TopArcDecoration {
+        -QColor m_panelColor
+        -int m_arc
+        -int m_spacing
+        -ArcMode m_mode
+        +TopArcDecoration(QWidget* parent)
+        +void setTheme(const ThemeTokens& tokens, const LayoutMetrics& m)
+        +void placeAt(int bottomY, int left, int width)
+        +void setMode(ArcMode mode)
+        -void paintEvent(QPaintEvent* event) override
+        -QPainterPath leftFootPath() const
+        -QPainterPath rightFootPath() const
+    }
+
+    class ArcMode {
+        <<enumeration>>
+        Outward
+        Round
+        Off
+    }
+
+    class MainWindow {
+        -bool m_isDarkTheme
+        -QToolBar* m_mainToolbar
+        -TopArcDecoration* m_topArcDecoration
+        -QSplitter* m_mainSplitter
+        -QSplitter* m_rightSplitter
+        -QSplitter* m_rightTopSplitter
+        -void setupToolBar()
+        -void setupMainLayout()
+        -void applyTheme()
+        -void updateTopArcGeometry()
+        +void resizeEvent(QResizeEvent* event) override
+        +void showEvent(QShowEvent* event) override
+    }
+
+    class ViewportWidget {
+        -bool m_isDarkTheme
+        +void applyTheme(bool isDark)
+    }
+
+    ThemeManager ..> ThemeTokens : creates
+    ThemeManager ..> ThemePalette : creates
+    ThemeManager ..> LayoutMetrics : reads
+    TopArcDecoration ..> ThemeTokens : reads colors
+    TopArcDecoration ..> LayoutMetrics : reads arcRadius/baseSpacing
+    TopArcDecoration ..> ArcMode : uses
+    TopArcDecoration --|> QWidget : inherits
+    MainWindow *-- TopArcDecoration : owns
+    MainWindow *-- QToolBar : owns m_mainToolbar
+    MainWindow ..> ThemeManager : calls styleSheet/tokens/layoutMetrics
+    MainWindow ..> ViewportWidget : applyTheme
+    ViewportWidget ..> ThemeTokens : canvas stays dark in both themes
