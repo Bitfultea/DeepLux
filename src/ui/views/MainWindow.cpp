@@ -1975,6 +1975,36 @@ void MainWindow::setupMainLayout() {
     m_processTimeLabel = new QLabel(tr("总耗时：0 ms"));
     processStatusLayout->addWidget(m_processTimeLabel);
     processStatusLayout->addStretch();
+
+    QWidget* statusLegend = new QWidget(m_processStatusWidget);
+    statusLegend->setObjectName(QStringLiteral("ProcessStatusLegend"));
+    auto* legendLayout = new QHBoxLayout(statusLegend);
+    legendLayout->setContentsMargins(0, 0, 0, 0);
+    legendLayout->setSpacing(metrics.baseSpacing);
+    struct LegendEntry {
+        const char* objectName;
+        const char* text;
+    };
+    const LegendEntry entries[] = {{"ProcessLegendDotSuccess", QT_TR_NOOP("成功")},
+                                   {"ProcessLegendDotRunning", QT_TR_NOOP("运行中")},
+                                   {"ProcessLegendDotFailure", QT_TR_NOOP("失败")},
+                                   {"ProcessLegendDotIdle", QT_TR_NOOP("未运行")}};
+    for (const LegendEntry& entry : entries) {
+        auto* itemWidget = new QWidget(statusLegend);
+        auto* itemLayout = new QHBoxLayout(itemWidget);
+        itemLayout->setContentsMargins(0, 0, 0, 0);
+        itemLayout->setSpacing(3);
+        auto* dot = new QLabel(itemWidget);
+        dot->setObjectName(QString::fromUtf8(entry.objectName));
+        dot->setFixedSize(7, 7);
+        auto* caption = new QLabel(QCoreApplication::translate("MainWindow", entry.text), itemWidget);
+        caption->setObjectName(QStringLiteral("ProcessLegendText"));
+        itemLayout->addWidget(dot);
+        itemLayout->addWidget(caption);
+        legendLayout->addWidget(itemWidget);
+    }
+    processStatusLayout->addWidget(statusLegend);
+
     flowLayout->addWidget(m_processStatusWidget);
     flowLayout->setStretchFactor(m_processStatusWidget, 0);
 
@@ -7881,10 +7911,18 @@ void MainWindow::setProcessItemStatus(QTreeWidgetItem* item, const QString& stat
     } else {
         item->setIcon(1, QIcon());
     }
-    if (!timeText.isEmpty()) {
+    if (status == QLatin1String("running")) {
+        // 运行中右列显示可见状态文字，占用原耗时列；该行不显示耗时。
+        item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
+        item->setText(1, tr("运行中"));
+        item->setFont(1, QFont(ThemeManager::monoFamily(), ThemeManager::layoutMetrics().baseFontSize - 2));
+    } else if (!timeText.isEmpty()) {
         item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
         item->setText(1, timeText);
         item->setFont(1, QFont(ThemeManager::monoFamily(), ThemeManager::layoutMetrics().baseFontSize - 2));
+    } else {
+        // 非运行中且没有耗时数据时清空右列，避免残留上一轮的「运行中」。
+        item->setText(1, QString());
     }
 }
 

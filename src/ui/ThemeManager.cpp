@@ -420,6 +420,16 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
              .arg(t.panel, borderW, t.borderSoft);
     s += QString("QTableWidget#LogTable { font-family: %1; }").arg(ThemeManager::sansFamily());
 
+    // 流程面板四态图例：色点用 token 色，文案用次级文字色，二者同时编码状态。
+    const QString legendDot = QStringLiteral("min-width: 7px; max-width: 7px; min-height: 7px; "
+                                             "max-height: 7px; border-radius: 4px; background-color: %1;");
+    s += QString("QLabel#ProcessLegendDotSuccess { %1 }").arg(legendDot.arg(t.green));
+    s += QString("QLabel#ProcessLegendDotRunning { %1 }").arg(legendDot.arg(t.accent));
+    s += QString("QLabel#ProcessLegendDotFailure { %1 }").arg(legendDot.arg(t.red));
+    s += QString("QLabel#ProcessLegendDotIdle { %1 }").arg(legendDot.arg(t.text3));
+    s += QString("QLabel#ProcessLegendText { color: %1; font-size: %2px; }")
+             .arg(t.text2, QString::number(m.baseFontSize - 1));
+
     return s;
 }
 

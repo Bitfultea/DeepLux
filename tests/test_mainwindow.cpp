@@ -10155,6 +10155,8 @@ void TestMainWindow::testGrabImageEditorSurvivesCommitSignal() {
 
 void TestMainWindow::testProcessTreeShowsVisibleRunningStatusAndLegend() {
     MainWindow window;
+    window.show();
+    QCoreApplication::processEvents();
     Project* project = ProjectManager::instance().newProject();
     QVERIFY(project != nullptr);
 
