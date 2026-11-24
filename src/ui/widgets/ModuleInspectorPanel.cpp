@@ -133,6 +133,9 @@ void ModuleInspectorPanel::setupTabs() {
     m_tabWidget = new QTabWidget();
     m_tabWidget->setObjectName("InspectorTabs");
     m_tabWidget->setDocumentMode(true);
+    // 页签底座线由原生样式按调色板绘制，本应用只走 QSS、没有设应用调色板，
+    // 取到的是平台默认亮色 —— 不关掉的话深色主题下页签条顶部会有一条 1px 纯白线。
+    m_tabWidget->tabBar()->setDrawBase(false);
 
     // 参数页 — 复用 PropertyPanel
     m_paramsTab = new QWidget();

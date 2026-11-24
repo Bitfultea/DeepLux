@@ -924,6 +924,28 @@ bool captureControlFlowAcceptance(const QString& repoRoot, const QString& plugin
 }
 } // namespace
 
+// 页签底座线（PE_FrameTabBarBase）由原生样式按调色板绘制。本应用只走 QSS、没有设置应用
+// 调色板，取到的是平台默认亮色 —— drawBase 没关掉时，深色主题下每个页签条顶部都会多出
+// 一条 1px 纯白线（实测 y=105 的 x=415..691、y=808 近全宽）。documentMode 并不会关掉它。
+// 这里守住「所有页签条都不画底座线」这一契约；纯像素阈值会随字号/尺寸漂移，故用属性断言。
+bool verifyTabBarBasesDisabled(DeepLux::MainWindow& window) {
+    const QList<QTabBar*> bars = window.findChildren<QTabBar*>();
+    if (bars.isEmpty()) {
+        qWarning("no QTabBar found; tab bar base-line contract cannot be verified");
+        return false;
+    }
+    bool ok = true;
+    for (QTabBar* bar : bars) {
+        if (bar->drawBase()) {
+            const QWidget* owner = bar->parentWidget();
+            qWarning("tab bar under %s still draws the native base line (1px light artifact)",
+                     owner ? qPrintable(owner->objectName()) : "<unknown>");
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     QCoreApplication::setApplicationName("ui_capture_mainwindow");
@@ -963,6 +985,7 @@ int main(int argc, char** argv) {
     }
 
     QTest::qWait(800);
+    ok = verifyTabBarBasesDisabled(window) && ok;
     ok = captureFormalSizes(window, dir) && ok;
     // 带真实结果的桌面/紧凑截图（验收运行成功后）
     if (ranAcceptance) {

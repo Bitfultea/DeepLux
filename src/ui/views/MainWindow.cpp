@@ -1899,6 +1899,11 @@ void MainWindow::setupMainLayout() {
     m_processTabWidget->tabBar()->setUsesScrollButtons(false);
     m_processTabWidget->tabBar()->setExpanding(false);
     m_processTabWidget->tabBar()->setElideMode(Qt::ElideNone);
+    // 页签条底座的 1px 线（PE_FrameTabBarBase）由原生样式按调色板绘制。本应用只走 QSS、
+    // 没有设置应用调色板，取到的是平台默认的亮色 —— 深色主题下每个页签条顶部就会多出
+    // 一条纯白细线：实测 y=105、x=415..691（选中页签右侧、未选中页签与空白区全中）。
+    // documentMode 并不会关掉它，必须显式 setDrawBase(false)。
+    m_processTabWidget->tabBar()->setDrawBase(false);
     m_processTabWidget->tabBar()->setMinimumHeight(qMax(34, m_processTabWidget->tabBar()->fontMetrics().height() + 14));
 
     // ---- Tab 1: 流程 ----
@@ -2379,6 +2384,8 @@ void MainWindow::setupMainLayout() {
     m_logTerminalTabs->setObjectName("LogTerminalTabs");
     m_logTerminalTabs->setMovable(false);
     m_logTerminalTabs->setDocumentMode(true);
+    // 同上：关掉原生样式的页签底座线，否则深色主题下顶部会有一条 1px 白线。
+    m_logTerminalTabs->tabBar()->setDrawBase(false);
     m_logTerminalTabs->tabBar()->setMinimumHeight(qMax(30, m_logTerminalTabs->tabBar()->fontMetrics().height() + 10));
 
     // 隐藏 dock 标题栏，节省空间
