@@ -1,3 +1,4 @@
+#include "GlStartup.h"
 #include "core/agent/SamNativeSettings.h"
 #include "core/common/CLIHandler.h"
 #include "core/manager/ConfigManager.h"
@@ -16,6 +17,8 @@
 #include <QIcon>
 #include <QMessageBox>
 #include <QSurfaceFormat>
+#include <QTimer>
+#include <cstring>
 
 #ifdef DEEPLUX_HAS_OPENCV
 #include <opencv2/opencv.hpp>
@@ -92,6 +95,12 @@ int runCLI(const QStringList& args) {
 }
 
 int main(int argc, char* argv[]) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--gl-probe") == 0) {
+            return DeepLux::runGlProbeMode(argc, argv);
+        }
+    }
+
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
     QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
@@ -138,12 +147,7 @@ int main(int argc, char* argv[]) {
     }
 
     // 否则启动 GUI 模式
-#ifdef Q_OS_LINUX
-    // NVIDIA GLX 驱动有 Bug (X_GLXCreateContext BadValue), 强制用 Mesa 软件渲染
-    if (qEnvironmentVariableIsEmpty("__GLX_VENDOR_LIBRARY_NAME")) {
-        qputenv("__GLX_VENDOR_LIBRARY_NAME", "mesa");
-    }
-#endif
+    const GlStartupResult glStartup = configureLinuxGlStartup();
 
     QSurfaceFormat glFormat;
     glFormat.setVersion(2, 1);
@@ -183,6 +187,12 @@ int main(int argc, char* argv[]) {
     mainWindow.setWindowTitle("DeepLux Vision");
     mainWindow.resize(1600, 900);
     mainWindow.show();
+
+    if (!glStartup.glUsable) {
+        QTimer::singleShot(0, &mainWindow, [&mainWindow, message = glStartup.message]() {
+            QMessageBox::warning(&mainWindow, QObject::tr("OpenGL 不可用"), message);
+        });
+    }
 
     return app.exec();
 }

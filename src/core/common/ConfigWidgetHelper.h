@@ -284,7 +284,7 @@ public:
     // skipObjectNames: 跳过具有这些对象名的控件（如日志过滤器等使用 MainWindow 样式的控件）
     static void updateAllWidgetsStyle(QWidget* widget, bool isDark,
                                       const QSet<QString>& skipObjectNames = {"LogFilterCombo", "LogPanel",
-                                                                              "ViewportPointSizeControl"}) {
+                                                                              "ViewportPointSizeSpinBox"}) {
         if (!widget)
             return;
 

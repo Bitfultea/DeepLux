@@ -21,7 +21,9 @@
 #include <QPointF>
 #include <QPointer>
 #include <QPushButton>
+#include <QRectF>
 #include <QSet>
+#include <QShortcut>
 #include <QSplitter>
 #include <QStatusBar>
 #include <QStringList>
@@ -36,6 +38,7 @@
 #include <QUrl>
 #include <QUuid>
 #include <QVector>
+#include <memory>
 
 class QDialog;
 class QMessageBox;
@@ -45,6 +48,7 @@ class QFrame;
 namespace DeepLux {
 class FlowCanvas;
 class DisplayManager;
+class DataSourceDisplayController;
 class ImageRefreshCoalescer;
 class ViewportWidget;
 class TerminalWidget;
@@ -63,6 +67,7 @@ class LoginDialog;
 class AgentSettingsDialog;
 class KnowledgeBaseDialog;
 class GlobalVarView;
+class ToolBox;
 
 class IModule;
 struct PointCloudData;
@@ -106,6 +111,9 @@ public:
     // 用于"关闭检查器后测量叠加清除"回归。
     void clearSelectionForCapture() {
         selectModule(QString(), false);
+    }
+    void renderDisplayFrameForTest(const DisplayFrame& frame) {
+        renderDisplayFrame(frame);
     }
 #endif
 
@@ -155,6 +163,7 @@ private slots:
     void onShowDataSourceInFolder(const QString& dataSourceId);
     void onCopyDataSourcePath(const QString& dataSourceId);
     void onViewportCreated(const QString& viewportId, ViewportWidget* viewport);
+    void onViewportInputRequested(const QString& instanceId, const QString& key);
     void onPoint2DPicked(const QPointF& point);
     void onPoint3DPicked(const QVector3D& point);
     void _phase8_openAdvancedPluginConfig(const QString& instanceId);
@@ -185,9 +194,8 @@ private:
     void setupStatusBar();
     void setupMainLayout();
     void updateProjectContext(Project* project);
-    void addToolBoxItem(QTreeWidgetItem* parent, const QString& displayName, const QString& pluginName);
+    void resetModuleParameters(const QString& instanceId);
     QString toolDisplayName(const QString& pluginName, const QString& fallback = QString()) const;
-    void updateToolBoxPluginItem(const QString& pluginName);
 
     // 创建工具栏图标
     QIcon createIcon(const QString& name);
@@ -214,9 +222,7 @@ protected:
     // 左侧面板
     QDockWidget* m_toolBoxDock = nullptr;
     // 工具箱控件
-    QTreeWidget* m_toolBoxTree = nullptr;
-    QMap<QString, QString> m_toolDisplayNames;
-    class QLineEdit* m_toolSearchEdit = nullptr;
+    ToolBox* m_toolBox = nullptr;
 
     // 流程栏控件
     QTreeWidget* m_processTree = nullptr;
@@ -246,6 +252,8 @@ protected:
     // 底部面板
     QDockWidget* m_logDock = nullptr;
     QPointer<QTableWidget> m_logTable;
+    // 设计稿 .tab .cnt：运行日志页签右侧的数量徽标。QTabBar 会被重建，用 QPointer 防止悬空。
+    QPointer<QLabel> m_logCountBadge;
     QComboBox* m_logFilterCombo = nullptr;
     int m_logFilterLevel = 0; // 0=全部, 1=Debug, 2=Info, 3=Warning, 4=Error
 
@@ -267,11 +275,7 @@ protected:
     // 最后导入的图像路径
     QString m_lastImportedImagePath;
     // 仅记录用户主动打开的额外视图，默认数据源都渲染在主视图。
-    QMap<QString, QString> m_dataSourceViewportIds;
-    QMap<QString, DisplayData> m_dataSourceDisplayData;
-    QMap<QString, QImage> m_dataSourcePreviewImages;
-    QSet<QString> m_hiddenDataSourceIds;
-    QString m_primaryDataSourceViewportId;
+    std::unique_ptr<DataSourceDisplayController> m_dataSourceDisplay;
     // 自动配置流程中第一个GrabImage模块的图像路径
     bool autoConfigureGrabImage(const QString& filePath);
 
@@ -282,8 +286,12 @@ protected:
     // 区域圆角：面板容器自己的 border-radius 会被不透明子控件盖住，
     // 改由贴在面板之上的覆盖层补四个角（设计稿 .panel 的 --r-panel）。
     void attachPanelCorner(QWidget* host);
+    /// 日志页签图标随主题重设（设计稿 svg.ic{stroke:currentColor}，选中态用 accent）。
+    void refreshLogTabIcons();
     void refreshPanelCorners();
-    void setUiRunningState(bool running, bool cycleMode);
+    Q_INVOKABLE void setUiRunningState(bool running, bool cycleMode);
+    Q_INVOKABLE void setStepMode(bool enabled);
+    void updateRunButtonStates();
     void updateBreakpointRunControls(bool paused);
     Q_INVOKABLE bool syncModulesToRunEngine();
     // 后台执行（设计 §8.1）：运行控制统一走 FlowExecutionService，
@@ -295,8 +303,8 @@ protected:
     void updateDisplayCaptureForVisibility();
     void clearExecutionHighlight(QTreeWidgetItem* item);
     void showProcessModuleOutput(QTreeWidgetItem* item, bool userInitiated = false);
-    void displayImage(const ImageData& image, const QString& label = QString(), const QString& moduleId = QString(),
-                      int delayMs = 0);
+    Q_INVOKABLE void displayImage(const ImageData& image, const QString& label = QString(),
+                                  const QString& moduleId = QString(), int delayMs = 0);
     bool importFile(const QString& filePath);
     bool importImageFile(const QString& filePath, const QString& existingDataSourceId = QString(),
                          bool rebuildPrimaryDisplay = true);
@@ -316,10 +324,6 @@ protected:
     void setProcessItemStatus(QTreeWidgetItem* item, const QString& status, const QString& timeText = QString());
     /// 运行中的阶段文字（如「等待拾取 1/2」），与状态点分开写入右列。
     void setProcessItemStageText(QTreeWidgetItem* item, const QString& text);
-    // 阶段 7: 工具面板搜索
-    void filterToolBox(const QString& text);
-    // 阶段 7: 分类名称去除数字前缀
-    static QString stripCategoryPrefix(const QString& text);
     // 阶段 8: 提取高级配置弹窗
     void openAdvancedPluginConfig(const QString& instanceId);
     // 阶段 8: 聚焦模式
@@ -337,6 +341,20 @@ protected:
     void refreshMeasurementOverlay(const QJsonObject& params, int visibleSteps);
     void refreshMeasurementOverlay3D(const QJsonObject& params, int visibleSteps);
     void updateMeasurementResultOnOverlay();
+    // CropImage 视窗框选会话：检查器「在主视窗中框选」启动；选中矩形写回 rectangles。
+    void beginCropRegionPick(const QString& instanceId);
+    void endCropRegionPick(const QString& message = QString());
+    void handleCropRegionSelected(const QRectF& rect, bool isRasterBounds);
+    void handleCropRegionEdited(int index, const QPolygonF& imagePolygon);
+    void updateCropRegionOverlay();
+    bool displayCropSourceForEditing(const QString& instanceId);
+    QString cropSourceModuleIdForSelection();
+    bool resolveCropInput(const QString& instanceId, QString* upstreamId, ImageData* output);
+    ViewportWidget* viewportShowingModuleOutput(const QString& upstreamId) const;
+    ViewportWidget* pickableViewportForCrop(QString* reason) const;
+    bool cropPickValid() const;
+    // 拟合模块（Plane3D 输出）驱动的 3D 叠加：只消费当前 DisplayFrame 的模块快照。
+    void updateFitResultOverlay3D(const QMap<QString, QVariantMap>& snapshot);
     void clearMeasurementOverlays();
 
     // 统一选择入口 — 同步流程树、画布和检查器
@@ -414,8 +432,31 @@ protected:
     // 测量叠加按模块身份绑定视口：模块实例 ID → 视口 ID（由 dataDisplayed 记录）。
     // 不使用"最近一次显示"的全局值，避免把叠加画到无关支路的视口。
     QHash<QString, QString> m_moduleViewportIds;
-    QString m_displayingModuleId; // 正在显示图像的模块（用于记录视口归属）
+    QString m_displayingModuleId;          // 正在显示图像的模块（用于记录视口归属）
+    QString m_displayRequestModuleId;      // displayImage/renderDisplayFrame 的请求者（含双数据路径）
+    QString m_fitOverlayAppliedViewportId; // 当前承载拟合叠加的视口；空表示无
     bool m_displayingImage2D = false;
+
+    // 模块输出所在视口 + 图像缓存键：框选会话用它定位并检查内容身份。
+    struct ModuleViewportImage {
+        QString viewportId;
+        qint64 imageCacheKey = 0;
+    };
+    QHash<QString, ModuleViewportImage> m_moduleViewportImages;
+
+    struct CropRegionPickSession {
+        QString instanceId;
+        QString upstreamId;
+        QPointer<ViewportWidget> viewport;
+        qint64 imageCacheKey = 0;
+        const void* cloudData = nullptr;
+        QList<QMetaObject::Connection> connections;
+        QPointer<QShortcut> escapeShortcut;
+        bool active() const {
+            return !instanceId.isEmpty();
+        }
+    };
+    CropRegionPickSession m_cropRegionPick;
 
     // 视图菜单动作
     QAction* m_viewToolPanelAction = nullptr;
@@ -458,6 +499,10 @@ protected:
     QAction* m_renderActions[6] = {};
     void updateRenderModeCombo();
     void updateRenderModeComboForData(const PointCloudData& pc);
+    // 按视口里当前显示的点云同步渲染模式菜单；没有任何视口显示点云时全部隐藏。
+    void updateRenderModeComboForViewports();
+    static QStringList renderModeNames();
+    void installViewportColorModeMenu(ViewportWidget* viewport);
     void onRenderModeChanged(int index);
 
     // 流程树控制器

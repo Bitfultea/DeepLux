@@ -24,6 +24,7 @@ private slots:
     void heightShaderUsesObjectSpaceZ();
     void projectedPickReturnsOriginalWorldPointAfterCameraTransforms();
     void cancelledAndReplacedPointCloudDropsLateRelease();
+    void displayDataRefreshesOverlayMatrix();
 };
 
 static PointCloudData makePickCloud(const QVector3D& center) {
@@ -99,6 +100,26 @@ void Test3DInteraction::clickingDoesNotChangeLod() {
     QMouseEvent release(QEvent::MouseButtonRelease, QPointF(position), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
     QApplication::sendEvent(&viewport, &release);
     QCOMPARE(viewport.currentLODLevel(), 0);
+}
+
+void Test3DInteraction::displayDataRefreshesOverlayMatrix() {
+    Viewport3DContent viewport;
+    viewport.resize(640, 480);
+
+    viewport.displayData(displayDataForCloud(makePickCloud(QVector3D(1.0f, 2.0f, 3.0f))));
+    const QMatrix4x4 smallView = viewport.overlayProjectionState().view;
+
+    // 换一幅范围大得多的点云：displayData 内部 frameData 会重新取景
+    PointCloudData bigCloud;
+    bigCloud.points.emplace_back(0.0, 0.0, 0.0);
+    bigCloud.points.emplace_back(1000.0, 1000.0, 1000.0);
+    bigCloud.points.emplace_back(-1000.0, -1000.0, -1000.0);
+    viewport.displayData(displayDataForCloud(bigCloud));
+    const QMatrix4x4 bigView = viewport.overlayProjectionState().view;
+
+    // 修复前矩阵只在 paintGL 更新，这里仍是旧取景（相等）→ 叠加层与点云错位；
+    // 修复后 displayData 立即刷新矩阵，叠加层与点云保持同一投影。
+    QVERIFY2(!(smallView == bigView), "overlay projection matrix must follow the new camera framing immediately");
 }
 
 void Test3DInteraction::currentPointBudgetCapsRenderedCloud() {

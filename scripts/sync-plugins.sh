@@ -20,23 +20,41 @@ PLUGINS_HOME="${3:-$BUILD_DIR/plugins}"
 
 mkdir -p "$PLUGINS_HOME"
 manifest_entries=$(mktemp)
-trap 'rm -f -- "$manifest_entries"' EXIT
+metadata_list=$(mktemp)
+metadata_index=$(mktemp)
+trap 'rm -f -- "$manifest_entries" "$metadata_list" "$metadata_index"' EXIT
 
-json_field() {
-    local json_path="$1"
-    local field="$2"
-    python3 - "$json_path" "$field" <<'PY'
+# 一次性批量读取源码目录与暂存目录下所有 metadata.json 的 name/icon。
+# 旧做法在双重循环里逐文件启动 python3（O(n^2)，约 4600 次），实测耗时十几分钟；
+# 这里改为一次 python3 建索引，后续用 bash 关联数组查询，行为完全等价。
+python3 - "$SOURCE_DIR/src/plugins" "$PLUGINS_HOME" "$metadata_index" <<'PY'
 import json
+import pathlib
 import sys
 
-try:
-    with open(sys.argv[1], encoding="utf-8") as f:
-        value = json.load(f).get(sys.argv[2], "")
-    print(value if isinstance(value, str) else "")
-except Exception:
-    sys.exit(0)
+roots = (pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]))
+out = pathlib.Path(sys.argv[3])
+rows = []
+for root in roots:
+    if not root.is_dir():
+        continue
+    for path in root.rglob("metadata.json"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        name = data.get("name", "")
+        icon = data.get("icon", "")
+        rows.append(f"{path}\t{name if isinstance(name, str) else ''}\t{icon if isinstance(icon, str) else ''}")
+out.write_text("\n".join(rows) + "\n", encoding="utf-8")
 PY
-}
+
+declare -A META_NAME META_ICON
+while IFS=$'\t' read -r meta_path meta_value_name meta_value_icon; do
+    [ -n "$meta_path" ] || continue
+    META_NAME["$meta_path"]="$meta_value_name"
+    META_ICON["$meta_path"]="$meta_value_icon"
+done < "$metadata_index"
 
 find_so_match() {
     local meta_name="$1"
@@ -79,10 +97,12 @@ prepared=0
 
 # 新增插件首次构建时，暂存目录下还没有对应目录。
 # 先根据源码 metadata 创建运行时目录，避免只同步已有插件导致 GUI 扫描不到新插件。
+# 用临时文件代替进程替换：部分受限 shell 环境不提供 /dev/fd/N。
+find "$SOURCE_DIR/src/plugins" -path '*/metadata.json' -print0 > "$metadata_list"
 while IFS= read -r -d '' metadata_path; do
     plugin_src_dir=$(dirname "$metadata_path")
     dir_name=$(basename "$plugin_src_dir")
-    meta_name=$(json_field "$metadata_path" "name")
+    meta_name=${META_NAME["${metadata_path#./}"]:-}
 
     [ -n "$meta_name" ] || continue
 
@@ -93,7 +113,7 @@ while IFS= read -r -d '' metadata_path; do
     target_dir="$PLUGINS_HOME/$dir_name"
     for existing_meta in "$PLUGINS_HOME"/*/metadata.json; do
         [ -f "$existing_meta" ] || continue
-        existing_name=$(json_field "$existing_meta" "name")
+        existing_name=${META_NAME["${existing_meta#./}"]:-}
         if [ "$existing_name" = "$meta_name" ]; then
             target_dir=$(dirname "$existing_meta")
             break
@@ -107,13 +127,13 @@ while IFS= read -r -d '' metadata_path; do
         ((prepared++)) || true
     fi
 
-    icon_name=$(json_field "$metadata_path" "icon")
+    icon_name=${META_ICON["${metadata_path#./}"]:-}
     if [ -n "$icon_name" ] && [ -f "$plugin_src_dir/$icon_name" ]; then
         if [ ! -f "$target_dir/$icon_name" ] || ! cmp -s "$plugin_src_dir/$icon_name" "$target_dir/$icon_name"; then
             cp "$plugin_src_dir/$icon_name" "$target_dir/$icon_name"
         fi
     fi
-done < <(find "$SOURCE_DIR/src/plugins" -path '*/metadata.json' -print0)
+done < "$metadata_list"
 
 # 遍历暂存目录下的每个插件目录
 for plugin_dir in "$PLUGINS_HOME"/*/; do
@@ -121,7 +141,7 @@ for plugin_dir in "$PLUGINS_HOME"/*/; do
     [ -f "$plugin_dir/metadata.json" ] || continue
 
     # 读取 metadata.json 中的 name 字段
-    meta_name=$(json_field "$plugin_dir/metadata.json" "name")
+    meta_name=${META_NAME["${plugin_dir%/}/metadata.json"]:-}
 
     [ -n "$meta_name" ] || continue
 

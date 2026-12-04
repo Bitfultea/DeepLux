@@ -9,13 +9,20 @@
 #include <QDebug>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QFrame>
+#include <QGridLayout>
+#include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QLabel>
 #include <QPair>
 #include <QPointer>
+#include <QPushButton>
 #include <QSet>
+#include <QSizePolicy>
 #include <QStyle>
+#include <QTimer>
 #include <QToolButton>
 
 namespace DeepLux {
@@ -47,6 +54,219 @@ QString defaultLabelForKey(const QString& key) {
     // 简单的默认标签：用 key 本身
     return key;
 }
+
+// 数值矩阵编辑器：二维数值数组参数（如裁剪矩形 [[cx,cy,l1,l2,deg],...]）逐行逐项编辑。
+// 编辑器不持有参数真值——rows 始终以调用方 setRows 传入的模型为准，任何改动都通过
+// commitRequested 整表上报，由 PropertyPanel 走 validateParams 提交；被拒绝时调用方
+// 重新 setRows 即恢复显示。提交成功后检查器会重建参数控件，这里不做本地确认。
+class NumberMatrixEditor : public QWidget {
+    Q_OBJECT
+
+public:
+    struct Column {
+        QString label;
+        double minimum = -999999.0;
+        double maximum = 999999.0;
+        double step = 1.0;
+        int decimals = 2;
+        int line = 1; // 同一行的列共用一行，行内按声明顺序从左到右排
+    };
+
+    NumberMatrixEditor(QList<Column> columns, int minimumRows, int maximumRows, QWidget* parent = nullptr)
+        : QWidget(parent), m_columns(std::move(columns)), m_minimumRows(qMax(1, minimumRows)),
+          m_maximumRows(qMax(m_minimumRows, maximumRows)) {
+        // 让 PropertyPanel 的错误标记（红色边框样式表）能画出来
+        setAttribute(Qt::WA_StyledBackground, true);
+        auto* layout = new QVBoxLayout(this);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(6);
+        m_rowLayout = layout;
+
+        m_addButton = new QPushButton(tr("+ 添加一行"), this);
+        m_addButton->setObjectName(QStringLiteral("NumberMatrixAddButton"));
+        connect(m_addButton, &QPushButton::clicked, this, &NumberMatrixEditor::onAddRow);
+    }
+
+    void setRows(const QJsonArray& rows) {
+        m_modelRows = rows;
+        rebuild();
+    }
+
+    QJsonArray rows() const {
+        if (m_cells.isEmpty()) {
+            return m_modelRows; // 行控件尚未建好时回落到模型值
+        }
+        QJsonArray result;
+        for (const QList<QDoubleSpinBox*>& cells : m_cells) {
+            QJsonArray row;
+            for (QDoubleSpinBox* spin : cells) {
+                row.append(spin ? spin->value() : 0.0);
+            }
+            result.append(row);
+        }
+        return result;
+    }
+
+    int rowCount() const {
+        return m_cells.size();
+    }
+
+signals:
+    void commitRequested(const QJsonArray& rows);
+
+private:
+    void rebuild() {
+        m_rowLayout->removeWidget(m_addButton);
+        qDeleteAll(m_rowWidgets);
+        m_rowWidgets.clear();
+        m_cells.clear();
+
+        for (int r = 0; r < m_modelRows.size(); ++r) {
+            const QJsonArray modelRow = m_modelRows.at(r).toArray();
+            auto* card = new QFrame(this);
+            card->setObjectName(QStringLiteral("NumberMatrixCard"));
+            card->setProperty("row", r);
+
+            auto* cardLayout = new QVBoxLayout(card);
+            cardLayout->setContentsMargins(8, 6, 8, 7);
+            cardLayout->setSpacing(5);
+
+            auto* header = new QWidget(card);
+            auto* headerLayout = new QHBoxLayout(header);
+            headerLayout->setContentsMargins(0, 0, 4, 0);
+            headerLayout->setSpacing(4);
+            auto* indexLabel = new QLabel(tr("矩形 %1").arg(r + 1), header);
+            indexLabel->setObjectName(QStringLiteral("NumberMatrixIndex"));
+            headerLayout->addWidget(indexLabel);
+            headerLayout->addStretch(1);
+
+            auto* removeButton = new QToolButton(header);
+            removeButton->setObjectName(QStringLiteral("NumberMatrixRemoveButton"));
+            removeButton->setText(tr("×"));
+            removeButton->setToolTip(tr("删除该矩形"));
+            removeButton->setAutoRaise(true);
+            removeButton->setFixedSize(20, 20);
+            removeButton->setEnabled(m_modelRows.size() > m_minimumRows);
+            headerLayout->addWidget(removeButton);
+            connect(removeButton, &QToolButton::clicked, this, [this, r]() {
+                const QJsonArray current = rows();
+                if (r < 0 || r >= current.size() || current.size() <= m_minimumRows) {
+                    return;
+                }
+                QJsonArray reduced;
+                for (int i = 0; i < current.size(); ++i) {
+                    if (i != r) {
+                        reduced.append(current.at(i));
+                    }
+                }
+                emit commitRequested(reduced);
+            });
+            cardLayout->addWidget(header);
+
+            // 窄检查器里固定两列：X/Y、半长1/半长2、角度。最后单独一项占满整行。
+            auto* grid = new QGridLayout();
+            grid->setContentsMargins(0, 0, 0, 0);
+            grid->setHorizontalSpacing(6);
+            grid->setVerticalSpacing(4);
+            grid->setColumnMinimumWidth(1, 70);
+            grid->setColumnMinimumWidth(3, 70);
+            grid->setColumnStretch(1, 1);
+            grid->setColumnStretch(3, 1);
+
+            QList<QDoubleSpinBox*> cells;
+            for (int k = 0; k < m_columns.size(); ++k) {
+                const Column& column = m_columns.at(k);
+                const int slot = k / 2;
+                const int columnBase = (k % 2) * 2;
+
+                auto* label = new QLabel(column.label, card);
+                label->setObjectName(QStringLiteral("NumberMatrixFieldLabel"));
+                label->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+
+                auto* spin = new QDoubleSpinBox(card);
+                spin->setObjectName(QStringLiteral("NumberMatrixCell_%1_%2").arg(r).arg(k));
+                spin->setProperty("row", r);
+                spin->setProperty("column", k);
+                spin->setRange(column.minimum, column.maximum);
+                spin->setDecimals(qBound(0, column.decimals, 6));
+                spin->setSingleStep(column.step > 0.0 ? column.step : 1.0);
+                spin->setButtonSymbols(QAbstractSpinBox::NoButtons);
+                spin->setKeyboardTracking(false); // 输入过程中不改值，回车/失焦才提交
+                spin->setMaximumHeight(26);
+                // 给两列输入框留出可读的最小宽度，其余由 stretch 分配。
+                spin->setMinimumWidth(64);
+                spin->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+                spin->setValue(modelRow.size() > k ? modelRow.at(k).toDouble() : 0.0);
+                if (column.label.contains(QStringLiteral("°"))) {
+                    spin->setSuffix(QStringLiteral(" °"));
+                }
+
+                grid->addWidget(label, slot, columnBase, Qt::AlignRight | Qt::AlignVCenter);
+                grid->addWidget(spin, slot, columnBase + 1);
+                if ((k + 1) % 2 != 0 && k + 1 < m_columns.size()) {
+                    grid->setColumnStretch(columnBase + 1, 1);
+                } else if ((k + 1) % 2 == 0) {
+                    grid->setColumnStretch(columnBase + 1, 1);
+                }
+
+                connect(spin, &QDoubleSpinBox::editingFinished, this, [this, r, k, spin]() {
+                    if (r >= m_cells.size()) {
+                        return;
+                    }
+                    const QJsonArray row = m_modelRows.at(r).toArray();
+                    const double modelValue = row.size() > k ? row.at(k).toDouble() : 0.0;
+                    if (qFuzzyCompare(spin->value() + 1.0, modelValue + 1.0)) {
+                        return; // 未改动（editingFinished 在值没变时也会发出）
+                    }
+                    emit commitRequested(rows());
+                });
+                cells.append(spin);
+            }
+            if (m_columns.size() % 2 == 1) {
+                // 奇数个字段：最后一个跨两列，避免留下半行空白。
+                const int last = m_columns.size() - 1;
+                grid->addWidget(cells.last(), last / 2, 1, 1, 3);
+            }
+            cardLayout->addLayout(grid);
+
+            m_rowLayout->addWidget(card);
+            m_rowWidgets.append(card);
+            m_cells.append(cells);
+        }
+
+        m_addButton->setText(tr("+ 添加矩形"));
+        m_rowLayout->addWidget(m_addButton);
+        m_addButton->setVisible(m_modelRows.size() < m_maximumRows);
+    }
+
+    void onAddRow() {
+        const QJsonArray current = rows();
+        if (current.size() >= m_maximumRows) {
+            return;
+        }
+        // 新行复制最后一行（复制已有的合法行必然合法），再由用户修改；没有行时补全 0
+        QJsonArray appended = current;
+        if (!current.isEmpty()) {
+            appended.append(current.last());
+        } else {
+            QJsonArray zeros;
+            for (int k = 0; k < m_columns.size(); ++k) {
+                zeros.append(0.0);
+            }
+            appended.append(zeros);
+        }
+        emit commitRequested(appended);
+    }
+
+    QList<Column> m_columns;
+    int m_minimumRows = 1;
+    int m_maximumRows = 1;
+    QJsonArray m_modelRows;
+    QList<QWidget*> m_rowWidgets;
+    QList<QList<QDoubleSpinBox*>> m_cells;
+    QPushButton* m_addButton = nullptr;
+    QLayout* m_rowLayout = nullptr;
+};
 
 } // namespace
 
@@ -228,6 +448,8 @@ void PropertyPanel::loadParams() {
                 widget = createNumberWidget(key, meta);
             } else if (value.isBool()) {
                 widget = createBoolWidget(key, meta);
+            } else if (value.isArray() && meta.value("editor").toString() == QStringLiteral("numberMatrix")) {
+                widget = createMatrixWidget(key, meta);
             }
 
             if (widget) {
@@ -237,14 +459,24 @@ void PropertyPanel::loadParams() {
                 if (!unit.isEmpty()) {
                     labelText = QString("%1 (%2)").arg(labelText, unit);
                 }
-                QLabel* label = new QLabel(labelText);
-                constexpr int labelWidth = 104;
-                label->setText(label->fontMetrics().elidedText(labelText, Qt::ElideRight, labelWidth));
+                auto* label = new QLabel(labelText);
+                label->setObjectName(QStringLiteral("ParamLabel_%1").arg(key));
                 label->setToolTip(labelText);
-                label->setFixedWidth(labelWidth);
-                label->setWordWrap(false);
-                label->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
-                paramsLayout->addRow(label, widget);
+                // 104px 侧边标签放不下的说明文字改为整行显示并保持完整，
+                // 避免所有带"（当前输入...像素）"的插件参数在窄检查器里被省略号吃掉。
+                constexpr int labelWidth = 104;
+                const bool sideLabelFits = label->fontMetrics().horizontalAdvance(labelText) <= labelWidth;
+                if (value.isArray() || !sideLabelFits) {
+                    label->setProperty("paramDescription", QStringLiteral("true"));
+                    label->setWordWrap(true);
+                    paramsLayout->addRow(label);
+                    paramsLayout->addRow(widget);
+                } else {
+                    label->setFixedWidth(labelWidth);
+                    label->setWordWrap(false);
+                    label->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+                    paramsLayout->addRow(label, widget);
+                }
                 m_paramWidgets[key] = widget;
             }
         }
@@ -563,11 +795,88 @@ QWidget* PropertyPanel::createChoiceWidget(const QString& key, const QJsonObject
     return combo;
 }
 
+QWidget* PropertyPanel::createMatrixWidget(const QString& key, const QJsonObject& info) {
+    const QJsonObject params = m_currentModule ? m_currentModule->currentParams() : QJsonObject();
+    const QJsonArray modelRows = params.value(key).toArray();
+
+    QList<NumberMatrixEditor::Column> columns;
+    const QJsonArray columnMeta = info.value("columns").toArray();
+    for (const QJsonValue& value : columnMeta) {
+        const QJsonObject spec = value.toObject();
+        NumberMatrixEditor::Column column;
+        column.label = spec.value("label").toString();
+        column.minimum = spec.value("min").toDouble(column.minimum);
+        column.maximum = spec.value("max").toDouble(column.maximum);
+        column.step = spec.value("step").toDouble(column.step);
+        column.decimals = spec.value("decimals").toInt(column.decimals);
+        column.line = spec.value("line").toInt(1);
+        if (column.minimum > column.maximum) {
+            std::swap(column.minimum, column.maximum);
+        }
+        columns.append(column);
+    }
+    if (columns.isEmpty()) {
+        // 未声明列：按首行宽度给出序号列
+        const int width = modelRows.isEmpty() ? 1 : modelRows.first().toArray().size();
+        for (int k = 0; k < width; ++k) {
+            NumberMatrixEditor::Column column;
+            column.label = QString::number(k + 1);
+            columns.append(column);
+        }
+    }
+
+    const int minimumRows = info.value("minItems").toInt(1);
+    const int maximumRows = info.value("maxItems").toInt(256);
+    auto* editor = new NumberMatrixEditor(columns, minimumRows, maximumRows);
+    editor->setObjectName(QStringLiteral("NumberMatrixEdit"));
+    editor->setRows(modelRows);
+    connect(editor, &NumberMatrixEditor::commitRequested, this, [this, key, editor](const QJsonArray& rows) {
+        if (!m_currentModule) {
+            return;
+        }
+        // 与其他参数同一入口：validateParams 通过才发 paramsChanged，撤销栈可回退
+        if (!commitParam(key, rows.toVariantList())) {
+            // 被拒绝：回到模型值（整表恢复，不留半截非法输入）
+            editor->setRows(m_currentModule->currentParams().value(key).toArray());
+        }
+    });
+
+    auto* container = new QWidget();
+    auto* layout = new QVBoxLayout(container);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(4);
+    layout->addWidget(editor);
+    // 错误标记（红色边框样式表）画在容器上，由 loadParams 统一登记为该参数的控件
+    container->setAttribute(Qt::WA_StyledBackground, true);
+
+    const QJsonObject pick = info.value("viewportPick").toObject();
+    const QString pickLabel = pick.value("label").toString();
+    if (!pickLabel.isEmpty()) {
+        auto* pickButton = new QPushButton(pickLabel, container);
+        pickButton->setObjectName(QStringLiteral("ParamViewportPick_%1").arg(key));
+        pickButton->setProperty("paramViewportPick", QStringLiteral("true"));
+        pickButton->setToolTip(pick.value("hint").toString());
+        connect(pickButton, &QPushButton::clicked, this, [this, key]() {
+            const QString moduleId = m_currentModuleId;
+            // 主窗口可能同步重建检查器并删除本按钮；等 clicked 信号栈退出后再发起请求。
+            QTimer::singleShot(0, this, [this, moduleId, key]() {
+                if (!moduleId.isEmpty())
+                    emit viewportInputRequested(moduleId, key);
+            });
+        });
+        layout->addWidget(pickButton);
+    }
+    return container;
+}
+
 void PropertyPanel::applyTheme(bool isDark) {
     // P1: 实际应用主题，不再忽略 isDark
     const QString bg = isDark ? "#252525" : "#ffffff";
     const QString fg = isDark ? "#ffffff" : "#212121";
     const QString border = isDark ? "#3a3a3a" : "#dddddd";
+    const QString cardBg = isDark ? "#2d2d2d" : "#f7f9fb";
+    const QString muted = isDark ? "#9CA3AF" : "#6B7280";
+    const QString accent = QStringLiteral("#0B84D8");
 
     setStyleSheet(QString("PropertyPanel { background-color: %1; }"
                           "QScrollArea, QScrollArea > QWidget > QWidget { background-color: %1; border: none; }"
@@ -588,8 +897,27 @@ void PropertyPanel::applyTheme(bool isDark) {
                           "QToolButton#ModuleInfoToggle { background-color: %1; color: %2; border: none; "
                           "  padding: 4px 0; text-align: left; }"
                           "QToolButton#ModuleInfoToggle:hover { color: #0078d7; }"
-                          "QWidget#ModuleInfoContent { background-color: %1; border-top: 1px solid %3; }")
-                      .arg(bg, fg, border));
+                          "QWidget#ModuleInfoContent { background-color: %1; border-top: 1px solid %3; }"
+                          // 矩阵编辑器：紧凑卡片 + 次级按钮，避免全局主按钮样式把面板染成整片蓝。
+                          "QLabel[paramDescription=\"true\"] { color: %5; font-size: 11px; }"
+                          "QFrame#NumberMatrixCard { background-color: %4; border: 1px solid %3; "
+                          "  border-radius: 6px; }"
+                          "QLabel#NumberMatrixIndex { color: %6; font-weight: 600; font-size: 12px; }"
+                          "QLabel#NumberMatrixFieldLabel { color: %5; font-size: 11px; }"
+                          "QToolButton#NumberMatrixRemoveButton { background-color: transparent; color: %5; "
+                          "  border: none; font-size: 15px; }"
+                          "QToolButton#NumberMatrixRemoveButton:hover { color: #DC2626; }"
+                          "QPushButton#NumberMatrixAddButton { background-color: transparent; color: %6; "
+                          "  border: 1px solid %6; border-radius: 4px; min-height: 24px; padding: 2px 8px; "
+                          "  font-weight: 600; }"
+                          "QPushButton#NumberMatrixAddButton:hover { background-color: %4; }"
+                          "QPushButton[paramViewportPick=\"true\"], "
+                          "QPushButton#ParamViewportPick_rectangles { background-color: %6; color: #ffffff; "
+                          "  border: none; border-radius: 5px; min-height: 30px; padding: 4px 8px; "
+                          "  text-align: left; font-weight: 600; }"
+                          "QPushButton[paramViewportPick=\"true\"]:hover, "
+                          "QPushButton#ParamViewportPick_rectangles:hover { background-color: #0969B5; }")
+                      .arg(bg, fg, border, cardBg, muted, accent));
 
     setAutoFillBackground(true);
     QPalette pal = palette();
@@ -598,3 +926,6 @@ void PropertyPanel::applyTheme(bool isDark) {
 }
 
 } // namespace DeepLux
+
+// NumberMatrixEditor 定义在本 .cpp 内，由 AUTOMOC 生成元对象
+#include "PropertyPanel.moc"

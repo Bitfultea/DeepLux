@@ -6,6 +6,7 @@
 #include <QVector>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace DeepLux {
 
@@ -328,6 +329,284 @@ std::optional<PointCloudData> MeasurementData::pointCloud(const ImageData& image
     if (error)
         *error = QStringLiteral("point_cloud value is not a PointCloudData");
     return std::nullopt;
+}
+
+// ---------------------------------------------------------------------------
+// 栅格点云与图像像素的对应关系
+// ---------------------------------------------------------------------------
+
+Eigen::Vector3d MeasurementData::RasterGridFit::world(double column, double row, double z) const {
+    return Eigen::Vector3d(originX + column * stepX, originY + row * stepY, z);
+}
+
+bool MeasurementData::RasterGridFit::index(double x, double y, int* column, int* row) const {
+    if (!column || !row || !(stepX > 0.0) || !(stepY > 0.0)) {
+        return false;
+    }
+    const double fx = (x - originX) / stepX;
+    const double fy = (y - originY) / stepY;
+    const double cx = std::round(fx);
+    const double cy = std::round(fy);
+    // 比较写成 !(a <= b) 形式：fx 为 NaN 时同样判为不在格点上
+    if (!(std::abs(fx - cx) <= 0.25) || !(std::abs(fy - cy) <= 0.25)) {
+        return false;
+    }
+    const int c = static_cast<int>(cx);
+    const int r = static_cast<int>(cy);
+    if (c < 0 || r < 0 || c >= columns || r >= rows) {
+        return false;
+    }
+    *column = c;
+    *row = r;
+    return true;
+}
+
+namespace {
+
+// 单轴求解：已排序的坐标取值去重后恰为 expected 个等间距格点时给出起点与步长。
+bool fitRasterAxis(std::vector<double> sorted, int expected, double* origin, double* step) {
+    if (expected < 2 || sorted.size() < static_cast<size_t>(expected)) {
+        return false;
+    }
+    const double range = sorted.back() - sorted.front();
+    if (!(range > 0.0) || !std::isfinite(range)) {
+        return false;
+    }
+    // 容差取一格的千分之一：相邻格点间距远大于它，同一格点的浮点抖动远小于它。
+    const double tolerance = (range / (expected - 1)) * 1e-3;
+    std::vector<double> unique;
+    unique.reserve(static_cast<size_t>(expected) + 1);
+    unique.push_back(sorted.front());
+    for (const double value : sorted) {
+        if (value - unique.back() > tolerance) {
+            unique.push_back(value);
+        }
+    }
+    if (unique.size() != static_cast<size_t>(expected)) {
+        return false;
+    }
+    const double fittedStep = (unique.back() - unique.front()) / (expected - 1);
+    if (!(fittedStep > 0.0) || !std::isfinite(fittedStep)) {
+        return false;
+    }
+    for (int k = 0; k < expected; ++k) {
+        if (std::abs(unique[static_cast<size_t>(k)] - (unique.front() + k * fittedStep)) > tolerance) {
+            return false;
+        }
+    }
+    *origin = unique.front();
+    *step = fittedStep;
+    return true;
+}
+
+} // namespace
+
+std::optional<MeasurementData::RasterGridFit> MeasurementData::fitRasterGrid(const PointCloudData& cloud,
+                                                                             QSize imageSize) {
+    const int columns = imageSize.width();
+    const int rows = imageSize.height();
+    if (columns < 2 || rows < 2) {
+        return std::nullopt;
+    }
+    std::vector<double> xs;
+    std::vector<double> ys;
+    xs.reserve(cloud.points.size());
+    ys.reserve(cloud.points.size());
+    for (const Eigen::Vector3d& point : cloud.points) {
+        if (!point.allFinite()) {
+            continue;
+        }
+        xs.push_back(point.x());
+        ys.push_back(point.y());
+    }
+    // 每个像素至少要有一个格点，点数少于像素数时不可能覆盖整幅栅格
+    if (xs.size() < static_cast<size_t>(columns) * static_cast<size_t>(rows)) {
+        return std::nullopt;
+    }
+    std::sort(xs.begin(), xs.end());
+    std::sort(ys.begin(), ys.end());
+
+    RasterGridFit grid;
+    grid.columns = columns;
+    grid.rows = rows;
+    if (!fitRasterAxis(std::move(xs), columns, &grid.originX, &grid.stepX)) {
+        return std::nullopt;
+    }
+    if (!fitRasterAxis(std::move(ys), rows, &grid.originY, &grid.stepY)) {
+        return std::nullopt;
+    }
+    return grid;
+}
+
+std::optional<MeasurementData::RasterPixelBounds> MeasurementData::rasterPixelBoundsInScreenRegion(
+    const PointCloudData& cloud, const RasterGridFit& grid,
+    const std::function<bool(const Eigen::Vector3d&, QPointF*)>& projectToScreen, const QRectF& screenRegion) {
+    RasterPixelBounds bounds;
+    bool any = false;
+    for (const Eigen::Vector3d& point : cloud.points) {
+        if (!point.allFinite()) {
+            continue;
+        }
+        int column = 0;
+        int row = 0;
+        if (!grid.index(point.x(), point.y(), &column, &row)) {
+            continue;
+        }
+        QPointF screen;
+        if (!projectToScreen(point, &screen) || !screenRegion.contains(screen)) {
+            continue;
+        }
+        if (!any) {
+            bounds.x0 = column;
+            bounds.y0 = row;
+            bounds.x1 = column + 1;
+            bounds.y1 = row + 1;
+            any = true;
+        } else {
+            bounds.x0 = std::min(bounds.x0, column);
+            bounds.y0 = std::min(bounds.y0, row);
+            bounds.x1 = std::max(bounds.x1, column + 1);
+            bounds.y1 = std::max(bounds.y1, row + 1);
+        }
+        ++bounds.selectedCount;
+    }
+    if (!any) {
+        return std::nullopt;
+    }
+    return bounds;
+}
+
+QList<std::vector<Eigen::Vector3d>> MeasurementData::rasterBoundaryOnSurface(const PointCloudData& cloud,
+                                                                              const RasterGridFit& grid,
+                                                                              const QPolygonF& pixelPolygon,
+                                                                              int boundarySamples) {
+    const int cornerCount = pixelPolygon.size();
+    if (cornerCount < 2 || cloud.points.empty()) {
+        return {};
+    }
+
+    // 逐边累计周长，采样点按弧长均匀落在边界上（最后一条边回到起点，边界闭合）。
+    std::vector<double> cumulative(static_cast<size_t>(cornerCount), 0.0);
+    double perimeter = 0.0;
+    for (int i = 0; i < cornerCount; ++i) {
+        const QPointF edge = pixelPolygon[(i + 1) % cornerCount] - pixelPolygon[i];
+        perimeter += std::hypot(edge.x(), edge.y());
+        cumulative[static_cast<size_t>(i)] = perimeter;
+    }
+    if (!(perimeter > 0.0) || !std::isfinite(perimeter)) {
+        return {};
+    }
+
+    // 只为多边形包围盒内的格点建索引
+    double minX = pixelPolygon.first().x();
+    double maxX = minX;
+    double minY = pixelPolygon.first().y();
+    double maxY = minY;
+    for (const QPointF& corner : pixelPolygon) {
+        minX = std::min(minX, corner.x());
+        maxX = std::max(maxX, corner.x());
+        minY = std::min(minY, corner.y());
+        maxY = std::max(maxY, corner.y());
+    }
+    const int boxX0 = std::max(0, static_cast<int>(std::floor(minX)) - 1);
+    const int boxY0 = std::max(0, static_cast<int>(std::floor(minY)) - 1);
+    const int boxX1 = std::min(grid.columns - 1, static_cast<int>(std::ceil(maxX)) + 1);
+    const int boxY1 = std::min(grid.rows - 1, static_cast<int>(std::ceil(maxY)) + 1);
+    if (boxX0 > boxX1 || boxY0 > boxY1) {
+        return {};
+    }
+    const long long boxWidth = static_cast<long long>(boxX1) - boxX0 + 1;
+    const long long boxHeight = static_cast<long long>(boxY1) - boxY0 + 1;
+    // 包围盒过大时放弃贴表面预览，避免一次性分配过大的索引
+    if (boxWidth * boxHeight > 64LL * 1024 * 1024) {
+        return {};
+    }
+    std::vector<int> cellPoint(static_cast<size_t>(boxWidth * boxHeight), -1);
+    for (size_t i = 0; i < cloud.points.size(); ++i) {
+        const Eigen::Vector3d& point = cloud.points[i];
+        if (!point.allFinite()) {
+            continue;
+        }
+        int column = 0;
+        int row = 0;
+        if (!grid.index(point.x(), point.y(), &column, &row)) {
+            continue;
+        }
+        if (column < boxX0 || column > boxX1 || row < boxY0 || row > boxY1) {
+            continue;
+        }
+        cellPoint[static_cast<size_t>((static_cast<long long>(row) - boxY0) * boxWidth + (column - boxX0))] =
+            static_cast<int>(i);
+    }
+
+    // 每个采样点在切比雪夫距离 3 格内找最近的实际格点；找不到说明该处是无效像素。
+    const int samples = std::clamp(boundarySamples, 16, 2048);
+    std::vector<int> nearest(static_cast<size_t>(samples), -1);
+    constexpr int kMaxSearchRadius = 3;
+    for (int k = 0; k < samples; ++k) {
+        const double distance = perimeter * static_cast<double>(k) / samples;
+        int edge = 0;
+        while (edge < cornerCount - 1 && cumulative[static_cast<size_t>(edge)] <= distance) {
+            ++edge;
+        }
+        const double edgeStart = edge > 0 ? cumulative[static_cast<size_t>(edge) - 1] : 0.0;
+        const double edgeLength = cumulative[static_cast<size_t>(edge)] - edgeStart;
+        const QPointF a = pixelPolygon[edge];
+        const QPointF b = pixelPolygon[(edge + 1) % cornerCount];
+        const double t = edgeLength > 0.0 ? (distance - edgeStart) / edgeLength : 0.0;
+        const double px = a.x() + (b.x() - a.x()) * t;
+        const double py = a.y() + (b.y() - a.y()) * t;
+        const int cc = std::clamp(static_cast<int>(std::round(px)) - boxX0, 0, static_cast<int>(boxWidth) - 1);
+        const int cr = std::clamp(static_cast<int>(std::round(py)) - boxY0, 0, static_cast<int>(boxHeight) - 1);
+        int best = -1;
+        double bestDistance = std::numeric_limits<double>::infinity();
+        for (int radius = 0; radius <= kMaxSearchRadius && best < 0; ++radius) {
+            for (int dr = -radius; dr <= radius; ++dr) {
+                for (int dc = -radius; dc <= radius; ++dc) {
+                    if (std::max(std::abs(dr), std::abs(dc)) != radius) {
+                        continue;
+                    }
+                    const int r = cr + dr;
+                    const int c = cc + dc;
+                    if (r < 0 || c < 0 || r >= boxHeight || c >= boxWidth) {
+                        continue;
+                    }
+                    const int candidate = cellPoint[static_cast<size_t>(static_cast<long long>(r) * boxWidth + c)];
+                    if (candidate < 0) {
+                        continue;
+                    }
+                    const Eigen::Vector3d& point = cloud.points[static_cast<size_t>(candidate)];
+                    const double distanceSq = (point.x() - px) * (point.x() - px) + (point.y() - py) * (point.y() - py);
+                    if (distanceSq < bestDistance) {
+                        bestDistance = distanceSq;
+                        best = candidate;
+                    }
+                }
+            }
+        }
+        nearest[static_cast<size_t>(k)] = best;
+    }
+
+    // 相邻采样点都有格点时连成一段；遇到无效像素处断开，首尾采样点之间也相连（闭合边界）。
+    QList<std::vector<Eigen::Vector3d>> polylines;
+    bool open = false;
+    for (int k = 0; k < samples; ++k) {
+        const int current = nearest[static_cast<size_t>(k)];
+        const int next = nearest[static_cast<size_t>((k + 1) % samples)];
+        if (current < 0 || next < 0) {
+            open = false;
+            continue;
+        }
+        const Eigen::Vector3d& from = cloud.points[static_cast<size_t>(current)];
+        const Eigen::Vector3d& to = cloud.points[static_cast<size_t>(next)];
+        if (!open || polylines.back().back() != from) {
+            polylines.append({from, to});
+        } else {
+            polylines.back().push_back(to);
+        }
+        open = true;
+    }
+    return polylines;
 }
 
 } // namespace DeepLux

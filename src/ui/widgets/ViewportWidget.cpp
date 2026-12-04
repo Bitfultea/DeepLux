@@ -12,13 +12,18 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPalette>
 #include <QScopedValueRollback>
+#include <QSizePolicy>
 #include <QStandardPaths>
+#include <QStyle>
 #include <QToolButton>
 #include <QUuid>
 #include <QVBoxLayout>
+#include <algorithm>
+#include <cmath>
 
 #ifdef DEEPLUX_HAS_OPENCV
 #include <opencv2/opencv.hpp>
@@ -26,6 +31,7 @@
 
 #include "core/display/DisplayData.h"
 #include "ui/display/3d/Viewport3DContent.h"
+#include "ui/display/3d/Viewport3DHost.h"
 
 namespace DeepLux {
 
@@ -112,27 +118,19 @@ void ViewportWidget::setupUi() {
     m_toolbar->addAction(m_actualSizeAction);
     connect(m_actualSizeAction, &QAction::triggered, this, &ViewportWidget::onActualSize);
 
-    QWidget* pointSizeControl = new QWidget(m_toolbar);
-    pointSizeControl->setObjectName("ViewportPointSizeControl");
-    QHBoxLayout* pointSizeLayout = new QHBoxLayout(pointSizeControl);
-    pointSizeLayout->setContentsMargins(0, 0, 14, 0);
-    pointSizeLayout->setSpacing(3);
-
-    m_pointSizeSpinBox = new QDoubleSpinBox(pointSizeControl);
+    m_pointSizeSpinBox = new QDoubleSpinBox(m_toolbar);
     m_pointSizeSpinBox->setObjectName("ViewportPointSizeSpinBox");
     m_pointSizeSpinBox->setRange(1.0, 8.0);
     m_pointSizeSpinBox->setSingleStep(0.5);
     m_pointSizeSpinBox->setDecimals(1);
     m_pointSizeSpinBox->setValue(2.0);
+    m_pointSizeSpinBox->setSuffix(QStringLiteral(" px"));
     m_pointSizeSpinBox->setButtonSymbols(QAbstractSpinBox::NoButtons);
     m_pointSizeSpinBox->setAlignment(Qt::AlignCenter);
-    m_pointSizeSpinBox->setFixedSize(60, 28);
-    QLabel* pointSizeUnit = new QLabel(QStringLiteral("px"), pointSizeControl);
-    pointSizeUnit->setObjectName("ViewportPointSizeUnit");
-    pointSizeLayout->addWidget(m_pointSizeSpinBox);
-    pointSizeLayout->addWidget(pointSizeUnit);
-    pointSizeControl->setToolTip(tr("点大小（可直接输入或滚轮调整）"));
-    m_pointSizeAction = m_toolbar->addWidget(pointSizeControl);
+    m_pointSizeSpinBox->setFixedSize(76, 28);
+    m_pointSizeSpinBox->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_pointSizeSpinBox->setToolTip(tr("点大小（可直接输入或滚轮调整）"));
+    m_pointSizeAction = m_toolbar->addWidget(m_pointSizeSpinBox);
     m_pointSizeAction->setObjectName("ViewportPointSizeAction");
     connect(m_pointSizeSpinBox, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double value) {
         if (m_3dContent) {
@@ -149,6 +147,8 @@ void ViewportWidget::setupUi() {
     if (auto* button = qobject_cast<QToolButton*>(m_toolbar->widgetForAction(m_toggleViewAction))) {
         button->setObjectName("ViewportToggleViewButton");
         button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        button->setProperty("viewportTextButton", true);
+        button->setMinimumWidth(36);
     }
     connect(m_toggleViewAction, &QAction::triggered, this, &ViewportWidget::onToggleView);
 
@@ -168,9 +168,11 @@ void ViewportWidget::setupUi() {
     m_toolbar->addAction(m_closeAction);
     connect(m_closeAction, &QAction::triggered, this, &ViewportWidget::onCloseClicked);
 
-    // Add title bar to main layout
-    mainLayout->addWidget(titleBarWidget);
-    mainLayout->setStretch(0, 0);
+    // 设计稿 v2.5 的视口面板没有独立标题栏：画布顶部的 .vp-meta（主视图 / 无图像）
+    // + .vp-tools 就是唯一的标题区。旧的浅色标题栏和它重复显示两遍「主视图」，
+    // 这里不再加入布局，避免上下两条栏目。控件本身保留，避免打断 setTitle / contentInfo 调用。
+    titleBarWidget->setParent(this);
+    titleBarWidget->hide();
 
     // HImageWidget for image display (2D mode)
     // 设计稿 v2.5：工具条不再是标题栏里的横排，而是画布右上角的浮动条（.vp-tools）。
@@ -180,7 +182,7 @@ void ViewportWidget::setupUi() {
     m_imageWidget->setStyleSheet(QStringLiteral("background-color: #12151a; border: none;"));
     mainLayout->addWidget(m_imageWidget);
 
-    mainLayout->setStretch(1, 1);
+    mainLayout->setStretch(0, 1);
     setupCanvasOverlays();
 
     // Forward 2D image clicks for coordinate picking
@@ -206,6 +208,7 @@ void ViewportWidget::setupUi() {
         updateReadoutOverlay();
         updateCanvasStatus();
         emit imageDisplayed();
+        onRegionContentReplaced();
         updateToggleAction();
     });
     connect(m_imageWidget, &HImageWidget::imageCleared, this, [this]() {
@@ -222,10 +225,15 @@ void ViewportWidget::setupUi() {
         updateMetaOverlay();
         updateReadoutOverlay();
         updateCanvasStatus();
+        onRegionContentReplaced();
         updateToggleAction();
     });
     connect(m_imageWidget, &HImageWidget::zoomChanged, this, &ViewportWidget::updateZoomLabel);
     connect(m_imageWidget, &HImageWidget::mouseMoved, this, &ViewportWidget::onCursorMoved);
+    // 2D 视图框选：图像控件给出的就是缓存图像的局部像素矩形，无需换算
+    connect(m_imageWidget, &HImageWidget::regionSelected, this,
+            [this](const QRectF& imageRect) { emit regionSelected(imageRect, false); });
+    connect(m_imageWidget, &HImageWidget::regionEdited, this, &ViewportWidget::regionEdited);
     updateToolbarState();
 }
 
@@ -298,7 +306,7 @@ void ViewportWidget::setupCanvasOverlays() {
     statusLayout->addWidget(m_statusFpsLabel);
     if (QVBoxLayout* mainLayout = qobject_cast<QVBoxLayout*>(layout())) {
         mainLayout->addWidget(m_viewportStatus);
-        mainLayout->setStretch(2, 0);
+        mainLayout->setStretch(1, 0);
     }
 
     m_imageWidget->installEventFilter(this);
@@ -318,25 +326,29 @@ void ViewportWidget::layoutCanvasOverlays() {
     QRect area = rect();
     if (m_imageWidget && m_imageWidget->isVisible()) {
         area = m_imageWidget->geometry();
-    } else if (m_3dContent && m_3dContent->isVisible()) {
-        area = m_3dContent->geometry();
+    } else if (m_3dHost && m_3dHost->isVisible()) {
+        area = m_3dHost->geometry();
     }
     const int edge = 12;
+    // 顶部浮层距离：标题栏合并后画布上缘就是面板上缘，设计稿的 12/14px 显得偏松，
+    // 收到 4/6px 让 .vp-tools 与 .vp-meta 更贴近面板顶边（水平留白保持不变）。
+    const int topEdge = 4;
 
     if (m_toolbar && m_toolbar->isVisible()) {
         // 宽度不能只认 sizeHint：浮条里的缩放标签有 minimumWidth，
         // sizeHint 偏小时会把标签压成几条横线。取两者的较大值再按画布宽度收敛。
+        m_toolbar->updateGeometry();
         const QSize hint = m_toolbar->sizeHint();
         const int needWidth = qMax(hint.width(), m_toolbar->minimumSizeHint().width());
-        const int width = qMin(needWidth, qMax(1, area.width() - 2 * edge));
-        m_toolbar->setGeometry(area.right() - edge - width + 1, area.top() + edge, width, hint.height());
+        const int width = qMin(needWidth + 4, qMax(1, area.width() - 2 * edge));
+        m_toolbar->setGeometry(area.right() - edge - width + 1, area.top() + topEdge, width, hint.height());
         m_toolbar->raise();
     }
     // 浮层用 sizeHint 定尺寸：adjustSize() 在 layout 尚未 activate 时会得到 0 尺寸，
     // 表现为画布左上角只剩一个空色块。
     if (m_viewportMeta) {
         // 尺寸由 SetFixedSize 布局约束维护，这里只摆位置。
-        m_viewportMeta->move(area.left() + 16, area.top() + 14);
+        m_viewportMeta->move(area.left() + 16, area.top() + topEdge + 2);
         m_viewportMeta->raise();
     }
     if (m_viewportReadout && m_viewportReadout->isVisible()) {
@@ -381,8 +393,10 @@ void ViewportWidget::updateMetaOverlay() {
     const ThemeTokens canvasTokens = ThemeManager::tokens(true);
     const QString cameraName = m_title.toHtmlEscaped();
     QString sizeText = tr("无图像");
-    if (m_imageWidget && m_imageWidget->hasImage()) {
-        sizeText = QStringLiteral("%1 × %2").arg(m_imageWidget->imageWidth()).arg(m_imageWidget->imageHeight());
+    if (m_hasCachedImage && !m_cachedImage.isNull()) {
+        sizeText = QStringLiteral("%1 × %2").arg(m_cachedImage.width()).arg(m_cachedImage.height());
+    } else if (m_hasCachedCloud && m_cachedCloudData.pointCloudData()) {
+        sizeText = tr("%1 点").arg(m_cachedCloudData.pointCloudData()->size());
     }
     m_viewportMeta->setText(QStringLiteral("<span style=\"color:%1\"><b>%2</b></span><br>"
                                            "<span style=\"color:%3\">%4</span>")
@@ -455,6 +469,16 @@ void ViewportWidget::updateCanvasStatus() {
     if (!m_statusZoomLabel) {
         return;
     }
+    // 3D 模式下 2D 图像的缩放/像素坐标/灰度都没有意义（用户看到的是无效信息），
+    // 只保留与两种模式都相关的帧率；2D 的三项恢复显示。
+    const bool is3D = m_displayMode == DisplayMode::Auto3D;
+    m_statusZoomLabel->setVisible(!is3D);
+    m_statusCursorLabel->setVisible(!is3D);
+    m_statusGrayLabel->setVisible(!is3D);
+    m_statusFpsLabel->setText(tr("帧率 %1 fps").arg(QString::number(m_currentFps, 'f', 1)));
+    if (is3D)
+        return; // 帧率已刷新，下面都是 2D 图像专属信息
+
     const double zoom = m_imageWidget ? m_imageWidget->zoom() : 1.0;
     m_statusZoomLabel->setText(tr("缩放 %1%").arg(qRound(zoom * 100.0)));
 
@@ -480,8 +504,6 @@ void ViewportWidget::updateCanvasStatus() {
     if (!grayShown) {
         m_statusGrayLabel->setText(tr("灰度 —"));
     }
-
-    m_statusFpsLabel->setText(tr("帧率 %1 fps").arg(QString::number(m_currentFps, 'f', 1)));
 }
 
 void ViewportWidget::onCursorMoved(const QPointF& imagePoint) {
@@ -537,6 +559,7 @@ void ViewportWidget::displayData(const DisplayData& data, bool preserveView) {
             setTitle(dsName);
         }
     }
+    onRegionContentReplaced();
     updateToggleAction();
 }
 
@@ -557,6 +580,7 @@ void ViewportWidget::displayImage(const QImage& image, bool preserveView) {
     setImageWidgetImage(image, preserveView);
     m_contentInfoLabel->setText(tr("%1 × %2").arg(image.width()).arg(image.height()));
     emit imageDisplayed();
+    onRegionContentReplaced();
     updateToggleAction();
 }
 
@@ -586,6 +610,7 @@ void ViewportWidget::setDualData(const QImage& image, const DisplayData& cloudDa
     if (!dsName.isEmpty()) {
         setTitle(dsName);
     }
+    onRegionContentReplaced();
     updateToggleAction();
 }
 
@@ -645,32 +670,65 @@ void ViewportWidget::clearDisplay() {
     m_imageCoordinateProvenance = ImageCoordinateProvenance();
     m_contentInfoLabel->clear();
     updateZoomLabel(1.0);
+    onRegionContentReplaced();
     updateToggleAction();
 }
 
 void ViewportWidget::setImageWidgetImage(const QImage& image, bool preserveView) {
     const QScopedValueRollback<bool> guard(m_synchronizingImageWidget, true);
     m_imageWidget->setImage(image, m_imageCoordinateProvenance, preserveView);
+    // displayImage()/setDualData()/setDisplayMode() 都走这条同步路径；此时
+    // imageLoaded 槽被 m_synchronizingImageWidget 挡掉，meta 文本不会更新，
+    // 画布上有图却仍写「无图像」。同步路径统一在这里补一次。
+    updateMetaOverlay();
 }
 
 void ViewportWidget::clearImageWidget() {
     const QScopedValueRollback<bool> guard(m_synchronizingImageWidget, true);
     m_imageWidget->clearImage();
+    // 同上：clearDisplay() 也绕过 imageCleared 槽，这里补回「无图像」。
+    updateMetaOverlay();
 }
 
 void ViewportWidget::ensure3DContent() {
     if (m_3dContent)
         return;
 
-    m_3dContent = new Viewport3DContent(this);
+    m_3dHost = new Viewport3DHost(this);
+    m_3dContent = m_3dHost->content3D();
     m_3dContent->setRenderMode(static_cast<ColorMode>(m_renderMode));
     m_3dContent->setPointSize(static_cast<float>(m_pointSizeSpinBox->value()));
     m_3dContent->applyTheme(m_isDarkTheme);
-    m_3dContent->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    m_3dContent->setMinimumSize(100, 100);
+    m_3dHost->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    m_3dHost->setMinimumSize(100, 100);
 
     connect(m_3dContent, &Viewport3DContent::point3DClicked, this, &ViewportWidget::point3DClicked);
     connect(m_3dContent, &Viewport3DContent::point3DWorldClicked, this, &ViewportWidget::point3DWorldClicked);
+
+    // 3D 视图框选：屏幕矩形内实际格点的像素索引包围盒（轴对齐）。透视下一个屏幕矩形
+    // 对应不到像素域里的旋转矩形，所以 3D 视图只能给出包围盒，isRasterBounds=true。
+    connect(m_3dContent, &Viewport3DContent::screenRegionSelected, this, [this](const QRectF& widgetRect) {
+        const PointCloudData* cloud = m_hasCachedCloud ? m_cachedCloudData.pointCloudData() : nullptr;
+        const std::optional<MeasurementData::RasterGridFit> grid = cachedRasterGrid();
+        if (!cloud || !grid) {
+            emit regionSelectionEmpty();
+            return;
+        }
+        // 投影矩阵与用户刚看到的画面保持一致
+        m_3dContent->refreshOverlayMatrices();
+        const std::optional<MeasurementData::RasterPixelBounds> bounds =
+            MeasurementData::rasterPixelBoundsInScreenRegion(
+                *cloud, *grid,
+                [this](const Eigen::Vector3d& world, QPointF* screen) {
+                    return m_3dContent->projectToScreen(world, screen);
+                },
+                widgetRect);
+        if (!bounds) {
+            emit regionSelectionEmpty();
+            return;
+        }
+        emit regionSelected(QRectF(bounds->x0, bounds->y0, bounds->x1 - bounds->x0, bounds->y1 - bounds->y0), true);
+    });
 
     // 高: 通知外部安装事件过滤器
     emit contentWidgetCreated(m_3dContent);
@@ -683,12 +741,15 @@ void ViewportWidget::ensure3DContent() {
         int index = viewportLayout->indexOf(m_imageWidget);
         if (index >= 0) {
             m_imageWidget->hide();
-            viewportLayout->insertWidget(index, m_3dContent, 1);
-            m_3dContent->show();
+            viewportLayout->insertWidget(index, m_3dHost, 1);
+            m_3dHost->show();
             // 3D 控件晚于浮层创建，必须重新抬升浮层，否则浮条/读数会被 3D 画面盖住。
             layoutCanvasOverlays();
         }
     }
+    // 3D 控件可能是框选模式开启后才惰性创建的：把已有的区域叠加和框选状态接上
+    refreshRegionOverlay();
+    rearmRegionSelect();
 }
 
 void ViewportWidget::switchTo2D() {
@@ -698,19 +759,22 @@ void ViewportWidget::switchTo2D() {
 
     m_displayMode = DisplayMode::Auto2D;
 
-    if (m_3dContent) {
-        m_3dContent->hide();
+    if (m_3dHost) {
+        m_3dHost->hide();
     }
     m_imageWidget->show();
     if (!m_cachedImage.isNull()) {
         m_contentInfoLabel->setText(tr("%1 × %2").arg(m_cachedImage.width()).arg(m_cachedImage.height()));
     }
 
+    // 2D/3D 切换不改变内容身份：同一组区域多边形换到另一种视图上继续显示，框选模式随之切换
+    refreshRegionOverlay();
+    rearmRegionSelect();
     updateToolbarState();
 }
 
 void ViewportWidget::switchTo3D() {
-    if (m_displayMode == DisplayMode::Auto3D && m_3dContent && m_3dContent->isVisible()) {
+    if (m_displayMode == DisplayMode::Auto3D && m_3dHost && m_3dHost->isVisible()) {
         return; // Already in 3D mode
     }
 
@@ -720,13 +784,15 @@ void ViewportWidget::switchTo3D() {
 
     // Switch content
     m_imageWidget->hide();
-    if (m_3dContent) {
-        m_3dContent->show();
+    if (m_3dHost) {
+        m_3dHost->show();
     }
     if (m_cachedCloudData.pointCloudData()) {
         m_contentInfoLabel->setText(tr("%1 点").arg(m_cachedCloudData.pointCloudData()->size()));
     }
 
+    refreshRegionOverlay();
+    rearmRegionSelect();
     updateToolbarState();
 }
 
@@ -747,8 +813,11 @@ void ViewportWidget::updateToolbarState() {
     m_fitWindowAction->setEnabled(canZoom);
     m_actualSizeAction->setEnabled(canZoom);
     m_contentSeparatorAction->setVisible(imageMode || cloudMode || m_toggleViewAction->isVisible());
+    if (m_colorModeAction)
+        m_colorModeAction->setVisible(cloudMode);
     m_snapshotAction->setEnabled(m_hasCachedImage || m_hasCachedCloud);
     // 浮层工具条的按钮会随 2D/3D 增删，宽度变了要重新贴合画布右上角。
+    updateMetaOverlay();
     layoutCanvasOverlays();
 }
 
@@ -814,10 +883,14 @@ ViewportWidget::saveSnapshotForUser(const std::function<QImage()>& framebufferCa
                                     bool fallbackToImageWhenFramebufferUnavailable) {
     QImage snapshot;
     if (m_displayMode == DisplayMode::Auto3D) {
-        if (framebufferCaptureOverride)
+        if (framebufferCaptureOverride) {
             snapshot = framebufferCaptureOverride();
-        else if (m_3dContent && m_3dContent->isValid())
-            snapshot = m_3dContent->grabFramebuffer();
+            if (m_3dHost && !snapshot.isNull()) {
+                m_3dHost->composeOverlayInto(snapshot);
+            }
+        } else if (m_3dContent && m_3dContent->isValid()) {
+            snapshot = m_3dHost ? m_3dHost->composeSnapshot() : m_3dContent->grabFramebuffer();
+        }
         if (snapshot.isNull() && fallbackToImageWhenFramebufferUnavailable && m_imageWidget &&
             m_imageWidget->hasImage())
             snapshot = m_imageWidget->grab().toImage();
@@ -886,16 +959,174 @@ void ViewportWidget::setRenderMode(int mode) {
     m_renderMode = mode;
     if (m_3dContent)
         m_3dContent->setRenderMode(static_cast<ColorMode>(mode));
+    updateColorModeButton();
 }
 
 int ViewportWidget::renderMode() const {
     return m_renderMode;
 }
 
+void ViewportWidget::setRenderModeMenu(QMenu* menu, const QStringList& modeNames) {
+    if (!m_toolbar || !menu)
+        return;
+    m_renderModeNames = modeNames;
+    if (!m_colorModeBtn) {
+        m_colorModeBtn = new QToolButton(m_toolbar);
+        m_colorModeBtn->setObjectName(QStringLiteral("ViewportColorModeButton"));
+        m_colorModeBtn->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        m_colorModeBtn->setProperty("viewportTextButton", true);
+        m_colorModeBtn->setPopupMode(QToolButton::InstantPopup);
+        m_colorModeBtn->setToolTip(tr("点云着色方式"));
+        // 排在 2D/3D 切换按钮之后、分隔线之前：只与 3D 点云相关的控件相邻。
+        m_colorModeAction = m_toolbar->insertWidget(m_contentSeparatorAction, m_colorModeBtn);
+        m_colorModeBtn->style()->unpolish(m_colorModeBtn);
+        m_colorModeBtn->style()->polish(m_colorModeBtn);
+    }
+    m_colorModeBtn->setMenu(menu);
+    updateColorModeButton();
+}
+
+void ViewportWidget::updateColorModeButton() {
+    if (!m_colorModeBtn)
+        return;
+    m_colorModeBtn->setText(m_renderModeNames.value(m_renderMode));
+    m_colorModeBtn->setMinimumWidth(m_colorModeBtn->sizeHint().width());
+    if (m_colorModeAction)
+        m_colorModeAction->setVisible(m_displayMode == DisplayMode::Auto3D && m_hasCachedCloud);
+}
+
 void ViewportWidget::setPickMode(bool enabled) {
     if (m_3dContent) {
         m_3dContent->setPickMode(enabled);
     }
+}
+
+// ===== 栅格框选与区域叠加 =====
+
+ViewportWidget::ContentIdentity ViewportWidget::contentIdentity() const {
+    ContentIdentity identity;
+    identity.imageCacheKey = m_hasCachedImage ? m_cachedImage.cacheKey() : 0;
+    const PointCloudData* cloud = m_hasCachedCloud ? m_cachedCloudData.pointCloudData() : nullptr;
+    identity.cloudData = cloud && !cloud->points.empty() ? cloud->points.data() : nullptr;
+    return identity;
+}
+
+std::optional<MeasurementData::RasterGridFit> ViewportWidget::cachedRasterGrid() const {
+    const PointCloudData* cloud = m_hasCachedCloud ? m_cachedCloudData.pointCloudData() : nullptr;
+    if (!cloud || !m_hasCachedImage || m_cachedImage.isNull()) {
+        m_cachedRasterGrid.reset();
+        m_cachedRasterGridCloud = nullptr;
+        return std::nullopt;
+    }
+    const void* cloudData = cloud->points.empty() ? nullptr : cloud->points.data();
+    // 同一份点云数据只求解一次（求解要对全部点排序）
+    if (m_cachedRasterGrid && m_cachedRasterGridCloud == cloudData) {
+        return m_cachedRasterGrid;
+    }
+    m_cachedRasterGrid = MeasurementData::fitRasterGrid(*cloud, m_cachedImage.size());
+    m_cachedRasterGridCloud = cloudData;
+    return m_cachedRasterGrid;
+}
+
+bool ViewportWidget::canStartRegionSelect(QString* reason) const {
+    if (m_displayMode == DisplayMode::Auto2D) {
+        if (m_hasCachedImage && !m_cachedImage.isNull()) {
+            return true;
+        }
+        if (reason) {
+            *reason = tr("视口中没有可框选的图像");
+        }
+        return false;
+    }
+    if (cachedRasterGrid()) {
+        return true;
+    }
+    if (reason) {
+        *reason = tr("当前 3D 视图的点云不是与图像一一对应的栅格，无法框选；请切换到 2D 视图");
+    }
+    return false;
+}
+
+void ViewportWidget::rearmRegionSelect() {
+    const bool imageArmed =
+        m_regionSelectMode && m_displayMode == DisplayMode::Auto2D && m_hasCachedImage && !m_cachedImage.isNull();
+    if (m_imageWidget->regionSelectMode() != imageArmed) {
+        m_imageWidget->setRegionSelectMode(imageArmed);
+    }
+    if (m_regionSelectMode && m_displayMode == DisplayMode::Auto3D) {
+        ensure3DContent();
+    }
+    if (m_3dContent) {
+        const bool cloudArmed =
+            m_regionSelectMode && m_displayMode == DisplayMode::Auto3D && cachedRasterGrid().has_value();
+        if (m_3dContent->regionSelectMode() != cloudArmed) {
+            m_3dContent->setRegionSelectMode(cloudArmed);
+        }
+    }
+}
+
+void ViewportWidget::setRegionSelectMode(bool enabled) {
+    m_regionSelectMode = enabled;
+    rearmRegionSelect();
+}
+
+void ViewportWidget::onRegionContentReplaced() {
+    // 旧内容上的预览不能再留；调用方会按新内容决定是否重新设置多边形
+    if (!m_regionPolygons.isEmpty()) {
+        m_regionPolygons.clear();
+        m_regionPolylinesSignature.clear();
+        m_regionPolylinesCloud = nullptr;
+        m_imageWidget->setRegionPolygons({});
+        if (m_3dContent) {
+            m_3dContent->setRegionPolylines({});
+        }
+    }
+    rearmRegionSelect();
+}
+
+void ViewportWidget::refreshRegionOverlay() {
+    if (m_displayMode == DisplayMode::Auto2D) {
+        m_imageWidget->setRegionPolygons(m_regionPolygons);
+        return;
+    }
+    m_imageWidget->setRegionPolygons({});
+    if (!m_3dContent) {
+        return;
+    }
+    const PointCloudData* cloud = m_hasCachedCloud ? m_cachedCloudData.pointCloudData() : nullptr;
+    const std::optional<MeasurementData::RasterGridFit> grid = cachedRasterGrid();
+    if (m_regionPolygons.isEmpty() || !cloud || !grid) {
+        m_regionPolylinesSignature.clear();
+        m_regionPolylinesCloud = nullptr;
+        m_3dContent->setRegionPolylines({});
+        return;
+    }
+    // 多边形与点云都没变就不重复采样（周期运行时每帧都会走到这里）
+    const void* cloudData = cloud->points.data();
+    if (m_regionPolylinesSignature == m_regionPolygons && m_regionPolylinesCloud == cloudData) {
+        return;
+    }
+    QList<std::vector<Eigen::Vector3d>> polylines;
+    for (const QPolygonF& polygon : m_regionPolygons) {
+        if (polygon.size() < 3)
+            continue;
+        double perimeter = 0.0;
+        for (int i = 0; i < polygon.size(); ++i) {
+            const QPointF edge = polygon[(i + 1) % polygon.size()] - polygon[i];
+            perimeter += std::hypot(edge.x(), edge.y());
+        }
+        // 沿周长约每 2 像素取一个边界采样点
+        const int samples = std::clamp(static_cast<int>(perimeter / 2.0), 32, 1024);
+        polylines += MeasurementData::rasterBoundaryOnSurface(*cloud, *grid, polygon, samples);
+    }
+    m_3dContent->setRegionPolylines(polylines);
+    m_regionPolylinesSignature = m_regionPolygons;
+    m_regionPolylinesCloud = cloudData;
+}
+
+void ViewportWidget::setRegionPolygons(const QList<QPolygonF>& polygons) {
+    m_regionPolygons = polygons;
+    refreshRegionOverlay();
 }
 
 void ViewportWidget::applyTheme(bool isDark) {
@@ -954,7 +1185,7 @@ void ViewportWidget::applyTheme(bool isDark) {
     if (m_3dContent) {
         m_3dContent->applyTheme(isDark);
     }
-    m_pointSizeSpinBox->setFixedSize(60, 28);
+    m_pointSizeSpinBox->setFixedSize(76, 28);
 }
 
 } // namespace DeepLux

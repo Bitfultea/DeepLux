@@ -12,7 +12,9 @@ set(CORE_SOURCES
     base/ModuleBase.cpp
     deeplux/DataContract.cpp
     platform/PathUtils.cpp
+    platform/GlEnvironment.cpp
     model/Project.cpp
+    model/ProjectTreeSync.cpp
     model/ProjectMigrator.cpp
     manager/ProjectManager.cpp
     manager/ConfigManager.cpp
@@ -81,6 +83,7 @@ set(CORE_HEADERS
     base/ModuleBase.h
     platform/Platform.h
     platform/PathUtils.h
+    platform/GlEnvironment.h
     common/Types.h
     common/Enums.h
     common/Logger.h
@@ -92,6 +95,7 @@ set(CORE_HEADERS
     common/CancellationToken.h
     common/CLIHandler.h
     model/Project.h
+    model/ProjectTreeSync.h
     manager/ProjectManager.h
     manager/ConfigManager.h
     manager/PluginManager.h

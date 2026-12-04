@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/display/DisplayData.h"
+#include "core/geometry/MeasurementData.h"
 
 #include <QAction>
 #include <QDoubleSpinBox>
@@ -8,16 +9,21 @@
 #include <QImage>
 #include <QJsonObject>
 #include <QLabel>
+#include <QMenu>
 #include <QPointer>
+#include <QPolygonF>
 #include <QString>
 #include <QToolBar>
+#include <QToolButton>
 #include <QVector3D>
 #include <functional>
+#include <optional>
 
 namespace DeepLux {
 
 class HImageWidget;
 class Viewport3DContent;
+class Viewport3DHost;
 struct DisplayData;
 
 /**
@@ -85,6 +91,10 @@ public:
     bool hasCachedImage() const {
         return m_hasCachedImage && !m_cachedImage.isNull();
     }
+    // 视口里当前缓存的点云（可能为空）；没有点云时返回 nullptr。
+    const PointCloudData* cachedPointCloud() const {
+        return m_cachedCloudData.pointCloudData();
+    }
     bool hasCachedPointCloud() const {
         const PointCloudData* cloud = m_cachedCloudData.pointCloudData();
         return m_hasCachedCloud && cloud && !cloud->isEmpty();
@@ -103,9 +113,41 @@ public:
     // 3D 渲染模式
     void setRenderMode(int mode);
     int renderMode() const;
+    // 3D 点云着色方式的浮条按钮：菜单项由主窗口的渲染模式动作提供（与「视图」菜单是同一组
+    // QAction，可用与勾选状态自动同步）。只在视口以 3D 显示点云时出现。
+    void setRenderModeMenu(QMenu* menu, const QStringList& modeNames);
 
     // 3D 拾取模式（左键直接拾取，不需要 Ctrl）
     void setPickMode(bool enabled);
+
+    // ===== 栅格框选与区域叠加 =====
+    // 框选模式按当前显示模式自动切换：2D 视图拖出精确的像素矩形；3D 视图（TIFF 等 2.5D
+    // 双数据）拖出屏幕矩形后换算为落在其中的栅格像素的轴对齐包围盒。拖一次发出一次
+    // regionSelected（缓存图像的像素坐标）；isRasterBounds 标明后者是近似包围盒。
+    // 不能框选时返回 false 并给出原因（无图像，或点云不是与图像一一对应的栅格）。
+    bool canStartRegionSelect(QString* reason) const;
+    void setRegionSelectMode(bool enabled);
+    bool regionSelectMode() const {
+        return m_regionSelectMode;
+    }
+    // 图像像素坐标的多边形叠加（裁剪矩形预览）：2D 视图画在图像上，3D 视图贴在点云表面。
+    void setRegionPolygons(const QList<QPolygonF>& polygons);
+    QList<QPolygonF> regionPolygons() const {
+        return m_regionPolygons;
+    }
+    // 当前内容身份：图像缓存键与点云数据地址。2D/3D 视图切换不改变它，内容替换才改变，
+    // 框选会话据此判断"视口里显示的还是不是同一幅图"。
+    struct ContentIdentity {
+        qint64 imageCacheKey = 0;
+        const void* cloudData = nullptr;
+        bool operator==(const ContentIdentity& other) const {
+            return imageCacheKey == other.imageCacheKey && cloudData == other.cloudData;
+        }
+        bool operator!=(const ContentIdentity& other) const {
+            return !(*this == other);
+        }
+    };
+    ContentIdentity contentIdentity() const;
 
     // 设置 2D/3D 双数据（用于 TIFF 等 depth-map 数据）
     void setDualData(const QImage& image, const DisplayData& cloudData, DisplayMode initialMode = DisplayMode::Auto3D,
@@ -136,6 +178,10 @@ signals:
                               const QString& sourceImageId, bool sourceCoordinateAvailable);
     void point3DClicked(const QVector3D& point);
     void point3DWorldClicked(double x, double y, double z);
+    void regionSelected(const QRectF& imageRect, bool isRasterBounds);
+    void regionEdited(int index, const QPolygonF& imagePolygon);
+    // 3D 视图里框住的屏幕范围内没有任何栅格点
+    void regionSelectionEmpty();
     void contentWidgetCreated(QWidget* widget); // 高: 延迟创建的子控件通知
 
 protected:
@@ -164,6 +210,7 @@ private:
     void switchTo3D();
     void updateToggleAction();
     void updateToolbarState();
+    void updateColorModeButton();
     void setImageWidgetImage(const QImage& image, bool preserveView = false);
     void clearImageWidget();
     void setupCanvasOverlays();
@@ -172,6 +219,12 @@ private:
     void updateReadoutOverlay();
     void updateMetaOverlay();
     void updateFrameRate();
+    // 内容（图像/点云）被替换后调用：清掉区域叠加、按当前显示模式重新挂接框选模式。
+    void onRegionContentReplaced();
+    // 把 m_regionPolygons 画到当前可见的内容控件上（2D 图像或 3D 表面）。
+    void refreshRegionOverlay();
+    void rearmRegionSelect();
+    std::optional<MeasurementData::RasterGridFit> cachedRasterGrid() const;
 
     QString m_viewportId;
     QString m_title;
@@ -182,6 +235,7 @@ private:
     QAction* m_zoomLabelAction = nullptr;
     HImageWidget* m_imageWidget;
     Viewport3DContent* m_3dContent;
+    QPointer<Viewport3DHost> m_3dHost;
     QToolBar* m_toolbar;
 
     // 画布浮层（设计稿 .vp-tools / .vp-meta / .vp-read / .vp-status）
@@ -211,6 +265,9 @@ private:
     QAction* m_snapshotAction = nullptr;
     QAction* m_closeAction;
     QAction* m_toggleViewAction = nullptr;
+    QToolButton* m_colorModeBtn = nullptr;
+    QAction* m_colorModeAction = nullptr;
+    QStringList m_renderModeNames;
 
     DisplayMode m_displayMode = DisplayMode::Auto2D;
     bool m_isDarkTheme = true;
@@ -224,6 +281,15 @@ private:
     bool m_hasCachedCloud = false;
     ImageCoordinateProvenance m_imageCoordinateProvenance;
     bool m_synchronizingImageWidget = false;
+
+    // 栅格框选与区域叠加
+    bool m_regionSelectMode = false;
+    QList<QPolygonF> m_regionPolygons;
+    // 折线签名：区域多边形与点云数据都没变时不重复做贴表面采样
+    QList<QPolygonF> m_regionPolylinesSignature;
+    const void* m_regionPolylinesCloud = nullptr;
+    mutable std::optional<MeasurementData::RasterGridFit> m_cachedRasterGrid;
+    mutable const void* m_cachedRasterGridCloud = nullptr;
 };
 
 } // namespace DeepLux

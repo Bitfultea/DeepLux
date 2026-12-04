@@ -18,10 +18,12 @@ PanelCornerOverlay::PanelCornerOverlay(QWidget* host, int radius)
     syncToHost();
 }
 
-void PanelCornerOverlay::setAppearance(const QColor& border, const QColor& outside, int radius) {
+void PanelCornerOverlay::setAppearance(const QColor& border, const QColor& outside, int radius,
+                                       const QColor& cornerFill) {
     m_border = border;
     m_outside = outside;
     m_radius = radius;
+    m_cornerFill = cornerFill;
     update();
 }
 
@@ -37,6 +39,11 @@ bool PanelCornerOverlay::eventFilter(QObject* watched, QEvent* event) {
         switch (event->type()) {
         case QEvent::Resize:
         case QEvent::Show:
+            syncToHost();
+            break;
+        case QEvent::ChildAdded:
+            // 3D 渲染器等子控件是后加进来的，会盖在覆盖层上、把面板圆角压回直角。
+            // 新子控件加入后重新置顶覆盖层；syncToHost 顺带更新几何。
             syncToHost();
             break;
         default:
@@ -81,6 +88,12 @@ void PanelCornerOverlay::paintEvent(QPaintEvent* event) {
     QPainterPath notch = cornerClip.subtracted(rounded);
     painter.setPen(Qt::NoPen);
     painter.fillPath(notch, m_outside);
+
+    // Some hosts have transparent native subcontrol regions in their corners (QTabWidget's corner widget).
+    // Repaint only this host's rounded corner interiors when a fill color was explicitly supplied.
+    if (m_cornerFill.isValid()) {
+        painter.fillPath(rounded, m_cornerFill);
+    }
 
     // 弧线仍由覆盖层补：面板的 QSS 描边是按整块矩形算的，角上要重描一次才圆。
     painter.setBrush(Qt::NoBrush);

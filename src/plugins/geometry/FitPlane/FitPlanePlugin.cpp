@@ -118,11 +118,38 @@ bool FitPlanePlugin::process(const ImageData& input, ImageData& output) {
     const double len1 = params["roiLength1"].toDouble();
     const double len2 = params["roiLength2"].toDouble();
     const double angleDeg = params["roiAngle"].toDouble();
-    const double pixelSizeX = params["pixelSizeX"].toDouble();
-    const double pixelSizeY = params["pixelSizeY"].toDouble();
-    const double zScale = params["zScale"].toDouble();
+    double pixelSizeX = params["pixelSizeX"].toDouble();
+    double pixelSizeY = params["pixelSizeY"].toDouble();
+    double zScale = params["zScale"].toDouble();
+    // 上游（LoadPointCloud 等）可能把物理尺度烘焙进点云坐标；此时平面必须采用
+    // 同一点云尺度，否则"缩放点云后再拟合"会让平面与点云/裁切框不在同一坐标系。
+    // 未携带尺度元数据时保持既有参数口径（默认 1.0）。
+    const auto adoptPointScale = [&](const char* key, double* target) {
+        if (!input.hasData(QLatin1String(key)))
+            return;
+        const double value = input.data(QLatin1String(key)).toDouble();
+        if (std::isfinite(value) && value > 0.0)
+            *target = value;
+    };
+    adoptPointScale("point_scale_x", &pixelSizeX);
+    adoptPointScale("point_scale_y", &pixelSizeY);
+    adoptPointScale("point_scale_z", &zScale);
     const double invalidValue = params["invalidValue"].toDouble();
     const bool autoNoData = params["autoNoData"].toBool();
+
+    // 坐标溯源贯通：上游 CropImage 把裁剪原点偏移记入 ImageCoordinateProvenance，
+    // 输出子图的像素坐标从 (0,0) 重新起算，而点云保留源图世界坐标。拟合必须先把
+    // 局部像素映射回源像素再乘 pixelSize，输出的 Plane3D 才与点云/裁切框同处一个
+    // 世界坐标系；否则平面会落在局部原点（原图左上角）而非裁剪区域。
+    const bool hasProvenance = input.hasCoordinateProvenance();
+    ImageCoordinateProvenance provenance;
+    if (hasProvenance) {
+        provenance = input.coordinateProvenance();
+        if (!provenance.isValid()) {
+            emit errorOccurred(tr("输入图像坐标溯源非法，无法确定平面的世界坐标"));
+            return false;
+        }
+    }
 
 #ifdef DEEPLUX_HAS_OPENCV
     cv::Mat src = input.toMat();
@@ -225,6 +252,24 @@ bool FitPlanePlugin::process(const ImageData& input, ImageData& output) {
         return std::abs(dx * cosT + dy * sinT) <= h1 && std::abs(-dx * sinT + dy * cosT) <= h2;
     };
 
+    // 局部像素 → 源物理坐标（世界 XY）。无 provenance 时逐字退化为旧的
+    // 局部像素 × pixelSize 口径，未裁剪输入的拟合结果保持不变。
+    // 矩阵为行主序仿射 [m0 m1 m2; m3 m4 m5; 0 0 1]，与
+    // ImageCoordinateProvenance::mapLocalToSource 同一变换；内联避免每像素构造对象。
+    const ImageCoordinateProvenance::Matrix3 provMatrix =
+        hasProvenance ? provenance.localToSourceMatrix()
+                      : ImageCoordinateProvenance::Matrix3{{1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0}};
+    const auto toPhysicalXY = [&](int x, int y, double* outX, double* outY) -> bool {
+        const double denominator = provMatrix[6] * x + provMatrix[7] * y + provMatrix[8];
+        if (std::abs(denominator) <= std::numeric_limits<double>::epsilon() * 16.0)
+            return false;
+        const double sourceX = (provMatrix[0] * x + provMatrix[1] * y + provMatrix[2]) / denominator;
+        const double sourceY = (provMatrix[3] * x + provMatrix[4] * y + provMatrix[5]) / denominator;
+        *outX = sourceX * pixelSizeX;
+        *outY = sourceY * pixelSizeY;
+        return std::isfinite(*outX) && std::isfinite(*outY);
+    };
+
     // 阶7 批3复核（P2-6）：多遍扫描累计正规方程（O(1) 内存，不再按像素分配
     // Xs/Ys/Zs/A/B），每行检查取消令牌
     // Pass 1：有效点数与质心
@@ -240,9 +285,15 @@ bool FitPlanePlugin::process(const ImageData& input, ImageData& output) {
             if (!inRoi(x, y) || isInvalid(row[x])) {
                 continue;
             }
+            double physicalX = 0.0;
+            double physicalY = 0.0;
+            if (!toPhysicalXY(x, y, &physicalX, &physicalY)) {
+                emit errorOccurred(tr("像素坐标无法映射到源坐标系"));
+                return false;
+            }
             ++n;
-            sumX += x * pixelSizeX;
-            sumY += y * pixelSizeY;
+            sumX += physicalX;
+            sumY += physicalY;
         }
     }
     if (n < kMinPlanePoints) {
@@ -268,8 +319,14 @@ bool FitPlanePlugin::process(const ImageData& input, ImageData& output) {
             if (!inRoi(x, y) || isInvalid(row[x])) {
                 continue;
             }
-            const double dx = x * pixelSizeX - mx;
-            const double dy = y * pixelSizeY - my;
+            double physicalX = 0.0;
+            double physicalY = 0.0;
+            if (!toPhysicalXY(x, y, &physicalX, &physicalY)) {
+                emit errorOccurred(tr("像素坐标无法映射到源坐标系"));
+                return false;
+            }
+            const double dx = physicalX - mx;
+            const double dy = physicalY - my;
             const double zv = row[x] * zScale;
             sxx += dx * dx;
             sxy += dx * dy;
@@ -331,7 +388,13 @@ bool FitPlanePlugin::process(const ImageData& input, ImageData& output) {
             if (!inRoi(x, y) || isInvalid(row[x])) {
                 continue;
             }
-            const double res = row[x] * zScale - (a * (x * pixelSizeX) + b * (y * pixelSizeY) + c);
+            double physicalX = 0.0;
+            double physicalY = 0.0;
+            if (!toPhysicalXY(x, y, &physicalX, &physicalY)) {
+                emit errorOccurred(tr("像素坐标无法映射到源坐标系"));
+                return false;
+            }
+            const double res = row[x] * zScale - (a * physicalX + b * physicalY + c);
             maxRes = qMax(maxRes, res);
             minRes = qMin(minRes, res);
             sumSqRes += res * res;
@@ -341,6 +404,7 @@ bool FitPlanePlugin::process(const ImageData& input, ImageData& output) {
     const double rms = std::sqrt(sumSqRes / static_cast<double>(n));
 
     // Plane3D 契约输出：拟合平面上 3 个非共线点 [x1,y1,z1, x2,y2,z2, x3,y3,z3]
+    // mx/my 已是源物理坐标（经坐标溯源映射），三点与点云/裁切框同处世界坐标系。
     // （u=(1,0,a)/|..| 与 v=(0,1,b)/|..| 为平面内两个线性无关方向，步长取点云
     // RMS 展布且不小于一个缩放坐标数值单位，保证下游 parsePlane3D 的共线防护通过）
     const double zm = gamma; // 质心处拟合值（最小二乘残差均值为 0，等于 z̄）
@@ -362,6 +426,42 @@ bool FitPlanePlugin::process(const ImageData& input, ImageData& output) {
     output.setData("min_deviation", minRes);
     output.setData("rms", rms);
     output.setData("valid_pixel_count", static_cast<double>(n));
+
+    // 拟合输入在图/点云坐标系里的世界 XY 范围（[minX,minY,maxX,maxY]）。
+    // 叠加层据此只覆盖实际参与拟合的区域，避免视口显示原图时面片铺满全图。
+    const double inputWidth = static_cast<double>(src.cols);
+    const double inputHeight = static_cast<double>(src.rows);
+    double minWorldX = std::numeric_limits<double>::infinity();
+    double minWorldY = std::numeric_limits<double>::infinity();
+    double maxWorldX = -std::numeric_limits<double>::infinity();
+    double maxWorldY = -std::numeric_limits<double>::infinity();
+    bool boundsValid = true;
+    const double corners[4][2] = {{0.0, 0.0}, {inputWidth, 0.0}, {0.0, inputHeight}, {inputWidth, inputHeight}};
+    for (const auto& corner : corners) {
+        const double lx = corner[0];
+        const double ly = corner[1];
+        const double denominator = provMatrix[6] * lx + provMatrix[7] * ly + provMatrix[8];
+        if (!std::isfinite(denominator) || std::abs(denominator) < 1e-12) {
+            boundsValid = false;
+            break;
+        }
+        const double sourceX = (provMatrix[0] * lx + provMatrix[1] * ly + provMatrix[2]) / denominator;
+        const double sourceY = (provMatrix[3] * lx + provMatrix[4] * ly + provMatrix[5]) / denominator;
+        const double worldX = sourceX * pixelSizeX;
+        const double worldY = sourceY * pixelSizeY;
+        if (!std::isfinite(worldX) || !std::isfinite(worldY)) {
+            boundsValid = false;
+            break;
+        }
+        minWorldX = std::min(minWorldX, worldX);
+        maxWorldX = std::max(maxWorldX, worldX);
+        minWorldY = std::min(minWorldY, worldY);
+        maxWorldY = std::max(maxWorldY, worldY);
+    }
+    if (boundsValid && maxWorldX > minWorldX && maxWorldY > minWorldY) {
+        output.setData(QStringLiteral("plane_bounds"), QVariantList{minWorldX, minWorldY, maxWorldX, maxWorldY});
+    }
+
     Logger::instance().debug(QString("平面拟合: n=(%1,%2,%3) D=%4 平面度=%5 RMS=%6 点数=%7")
                                  .arg(nx, 0, 'f', 4)
                                  .arg(ny, 0, 'f', 4)

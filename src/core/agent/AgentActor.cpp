@@ -5510,7 +5510,9 @@ QJsonObject AgentActor::getModuleOutput(const QJsonObject& params) {
                 plane.append(number);
             }
             result["type"] = QStringLiteral("Plane3D");
-            result["coordinateSystem"] = QStringLiteral("height_map_local_scaled_xyz");
+            // FitPlane 已把输入的裁剪溯源（localToSource）计入像素映射，输出的 XYZ 落在源图
+            // 坐标系；未携带 provenance 时 local 与 source 等价，该标签同样成立。
+            result["coordinateSystem"] = QStringLiteral("height_map_source_scaled_xyz");
             result["unitBasis"] = QJsonArray{"pixelSizeX", "pixelSizeY", "zScale"};
             result["value"] = plane;
             return result;

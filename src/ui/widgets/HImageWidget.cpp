@@ -69,6 +69,7 @@ void HImageWidget::clearImage() {
     m_offset = QPointF();
     m_measurementPoints.clear();
     m_measurementLines.clear();
+    m_regionPolygons.clear();
     updateTransform();
     update();
     if (hadImage)
@@ -79,11 +80,104 @@ void HImageWidget::cancelPendingPointerInput(bool preservePan) {
     const bool wasPanning = m_isPanning;
     m_clickIsLeftButton = false;
     m_isDrawing = false;
+    resetRegionEdit();
+    m_regionSelecting = false; // 只中止进行中的拖动，框选模式本身保持
+    m_regionAwaitingSecondClick = false;
     if (!preservePan)
         m_isPanning = false;
     if (wasPanning && !preservePan)
         unsetCursor();
     update();
+}
+
+void HImageWidget::setRegionSelectMode(bool enabled) {
+    cancelPendingPointerInput();
+    m_regionSelectMode = enabled;
+    if (enabled)
+        setCursor(Qt::CrossCursor);
+    else
+        unsetCursor();
+    update();
+}
+
+void HImageWidget::setRegionPolygons(const QList<QPolygonF>& polygons) {
+    m_regionPolygons = polygons;
+    if (m_regionEditIndex < 0 || m_regionEditIndex >= m_regionPolygons.size())
+        resetRegionEdit();
+    update();
+}
+
+HImageWidget::RegionHit HImageWidget::hitTestRegion(const QPointF& widgetPoint) const {
+    constexpr double handleRadius = 7.0;
+    for (int polygonIndex = m_regionPolygons.size() - 1; polygonIndex >= 0; --polygonIndex) {
+        const QPolygonF& polygon = m_regionPolygons.at(polygonIndex);
+        if (polygon.size() < 3)
+            continue;
+        const QPolygonF widgetPolygon = m_transform.map(polygon);
+        for (int vertexIndex = 0; vertexIndex < widgetPolygon.size(); ++vertexIndex) {
+            if (QLineF(widgetPoint, widgetPolygon.at(vertexIndex)).length() <= handleRadius)
+                return {polygonIndex, vertexIndex};
+        }
+    }
+    for (int polygonIndex = m_regionPolygons.size() - 1; polygonIndex >= 0; --polygonIndex) {
+        const QPolygonF& polygon = m_regionPolygons.at(polygonIndex);
+        if (polygon.size() >= 3 && m_transform.map(polygon).containsPoint(widgetPoint, Qt::OddEvenFill))
+            return {polygonIndex, -1};
+    }
+    return {};
+}
+
+void HImageWidget::updateRegionCursor(const QPointF& widgetPoint) {
+    const RegionHit hit = hitTestRegion(widgetPoint);
+    if (hit.vertexIndex >= 0) {
+        const QPolygonF polygon = m_regionPolygons.at(hit.polygonIndex);
+        const QPointF diagonal = polygon.at(hit.vertexIndex) - polygon.at((hit.vertexIndex + 2) % polygon.size());
+        setCursor(diagonal.x() * diagonal.y() >= 0.0 ? Qt::SizeFDiagCursor : Qt::SizeBDiagCursor);
+    } else if (hit.polygonIndex >= 0) {
+        setCursor(Qt::SizeAllCursor);
+    } else {
+        setCursor(Qt::CrossCursor);
+    }
+}
+
+QPolygonF HImageWidget::resizedRegionPolygon(const QPolygonF& polygon, int vertexIndex,
+                                             const QPointF& imagePoint) const {
+    if (polygon.size() != 4 || vertexIndex < 0 || vertexIndex >= polygon.size())
+        return polygon;
+
+    const int oppositeIndex = (vertexIndex + 2) % 4;
+    const int adjacentAIndex = (vertexIndex + 1) % 4;
+    const int adjacentBIndex = (vertexIndex + 3) % 4;
+    const QPointF fixed = polygon.at(oppositeIndex);
+    const QPointF edgeA = polygon.at(adjacentAIndex) - fixed;
+    const QPointF edgeB = polygon.at(adjacentBIndex) - fixed;
+    const double lengthA = std::hypot(edgeA.x(), edgeA.y());
+    const double lengthB = std::hypot(edgeB.x(), edgeB.y());
+    if (lengthA <= 1e-9 || lengthB <= 1e-9)
+        return polygon;
+
+    const QPointF unitA = edgeA / lengthA;
+    const QPointF unitB = edgeB / lengthB;
+    const QPointF relative = clampedToImage(imagePoint) - fixed;
+    const double newLengthA = qMax(1.0, QPointF::dotProduct(relative, unitA));
+    const double newLengthB = qMax(1.0, QPointF::dotProduct(relative, unitB));
+
+    QPolygonF resized = polygon;
+    resized[adjacentAIndex] = fixed + unitA * newLengthA;
+    resized[adjacentBIndex] = fixed + unitB * newLengthB;
+    resized[vertexIndex] = fixed + unitA * newLengthA + unitB * newLengthB;
+    return resized;
+}
+
+void HImageWidget::resetRegionEdit() {
+    m_regionEditIndex = -1;
+    m_regionEditVertex = -1;
+    m_regionEditOriginal.clear();
+}
+
+QPointF HImageWidget::clampedToImage(const QPointF& imagePoint) const {
+    return QPointF(qBound(0.0, imagePoint.x(), static_cast<double>(m_imageWidth)),
+                   qBound(0.0, imagePoint.y(), static_cast<double>(m_imageHeight)));
 }
 
 void HImageWidget::setZoom(double factor) {
@@ -198,6 +292,41 @@ void HImageWidget::paintEvent(QPaintEvent* event) {
             painter.drawRect(QRectF(p1, p2).normalized());
         }
 
+        // 裁剪区域预览（琥珀色多边形）与框选中的橡皮筋
+        painter.save();
+        painter.setClipRect(imageRectInWidget());
+        if (!m_regionPolygons.isEmpty()) {
+            painter.setPen(QPen(QColor("#F59E0B"), 2));
+            painter.setBrush(QColor(245, 158, 11, 40));
+            for (const QPolygonF& polygon : m_regionPolygons) {
+                if (polygon.size() < 3)
+                    continue;
+                const QPolygonF widgetPolygon = m_transform.map(polygon);
+                painter.drawPolygon(widgetPolygon);
+                if (m_regionSelectMode) {
+                    painter.setBrush(QColor("#FFF7ED"));
+                    painter.setPen(QPen(QColor("#B45309"), 1));
+                    for (const QPointF& vertex : widgetPolygon)
+                        painter.drawRect(QRectF(vertex - QPointF(3, 3), QSizeF(6, 6)));
+                    painter.setBrush(QColor(245, 158, 11, 40));
+                    painter.setPen(QPen(QColor("#F59E0B"), 2));
+                }
+            }
+        }
+        if (m_regionSelecting) {
+            painter.setPen(QPen(QColor("#F59E0B"), 1, Qt::DashLine));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRect(QRectF(imageToWidget(m_regionStart), imageToWidget(m_regionEnd)).normalized());
+        } else if (m_regionAwaitingSecondClick) {
+            const QPointF marker = imageToWidget(m_regionStart);
+            painter.setPen(QPen(QColor("#F59E0B"), 2));
+            painter.setBrush(QColor(245, 158, 11, 60));
+            painter.drawEllipse(marker, 5.0, 5.0);
+            painter.drawLine(marker - QPointF(10, 0), marker + QPointF(10, 0));
+            painter.drawLine(marker - QPointF(0, 10), marker + QPointF(0, 10));
+        }
+        painter.restore();
+
         if (!m_measurementLines.isEmpty() || !m_measurementPoints.isEmpty()) {
             QPen linePen(QColor("#06B6D4"), 2.0);
             linePen.setCosmetic(true);
@@ -294,6 +423,39 @@ void HImageWidget::resizeEvent(QResizeEvent* event) {
 }
 
 void HImageWidget::mousePressEvent(QMouseEvent* event) {
+    // 框选模式优先接管左键：不进入 ROI 绘制，也不触发点击拾取
+    if (m_regionSelectMode && m_hasImage && event->button() == Qt::LeftButton) {
+        if (!imageRectInWidget().contains(event->pos()))
+            return;
+        const QPointF imagePoint = clampedToImage(widgetToImage(event->pos()));
+        if (m_regionAwaitingSecondClick) {
+            // 两次单击定矩形：第一角已在 m_regionStart，第二角即当前点。
+            const QRectF region = QRectF(m_regionStart, imagePoint).normalized();
+            m_regionAwaitingSecondClick = false;
+            m_regionSelecting = false;
+            update();
+            if (region.width() >= 1.0 && region.height() >= 1.0)
+                emit regionSelected(region);
+            return;
+        }
+        const RegionHit hit = hitTestRegion(event->pos());
+        if (hit.polygonIndex >= 0) {
+            m_regionEditIndex = hit.polygonIndex;
+            m_regionEditVertex = hit.vertexIndex;
+            m_regionEditStart = imagePoint;
+            m_regionEditOriginal = m_regionPolygons.at(hit.polygonIndex);
+            updateRegionCursor(event->pos());
+            return;
+        }
+        m_regionSelecting = true;
+        m_regionAwaitingSecondClick = false;
+        m_regionPressPos = event->pos();
+        m_regionStart = imagePoint;
+        m_regionEnd = m_regionStart;
+        update();
+        return;
+    }
+
     if (event->button() == Qt::LeftButton) {
         m_clickPressPos = event->pos();
         m_clickIsLeftButton = m_hasImage && imageRectInWidget().contains(event->pos());
@@ -318,6 +480,28 @@ void HImageWidget::mouseMoveEvent(QMouseEvent* event) {
         emit mouseMoved(imgPos);
     }
 
+    if (m_regionEditIndex >= 0 && m_regionEditIndex < m_regionPolygons.size()) {
+        QPolygonF edited;
+        if (m_regionEditVertex >= 0) {
+            edited = resizedRegionPolygon(m_regionEditOriginal, m_regionEditVertex, widgetToImage(event->pos()));
+        } else {
+            QPointF delta = widgetToImage(event->pos()) - m_regionEditStart;
+            const QRectF bounds = m_regionEditOriginal.boundingRect();
+            delta.setX(qBound(-bounds.left(), delta.x(), m_imageWidth - bounds.right()));
+            delta.setY(qBound(-bounds.top(), delta.y(), m_imageHeight - bounds.bottom()));
+            edited = m_regionEditOriginal.translated(delta);
+        }
+        m_regionPolygons[m_regionEditIndex] = edited;
+        update();
+        return;
+    }
+
+    if (m_regionSelecting) {
+        m_regionEnd = clampedToImage(widgetToImage(event->pos()));
+        update();
+        return;
+    }
+
     if (m_isDrawing) {
         m_drawEnd = widgetToImage(event->pos());
         update();
@@ -327,10 +511,42 @@ void HImageWidget::mouseMoveEvent(QMouseEvent* event) {
         m_panStart = event->pos();
         updateTransform();
         update();
+    } else if (m_regionSelectMode && !(event->buttons() & (Qt::LeftButton | Qt::RightButton | Qt::MiddleButton))) {
+        updateRegionCursor(event->pos());
     }
 }
 
 void HImageWidget::mouseReleaseEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton && m_regionEditIndex >= 0) {
+        const int editedIndex = m_regionEditIndex;
+        const QPolygonF edited = editedIndex < m_regionPolygons.size() ? m_regionPolygons.at(editedIndex) : QPolygonF();
+        const bool changed = edited.size() >= 3 && edited != m_regionEditOriginal;
+        resetRegionEdit();
+        setCursor(Qt::CrossCursor);
+        update();
+        if (changed)
+            emit regionEdited(editedIndex, edited);
+        return;
+    }
+
+    if (event->button() == Qt::LeftButton && m_regionSelecting) {
+        m_regionSelecting = false;
+        const QRectF region = QRectF(m_regionStart, m_regionEnd).normalized();
+        const QPointF delta = event->pos() - m_regionPressPos;
+        if (std::hypot(delta.x(), delta.y()) < 6.0) {
+            // 短按当作"拾取第一个角点"，等待第二次单击；仍留在框选会话中。
+            m_regionAwaitingSecondClick = true;
+            m_regionStart = clampedToImage(widgetToImage(event->pos()));
+            update();
+            return;
+        }
+        update();
+        // 小于 1×1 像素的拖动视为误触，不产生裁剪框
+        if (region.width() >= 1.0 && region.height() >= 1.0)
+            emit regionSelected(region);
+        return;
+    }
+
     if (event->button() == Qt::LeftButton) {
         if (m_clickIsLeftButton) {
             QPointF delta = event->pos() - m_clickPressPos;

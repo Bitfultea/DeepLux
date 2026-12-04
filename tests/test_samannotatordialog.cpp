@@ -237,12 +237,14 @@ void TestSamAnnotatorDialog::themeCanMatchMainWindowPalette() {
 
     dlg.applyTheme(false);
     QVERIFY(dlg.styleSheet().contains(QStringLiteral("QDialog#SamAnnotatorDialog")));
-    QVERIFY(dlg.styleSheet().contains(QStringLiteral("background-color: #e8e8e8")));
+    // 浅色 panel 背景与输入框同为纯白（与主窗口浅色 page 一致）。
+    QVERIFY(dlg.styleSheet().contains(QStringLiteral("background-color: #ffffff")));
     QVERIFY(dlg.styleSheet().contains(QStringLiteral("QLineEdit")));
     QVERIFY(dlg.styleSheet().contains(QStringLiteral("#e2e8f0")));
 
     dlg.applyTheme(true);
-    QVERIFY(dlg.styleSheet().contains(QStringLiteral("background-color: #2d2d2d")));
+    // 深色 panel 背景为 #252525（原断言 #2d2d2d 已随主题调色板更新而过时）。
+    QVERIFY(dlg.styleSheet().contains(QStringLiteral("background-color: #252525")));
     QVERIFY(dlg.styleSheet().contains(QStringLiteral("#333333")));
     QVERIFY(dlg.styleSheet().contains(QStringLiteral("#0e7490")));
     QVERIFY(dlg.styleSheet().contains(QStringLiteral("#06b6d4")));

@@ -2,7 +2,6 @@
 
 #include <QLineEdit>
 #include <QMap>
-#include <QPoint>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -20,6 +19,13 @@ class ToolBox : public QWidget {
 public:
     explicit ToolBox(QWidget* parent = nullptr);
     ~ToolBox() override;
+
+    QTreeWidget* treeWidget() const {
+        return m_tree;
+    }
+    QString toolDisplayName(const QString& pluginName, const QString& fallback = QString()) const;
+    void updatePluginItem(const QString& pluginName);
+    void refreshCategoryColors(bool darkTheme);
 
     // 添加模块分类
     void addCategory(const QString& name);
@@ -40,9 +46,10 @@ signals:
 
 private:
     void setupUi();
+    void populateBuiltInTools();
     void updateFilter();
-    void startDrag(QTreeWidgetItem* item);
-    bool eventFilter(QObject* obj, QEvent* event) override;
+    QTreeWidgetItem* addCategory(const QString& label, const QString& categoryKey, bool expanded);
+    void addPlugin(QTreeWidgetItem* parent, const QString& displayName, const QString& pluginName);
 
 private:
     QVBoxLayout* m_layout = nullptr;
@@ -50,8 +57,9 @@ private:
     QTreeWidget* m_tree = nullptr;
 
     QMap<QString, QTreeWidgetItem*> m_categories;
+    QMap<QString, QString> m_displayNames;
     QString m_filter;
-    QPoint m_dragStartPos;
+    bool m_darkTheme = false;
 };
 
 } // namespace DeepLux

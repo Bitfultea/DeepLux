@@ -2,9 +2,13 @@
 
 set(UI_SOURCES
     ThemeManager.cpp
+    controllers/DataSourceDisplayController.cpp
     controllers/ProcessTreeController.cpp
     controllers/FlowLayoutCoordinator.cpp
     views/MainWindow.cpp
+    views/MainWindowLayout.cpp
+    views/MainWindowMeasurement.cpp
+    views/MainWindowAgentActions.cpp
     views/SplashScreen.cpp
     viewmodels/MainViewModel.cpp
     widgets/HImageWidget.cpp
@@ -33,6 +37,10 @@ set(UI_SOURCES
     display/IViewportContent.cpp
     display/Viewport2DContent.cpp
     display/3d/Viewport3DContent.cpp
+    display/3d/FitResultOverlay.cpp
+    display/3d/MeasurementOverlayPainter.cpp
+    display/3d/MeasurementOverlay3DWidget.cpp
+    display/3d/Viewport3DHost.cpp
     display/3d/PointCloudGPUBuffer.cpp
     display/3d/CameraController.cpp
     display/3d/PointCloudRendererOpenGL.cpp
@@ -58,6 +66,7 @@ add_subdirectory(terminal)
 set(UI_HEADERS
     controllers/ProcessTreeController.h
     controllers/FlowLayoutCoordinator.h
+    controllers/DataSourceDisplayController.h
     views/MainWindow.h
     views/SplashScreen.h
     viewmodels/MainViewModel.h
@@ -86,6 +95,10 @@ set(UI_HEADERS
     display/IViewportContent.h
     display/Viewport2DContent.h
     display/3d/Viewport3DContent.h
+    display/3d/FitResultOverlay.h
+    display/3d/MeasurementOverlayPainter.h
+    display/3d/MeasurementOverlay3DWidget.h
+    display/3d/Viewport3DHost.h
     display/3d/PointCloudGPUBuffer.h
     display/3d/CameraController.h
     display/3d/IPointCloudRenderer.h

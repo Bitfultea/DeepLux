@@ -12,6 +12,11 @@ namespace DeepLux {
 // ImageData 子图）与 crop_count；outputFirstAsImage（旧版 IsOutputCropImage
 // 对应物）为真时 image 输出端口替换为首个有效裁剪图供下游直接消费，
 // 否则原样透传。
+//
+// 2.5D 栅格输入（TIFF 高度图：图像 + 一一对应的栅格点云）：mode 决定点云的处理——
+// auto 按输入自动切换（无点云按 2D；栅格点云按 3D 同步裁剪）；2d 只裁剪图像并
+// 丢弃点云；3d 要求栅格点云。3D 裁剪时每个裁剪框携带同一范围内的点云，
+// 世界坐标不变，图像与点云始终一致。实际生效的模式经 crop_mode 输出。
 class DEEPLUX_PLUGIN_API CropImagePlugin : public ModuleBase {
     Q_OBJECT
     Q_PLUGIN_METADATA(IID DEEPLUX_MODULE_INTERFACE_IID FILE "metadata.json")
@@ -42,8 +47,8 @@ public:
 
     bool initialize() override;
     void shutdown() override;
-    // 阶7 批4复核（P1-2）：rectangles 数组参数 PropertyPanel 无法编辑，
-    // 提供独立配置页（JSON 数组编辑，validateParams+setParams 写入）
+    // 阶7 批4复核（P1-2）：高级配置页保留 JSON 数组整表编辑（validateParams+
+    // setParams 写入）；检查器参数区另有逐项直接编辑入口。
     QWidget* createConfigWidget() override;
 
 protected:

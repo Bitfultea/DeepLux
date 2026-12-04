@@ -4,7 +4,7 @@
     "category": "image_processing",
     "version": "1.0.0",
     "author": "DeepLux Team",
-    "description": "旋转矩形数组（1..64 个 [cx,cy,l1,l2,deg]，l1/l2 为半长，旧版 HALCON Length1/Length2 口径）批量裁剪：逐矩形取包含式轴对齐包围盒与图像求交，输出裁剪图组 Table 与计数；outputFirstAsImage 为真时 image 端口输出首个有效裁剪图；全部无交集失败关闭；数组参数经高级配置页编辑（非法编辑阻止弹窗确定）",
+    "description": "旋转矩形数组（1..64 个 [cx,cy,l1,l2,deg]，l1/l2 为半长，旧版 HALCON Length1/Length2 口径）批量裁剪：逐矩形取包含式轴对齐包围盒与图像求交，输出裁剪图组 Table 与计数；outputFirstAsImage 为真时 image 端口输出首个有效裁剪图；全部无交集失败关闭。TIFF 等 2.5D 高度图（图像 + 栅格点云）由 mode 决定点云处理：auto 按输入自动切换 2D/3D，2d 只裁剪图像，3d 要求栅格点云并与图像同步裁剪；实际生效的模式经 crop_mode 输出。矩形数组可在检查器参数区逐项直接编辑，或在主视窗中框选添加",
     "ui": {
         "parameters": {
             "rectangles": {
@@ -12,7 +12,28 @@
                 "label": "矩形数组 [[cx,cy,l1,l2,deg],...]（当前输入图像局部像素中心；l1/l2 为像素半长；deg 为度）",
                 "minItems": 1,
                 "maxItems": 64,
-                "items": {"type": "array", "minItems": 5, "maxItems": 5, "items": {"type": "number"}}
+                "items": {"type": "array", "minItems": 5, "maxItems": 5, "items": {"type": "number"}},
+                "editor": "numberMatrix",
+                "columns": [
+                    {"label": "X", "min": -1000000, "max": 1000000, "step": 1, "decimals": 2, "line": 1},
+                    {"label": "Y", "min": -1000000, "max": 1000000, "step": 1, "decimals": 2, "line": 1},
+                    {"label": "半长1", "min": 0.01, "max": 1000000, "step": 1, "decimals": 2, "line": 2},
+                    {"label": "半长2", "min": 0.01, "max": 1000000, "step": 1, "decimals": 2, "line": 2},
+                    {"label": "角度°", "min": -360, "max": 360, "step": 1, "decimals": 1, "line": 2}
+                ],
+                "viewportPick": {
+                    "label": "在主视窗框选添加矩形",
+                    "hint": "拖动空白处新增矩形；拖动框内移动，拖动角点缩放。2D 为精确像素矩形，3D 为框选范围内栅格像素的轴对齐包围盒。Esc 结束"
+                }
+            },
+            "mode": {
+                "order": 15,
+                "label": "点云模式",
+                "options": [
+                    {"value": "auto", "label": "自动（按输入切换）"},
+                    {"value": "2d", "label": "2D（仅图像）"},
+                    {"value": "3d", "label": "3D（图+点云）"}
+                ]
             },
             "outputFirstAsImage": {
                 "order": 20,
@@ -21,6 +42,7 @@
         },
         "results": {
             "crop_count": {"label": "有效裁剪数", "type": "number", "order": 10},
+            "crop_mode": {"label": "裁剪模式", "type": "string", "order": 15},
             "crop_images": {"label": "裁剪图组", "type": "array", "order": 20}
         }
     },

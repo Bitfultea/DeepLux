@@ -5,6 +5,7 @@
 #include <QImage>
 #include <QList>
 #include <QPointF>
+#include <QPolygonF>
 #include <QRectF>
 #include <QString>
 #include <QTransform>
@@ -89,6 +90,18 @@ public:
         return m_measurementLines;
     }
 
+    // 栅格框选：左键在图像上拖出矩形，松开后发出 regionSelected（图像局部像素坐标，
+    // 已夹取到图像范围）；2D 视图下的裁剪矩形输入走这里，不与 ROI/点击拾取混用。
+    void setRegionSelectMode(bool enabled);
+    bool regionSelectMode() const {
+        return m_regionSelectMode;
+    }
+    // 图像局部像素坐标的多边形叠加（裁剪矩形预览）；与测量叠加是独立通道。
+    void setRegionPolygons(const QList<QPolygonF>& polygons);
+    QList<QPolygonF> regionPolygons() const {
+        return m_regionPolygons;
+    }
+
     QPointF widgetToImage(const QPointF& widgetPoint) const;
     QPointF imageToWidget(const QPointF& imagePoint) const;
 
@@ -99,6 +112,8 @@ signals:
     void roiCreated(const RoiData& roi);
     void mouseMoved(const QPointF& imagePoint);
     void imageClicked(const QPointF& imagePoint);
+    void regionSelected(const QRectF& imageRect);
+    void regionEdited(int index, const QPolygonF& imagePolygon);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -111,6 +126,15 @@ protected:
 private:
     void updateTransform();
     QRectF imageRectInWidget() const;
+    QPointF clampedToImage(const QPointF& imagePoint) const;
+    struct RegionHit {
+        int polygonIndex = -1;
+        int vertexIndex = -1;
+    };
+    RegionHit hitTestRegion(const QPointF& widgetPoint) const;
+    void updateRegionCursor(const QPointF& widgetPoint);
+    QPolygonF resizedRegionPolygon(const QPolygonF& polygon, int vertexIndex, const QPointF& imagePoint) const;
+    void resetRegionEdit();
 
     QImage m_image;
     ImageCoordinateProvenance m_coordinateProvenance;
@@ -134,6 +158,18 @@ private:
 
     bool m_isPanning = false;
     QPointF m_panStart;
+
+    bool m_regionSelectMode = false;
+    bool m_regionSelecting = false;
+    bool m_regionAwaitingSecondClick = false; // 单击定第一角后等待第二角
+    QPointF m_regionStart;
+    QPointF m_regionEnd;
+    QPointF m_regionPressPos; // 用于区分单击与拖动（控件坐标）
+    QList<QPolygonF> m_regionPolygons;
+    int m_regionEditIndex = -1;
+    int m_regionEditVertex = -1;
+    QPointF m_regionEditStart;
+    QPolygonF m_regionEditOriginal;
 
     // Click detection for coordinate picking
     QPointF m_clickPressPos;

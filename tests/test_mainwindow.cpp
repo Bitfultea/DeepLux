@@ -1,5 +1,7 @@
 #include "TestPluginRegistry.h"
+#include "core/geometry/MeasurementData.h"
 #include "project_json_test_helpers.h"
+#include "widgets/ToolBox.h"
 
 #include <Eigen/Geometry>
 #include <QAbstractItemModel>
@@ -49,6 +51,7 @@
 #include <QScrollBar>
 #include <QSemaphore>
 #include <QSet>
+#include <QShortcut>
 #include <QSignalSpy>
 #include <QSplitter>
 #include <QStatusBar>
@@ -99,6 +102,7 @@
 #include <cstdlib>
 #include <functional>
 #include <limits>
+#include <opencv2/opencv.hpp>
 #include <plugins/calibration/NPointCalibration/NPointCalibrationPlugin.h>
 #include <plugins/image_processing/CropImage/CropImagePlugin.h>
 #include <thread>
@@ -108,7 +112,9 @@
 #include <ui/dialogs/LoginDialog.h>
 #include <ui/dialogs/SamAnnotatorDialog.h>
 #include <ui/display/3d/CameraController.h>
+#include <ui/display/3d/MeasurementOverlay3DWidget.h>
 #include <ui/display/3d/Viewport3DContent.h>
+#include <ui/display/3d/Viewport3DHost.h>
 #include <ui/display/DisplayManager.h>
 #include <ui/display/ImageRefreshCoalescer.h>
 #include <ui/panels/DataSourcePanel.h>
@@ -892,8 +898,11 @@ private slots:
     void testClearSelectionAndCloseInspectorClearOverlays();
     void testDarkThemeCloseAndDestroyWindowDirectly();
     void testVisibleMainWindowDisconnectsDockCallbacksBeforeDestruction();
+    void testBottomPanelVisibilitySyncDoesNotToggleAction();
+    void testLogDockTopCornersStayContinuousAroundTabs();
     void testPluginConfigDialogRestylesLegacyDarkPlugin();
     void testGrabImageEditorSurvivesCommitSignal();
+    void testCropRegionPickSurvivesViewportDestruction();
     void testQuickAnnotateOpensSamDialogOnMainViewportImage();
     void testQuickAnnotateNativeRealImageShowsMask();
     void testTreeAndCanvasSyncSelection();
@@ -965,6 +974,10 @@ private slots:
     // B5.1：控制流视觉语义断言（分支标签 / 回边标记 / lane 不重叠 / 命中区域不变）
     void testControlFlowBranchLabelsProjectedToCanvas();
     void testControlFlowLoopBackEdgeMarkersUseCanonicalKey();
+    void testFitPlaneResultFromTiffAutoPointCloud();
+    void testToolboxTooltipClearsWhenPluginBecomesAvailable();
+    void testOverlayInsetFollowsViewportToolbar();
+    void testRunButtonStateAndGeometry();
 
 private:
     QTemporaryDir m_appDataDir;
@@ -1009,7 +1022,11 @@ void TestMainWindow::testToolboxDragCarriesCanonicalPluginIds() {
         const QString alias = item->data(0, Qt::UserRole + 1).toString();
         const QString resolvedAlias = plugins.resolveModuleName(alias);
         const PluginInfo info = plugins.pluginInfo(resolvedAlias.isEmpty() ? alias : resolvedAlias);
-        QVERIFY2(!info.id.isEmpty(), qPrintable(item->text(0)));
+        if (info.id.isEmpty()) {
+            QVERIFY(!(item->flags() & Qt::ItemIsDragEnabled));
+            QVERIFY(item->data(0, Qt::UserRole + 2).toString().isEmpty());
+            continue; // Platform-specific camera plugins can be listed without being installed.
+        }
         const QString canonicalName = plugins.resolveModuleName(info.id);
         if (canonicalName.isEmpty()) {
             QVERIFY(!(item->flags() & Qt::ItemIsDragEnabled));
@@ -9909,6 +9926,74 @@ void TestMainWindow::testVisibleMainWindowDisconnectsDockCallbacksBeforeDestruct
     QVERIFY(toolDock->isVisible());
 }
 
+void TestMainWindow::testBottomPanelVisibilitySyncDoesNotToggleAction() {
+    MainWindow window;
+    window.resize(1000, 720);
+    window.show();
+    QCoreApplication::processEvents();
+
+    auto* logDock = window.findChild<QDockWidget*>(QStringLiteral("LogDock"));
+    auto* bottomAction = window.findChild<QAction*>(QStringLiteral("WorkspaceBottomPanelAction"));
+    QVERIFY(logDock != nullptr);
+    QVERIFY(bottomAction != nullptr);
+
+    // 正向前提：初始勾选且可见，否则 toggled 计数为 0 可能只是没走同步路径。
+    logDock->setVisible(true);
+    QCoreApplication::processEvents();
+    QVERIFY2(bottomAction->isChecked(), "bottom panel action must start checked");
+    QVERIFY2(logDock->isVisible(), "bottom panel must start visible");
+
+    QSignalSpy toggledSpy(bottomAction, &QAction::toggled);
+    QVERIFY(toggledSpy.isValid());
+
+    // 模拟窗口隐藏/最小化时 Qt 自动隐藏子控件：visibilityChanged 只允许同步菜单
+    // 勾选状态，不得反向触发 toggled → onToggleBottomPanel → setVisible。
+    logDock->setVisible(false);
+    QCoreApplication::processEvents();
+    QVERIFY2(!bottomAction->isChecked(), "menu must follow hidden dock");
+    QCOMPARE(toggledSpy.count(), 0);
+
+    logDock->setVisible(true);
+    QCoreApplication::processEvents();
+    QVERIFY2(bottomAction->isChecked(), "menu must follow visible dock");
+    QCOMPARE(toggledSpy.count(), 0);
+}
+
+void TestMainWindow::testLogDockTopCornersStayContinuousAroundTabs() {
+    MainWindow window;
+    window.resize(1440, 900);
+    window.show();
+    QCoreApplication::processEvents();
+
+    QDockWidget* logDock = window.findChild<QDockWidget*>(QStringLiteral("LogDock"));
+    QVERIFY(logDock != nullptr);
+    QVERIFY(logDock->isVisible());
+
+    const bool dark = window.styleSheet() == ThemeManager::styleSheet(true);
+    const ThemeTokens tokens = ThemeManager::tokens(dark);
+    const QColor workspace(tokens.workspace);
+    const QColor panel(tokens.panel);
+    const QImage image = logDock->grab().toImage();
+    QVERIFY(!image.isNull());
+
+    const int radius = ThemeManager::layoutMetrics().panelRadius;
+    QVERIFY(image.width() > 2 * radius);
+    QVERIFY(image.height() > radius);
+    // The cutouts expose workspace; pixels just inside them must show the panel rather than the native dock gray.
+    QCOMPARE(image.pixelColor(0, 0), workspace);
+    QCOMPARE(image.pixelColor(image.width() - 1, 0), workspace);
+    QCOMPARE(image.pixelColor(2, radius - 2), panel);
+    QCOMPARE(image.pixelColor(image.width() - 3, radius - 2), panel);
+
+    // The edge can be antialiased by one or two color levels at the corner boundary.
+    const auto withinAntialiasingTolerance = [&workspace](const QColor& color) {
+        return qAbs(color.red() - workspace.red()) <= 2 && qAbs(color.green() - workspace.green()) <= 2 &&
+               qAbs(color.blue() - workspace.blue()) <= 2;
+    };
+    QVERIFY(withinAntialiasingTolerance(image.pixelColor(0, radius / 2)));
+    QVERIFY(withinAntialiasingTolerance(image.pixelColor(image.width() - 1, radius / 2)));
+}
+
 void TestMainWindow::testPluginConfigDialogRestylesLegacyDarkPlugin() {
     QTemporaryDir appDir;
     QVERIFY(appDir.isValid());
@@ -17461,8 +17546,9 @@ void TestMainWindow::testMainWindowLayoutKeepsConfirmedWorkflowTabsAndReadableTh
     QVERIFY2(mainStyle.contains(QStringLiteral("QTabWidget#ProcessTabWidget QTabBar::tab")) &&
                  mainStyle.contains(QStringLiteral("font-size: 14px")),
              "Process tabs should use a more readable workflow tab font size");
-    QVERIFY2(mainStyle.contains(QStringLiteral("QTabWidget#ProcessTabWidget::tab-bar { left: %1px; }")
-                                    .arg(ThemeManager::layoutMetrics().baseSpacing)),
+    const LayoutMetrics layoutMetrics = ThemeManager::layoutMetrics();
+    QVERIFY2(mainStyle.contains(QStringLiteral("QTabWidget#ProcessTabWidget::tab-bar { left: %1px;")
+                                    .arg(layoutMetrics.panelRadius + layoutMetrics.borderWidth)),
              "Process tabs should be inset from the left edge");
     const int processTabTextHeight = processTabs->tabBar()->fontMetrics().height();
     QVERIFY2(processTabs->tabBar()->tabRect(0).height() >= processTabTextHeight + 14,
@@ -18231,8 +18317,9 @@ void TestMainWindow::testMixedDataSourcesKeep2DVisibleAndClearStaleMode() {
     imageItem->setCheckState(0, Qt::Unchecked);
     QTRY_VERIFY(mainViewport->displayMode() == ViewportWidget::DisplayMode::Auto3D);
     QTRY_VERIFY(pointSizeSpinBox->isVisible());
-    QCOMPARE(pointSizeSpinBox->width(), 60);
+    QCOMPARE(pointSizeSpinBox->width(), 76);
     QTRY_COMPARE(pointSizeSpinBox->height(), 28);
+    QCOMPARE(pointSizeSpinBox->suffix(), QStringLiteral(" px"));
     QLineEdit* pointSizeEditor = pointSizeSpinBox->findChild<QLineEdit*>();
     QVERIFY(pointSizeEditor != nullptr);
     QVERIFY2(pointSizeSpinBox->rect().contains(pointSizeEditor->geometry()),
@@ -18283,6 +18370,12 @@ void TestMainWindow::testMixedDataSourcesKeep2DVisibleAndClearStaleMode() {
     QVERIFY(contentInfo->text().isEmpty());
     mainViewport->setDualData(image, cloudData, ViewportWidget::DisplayMode::Auto2D);
     QCOMPARE(contentInfo->text(), QStringLiteral("32 × 24"));
+    auto* metaOverlay = mainViewport->findChild<QLabel*>(QStringLiteral("ViewportMetaOverlay"));
+    QVERIFY(metaOverlay);
+    const QImage updatedImage(64, 48, QImage::Format_RGB32);
+    mainViewport->setDualData(updatedImage, cloudData, ViewportWidget::DisplayMode::Auto3D);
+    QTRY_VERIFY2(metaOverlay->text().contains(QStringLiteral("64 × 48")),
+                 qPrintable(QStringLiteral("meta overlay kept stale dimensions: %1").arg(metaOverlay->text())));
 }
 
 void TestMainWindow::testRenderMenuOnlyShowsModesSupportedByVisibleClouds() {
@@ -20401,6 +20494,168 @@ void TestMainWindow::testOldAdvancedConfigDialogStillUsable() {
     QVERIFY2(spy.count() >= 1, "Advanced config overflow action should emit advancedConfigRequested signal");
 }
 
+void TestMainWindow::testCropRegionPickSurvivesViewportDestruction() {
+    const QString pluginRoot = m_appDataDir.filePath(QStringLiteral("crop-region-test-plugins"));
+    QVERIFY(installRuntimePlugin(pluginRoot, QStringLiteral("GrabImage")));
+    QVERIFY(installRuntimePlugin(pluginRoot, QStringLiteral("ShowImage")));
+    QVERIFY(installRuntimePlugin(pluginRoot, QStringLiteral("CropImage")));
+    PluginManager::instance().addPluginPath(pluginRoot);
+    QPointer<MainWindow> windowGuard;
+    {
+        MainWindow window;
+        windowGuard = &window;
+        window.show();
+        Project* project = ProjectManager::instance().newProject();
+        QVERIFY(project);
+
+        QTemporaryDir imageDir;
+        QVERIFY(imageDir.isValid());
+        const QString imagePath = imageDir.filePath(QStringLiteral("crop-region.tiff"));
+        cv::Mat heightMap(370, 800, CV_32FC1);
+        for (int y = 0; y < heightMap.rows; ++y) {
+            for (int x = 0; x < heightMap.cols; ++x)
+                heightMap.at<float>(y, x) = std::sin(x * 0.025f) + std::cos(y * 0.035f);
+        }
+        QVERIFY(cv::imwrite(imagePath.toStdString(), heightMap));
+
+        auto addRuntimeModule = [&](const QString& id, const QString& pluginName, const QJsonObject& params) {
+            ModuleInstance instance;
+            instance.id = id;
+            instance.moduleId = pluginName;
+            instance.name = id;
+            instance.params = params;
+            project->addModule(instance);
+            auto* module = qobject_cast<ModuleBase*>(PluginManager::instance().createModule(pluginName));
+            if (!module)
+                return false;
+            module->setInstanceName(id);
+            module->setParams(params);
+            if (!module->initialize())
+                return false;
+            window.registerFlowModule(id, module);
+            return project->moduleById(id).has_value();
+        };
+
+        QVERIFY(addRuntimeModule(QStringLiteral("GrabImage"), QStringLiteral("GrabImage"),
+                                 QJsonObject{{QStringLiteral("grabSource"), QStringLiteral("File")},
+                                             {QStringLiteral("filePath"), imagePath}}));
+        QVERIFY(addRuntimeModule(QStringLiteral("ShowImage"), QStringLiteral("ShowImage"), QJsonObject{}));
+        QVERIFY(addRuntimeModule(
+            QStringLiteral("CropImage"), QStringLiteral("CropImage"),
+            QJsonObject{{QStringLiteral("rectangles"), QJsonArray{QJsonArray{320.0, 240.0, 100.0, 100.0, 0.0}}},
+                        {QStringLiteral("outputFirstAsImage"), true}}));
+        QVERIFY(addRuntimeModule(QStringLiteral("ShowImage_1"), QStringLiteral("ShowImage"), QJsonObject{}));
+
+        ModuleConnection connectGrab;
+        connectGrab.fromModuleId = QStringLiteral("GrabImage");
+        connectGrab.toModuleId = QStringLiteral("ShowImage");
+        connectGrab.fromPort = QStringLiteral("image");
+        connectGrab.toPort = QStringLiteral("image");
+        connectGrab.edgeType = QStringLiteral("data");
+        project->addConnection(connectGrab);
+        ModuleConnection connectCrop = connectGrab;
+        connectCrop.fromModuleId = QStringLiteral("ShowImage");
+        connectCrop.toModuleId = QStringLiteral("CropImage");
+        project->addConnection(connectCrop);
+        ModuleConnection connectShowCrop = connectGrab;
+        connectShowCrop.fromModuleId = QStringLiteral("CropImage");
+        connectShowCrop.toModuleId = QStringLiteral("ShowImage_1");
+        project->addConnection(connectShowCrop);
+        QCoreApplication::processEvents();
+
+        auto* displayManager = window.findChild<DisplayManager*>();
+        QVERIFY(displayManager);
+        QCOMPARE(displayManager->viewportCount(), 1);
+        ViewportWidget* viewport = displayManager->allViewports().first();
+        QVERIFY(viewport);
+        window.selectModuleForCapture(QStringLiteral("CropImage"));
+        QCoreApplication::processEvents();
+        QVERIFY(QMetaObject::invokeMethod(&window, "syncModulesToRunEngine", Qt::DirectConnection));
+        QVERIFY(QMetaObject::invokeMethod(&window, "onRunOnce", Qt::DirectConnection));
+        QVERIFY(waitForServiceIdle());
+        QCoreApplication::processEvents();
+        QVERIFY(!RunEngine::instance().isBusy());
+        QVERIFY(viewport->hasCachedImage());
+        QVERIFY(viewport->hasCachedPointCloud());
+        QCoreApplication::processEvents();
+
+        HImageWidget* imageWidget = viewport->imageWidget();
+        QVERIFY(imageWidget);
+        QVERIFY(imageWidget->isVisible());
+        QCOMPARE(imageWidget->currentImage().size(), QSize(800, 370));
+        QCOMPARE(viewport->regionPolygons().size(), 1);
+        auto* cropMeta = viewport->findChild<QLabel*>(QStringLiteral("ViewportMetaOverlay"));
+        QVERIFY(cropMeta);
+        QVERIFY2(cropMeta->text().contains(QStringLiteral("800 × 370")),
+                 qPrintable(QStringLiteral("meta overlay mismatched crop source: %1").arg(cropMeta->text())));
+        const DisplayFrame downstreamFrame = RunEngine::instance().latestDisplayFrame();
+        QCOMPARE(downstreamFrame.moduleId, QStringLiteral("ShowImage_1"));
+        window.renderDisplayFrameForTest(downstreamFrame);
+        QCoreApplication::processEvents();
+        QCOMPARE(imageWidget->currentImage().size(), QSize(800, 370));
+        QCOMPARE(viewport->regionPolygons().size(), 1);
+        auto* pickButton = window.findChild<QPushButton*>(QStringLiteral("ParamViewportPick_rectangles"));
+        QVERIFY(pickButton);
+        QTest::mouseClick(pickButton, Qt::LeftButton);
+        QTest::qWait(40);
+        QVERIFY(viewport->regionSelectMode());
+        QVERIFY(viewport->setDisplayMode(ViewportWidget::DisplayMode::Auto2D));
+        QCoreApplication::processEvents();
+        QVERIFY(imageWidget->hasImage());
+        QVERIFY(imageWidget->isVisible());
+        const QPoint dragStart = imageWidget->imageToWidget(QPointF(100.0, 80.0)).toPoint();
+        const QPoint dragEnd = imageWidget->imageToWidget(QPointF(300.0, 220.0)).toPoint();
+        QTest::mousePress(imageWidget, Qt::LeftButton, Qt::NoModifier, dragStart);
+        QMouseEvent dragMove(QEvent::MouseMove, QPointF(dragEnd), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(imageWidget, &dragMove);
+        QTest::mouseRelease(imageWidget, Qt::LeftButton, Qt::NoModifier, dragEnd);
+        QTest::qWait(40);
+        QCOMPARE(project->moduleById(QStringLiteral("CropImage"))
+                     ->params.value(QStringLiteral("rectangles"))
+                     .toArray()
+                     .size(),
+                 2);
+        QCOMPARE(viewport->regionPolygons().size(), 2);
+        const QPoint editStart = imageWidget->imageToWidget(QPointF(320.0, 240.0)).toPoint();
+        const QPoint editEnd = imageWidget->imageToWidget(QPointF(380.0, 270.0)).toPoint();
+        QTest::mousePress(imageWidget, Qt::LeftButton, Qt::NoModifier, editStart);
+        QMouseEvent editMove(QEvent::MouseMove, QPointF(editEnd), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(imageWidget, &editMove);
+        QTest::mouseRelease(imageWidget, Qt::LeftButton, Qt::NoModifier, editEnd);
+        QTest::qWait(40);
+        const QJsonArray editedRectangles =
+            project->moduleById(QStringLiteral("CropImage"))->params.value(QStringLiteral("rectangles")).toArray();
+        QCOMPARE(editedRectangles.size(), 2);
+        const QJsonArray movedRow = editedRectangles.at(0).toArray();
+        QVERIFY(qAbs(movedRow.at(0).toDouble() - 380.0) < 1.0);
+        QVERIFY(qAbs(movedRow.at(1).toDouble() - 270.0) < 1.0);
+        const QPoint resizeStart = imageWidget->imageToWidget(QPointF(480.0, 170.0)).toPoint();
+        const QPoint resizeEnd = imageWidget->imageToWidget(QPointF(530.0, 170.0)).toPoint();
+        QTest::mousePress(imageWidget, Qt::LeftButton, Qt::NoModifier, resizeStart);
+        QMouseEvent resizeMove(QEvent::MouseMove, QPointF(resizeEnd), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(imageWidget, &resizeMove);
+        QTest::mouseRelease(imageWidget, Qt::LeftButton, Qt::NoModifier, resizeEnd);
+        QTest::qWait(40);
+        const QJsonArray resizedRectangles =
+            project->moduleById(QStringLiteral("CropImage"))->params.value(QStringLiteral("rectangles")).toArray();
+        const QJsonArray resizedRow = resizedRectangles.at(0).toArray();
+        QVERIFY(qAbs(resizedRow.at(2).toDouble() - 125.0) < 1.0);
+        QVERIFY(qAbs(resizedRow.at(3).toDouble() - 100.0) < 1.0);
+        QShortcut* escapeShortcut = nullptr;
+        for (QShortcut* shortcut : viewport->findChildren<QShortcut*>()) {
+            if (shortcut->key() == QKeySequence(Qt::Key_Escape)) {
+                escapeShortcut = shortcut;
+                break;
+            }
+        }
+        QVERIFY(escapeShortcut);
+        emit escapeShortcut->activated();
+        QCoreApplication::processEvents();
+        QVERIFY(!viewport->regionSelectMode());
+    }
+    QVERIFY(windowGuard.isNull());
+}
+
 // 阶7 批4复核四轮（P2 完整回归）：从 MainWindow 真实打开 CropImage 高级配置弹窗——
 // 非法编辑毒化草稿后，外层"确定"（validateParams(草稿参数)）必须阻止关闭；
 // 合法恢复后"确定"提交成功，参数经 undo 命令写入运行模块
@@ -21221,6 +21476,177 @@ void TestMainWindow::testControlFlowLoopBackEdgeMarkersUseCanonicalKey() {
     canvas.applyControlFlowVisuals(invalidPlan);
     QVERIFY(!backItem->isLoopBackEdge());
     QVERIFY(canvas.nodeItem(QStringLiteral("body"))->branchLabel().isEmpty());
+}
+
+// TIFF 由 GrabImage 自带点云（TiffLoader），无需 3DPreProcessing。用户 12:02 的流程就是这条。
+void TestMainWindow::testFitPlaneResultFromTiffAutoPointCloud() {
+    QTemporaryDir appDir;
+    QVERIFY(appDir.isValid());
+    qputenv("DEEPLUX_APP_DATA_DIR", appDir.path().toLocal8Bit());
+    const QString pluginRoot = QDir(appDir.path()).filePath(QStringLiteral("plugins"));
+    QVERIFY(installRuntimePlugin(pluginRoot, QStringLiteral("GrabImage")));
+    QVERIFY(installRuntimePlugin(pluginRoot, QStringLiteral("FitPlane")));
+    QVERIFY(installRuntimePlugin(pluginRoot, QStringLiteral("ShowImage")));
+
+    // 32 位浮点单通道 TIFF（与用户文件一致的 type=5），z 随 x 线性增大
+    const QString heightPath = QDir(appDir.path()).filePath(QStringLiteral("auto_cloud.tiff"));
+    cv::Mat height(240, 320, CV_32F);
+    for (int y = 0; y < height.rows; ++y) {
+        float* row = height.ptr<float>(y);
+        for (int x = 0; x < height.cols; ++x)
+            row[x] = 1000.0f + 10.0f * static_cast<float>(x);
+    }
+    QVERIFY(cv::imwrite(heightPath.toStdString(), height));
+
+    MainWindow window;
+    window.resize(1000, 720);
+    window.show();
+    QCoreApplication::processEvents();
+    QTRY_VERIFY(PluginManager::instance().isPluginLoaded(QStringLiteral("GrabImage")));
+    QTRY_VERIFY(PluginManager::instance().isPluginLoaded(QStringLiteral("FitPlane")));
+    QTRY_VERIFY(PluginManager::instance().isPluginLoaded(QStringLiteral("ShowImage")));
+
+    Project* project = ProjectManager::instance().newProject();
+    QVERIFY(project != nullptr);
+
+    ModuleInstance grab;
+    grab.id = QStringLiteral("grab_tiff");
+    grab.moduleId = QStringLiteral("GrabImage");
+    grab.params["grabSource"] = QStringLiteral("Path");
+    grab.params["filePath"] = heightPath;
+    project->addModule(grab);
+
+    ModuleInstance fitPlane;
+    fitPlane.id = QStringLiteral("fit_tiff");
+    fitPlane.moduleId = QStringLiteral("FitPlane");
+    project->addModule(fitPlane);
+    project->addConnection(b3DataEdge(grab.id, fitPlane.id));
+    addShowImageModule(*project, QStringLiteral("show_tiff"), fitPlane.id);
+    QCoreApplication::processEvents();
+
+    ViewportWidget* viewport = window.findChild<ViewportWidget*>();
+    QVERIFY(viewport != nullptr);
+    QToolButton* runButton = window.findChild<QToolButton*>(QStringLiteral("FlowRunButton"));
+    QVERIFY(runButton != nullptr);
+    bool runFinished = false;
+    const QMetaObject::Connection runConnection = connect(&RunEngine::instance(), &RunEngine::runFinished, &window,
+                                                          [&](const RunResult&) { runFinished = true; });
+    QTest::mouseClick(runButton, Qt::LeftButton);
+    QTRY_VERIFY(runFinished);
+    disconnect(runConnection);
+
+    const ImageData fitOut = RunEngine::instance().moduleOutput(fitPlane.id);
+    QVERIFY2(fitOut.hasData("plane"), "fit_tiff must produce a plane");
+    // GrabImage 必须为 TIFF 附带点云，否则这条流程不会切到 3D
+    const ImageData grabOut = RunEngine::instance().moduleOutput(grab.id);
+    QVERIFY2(MeasurementData::pointCloud(grabOut, nullptr).has_value(),
+             "TIFF import must attach a point cloud automatically");
+    QTRY_VERIFY_WITH_TIMEOUT(viewport->viewport3D() != nullptr, 5000);
+    Viewport3DContent* content3D = viewport->viewport3D();
+    // 面片显示：A/B/C 三点改为覆盖点云范围的半透明矩形面片（单个四边形）
+    QTRY_VERIFY_WITH_TIMEOUT(content3D->measurementPoints3D().isEmpty() && content3D->measurementLines3D().isEmpty() &&
+                                 content3D->measurementFaces3D().size() == 1,
+                             5000);
+    const QVariantList plane = fitOut.data("plane").toList();
+    QCOMPARE(plane.size(), 9);
+    // 用 plane 三点求法向，验证面片顶点都落在拟合平面上
+    const Eigen::Vector3d pa(plane.at(0).toDouble(), plane.at(1).toDouble(), plane.at(2).toDouble());
+    const Eigen::Vector3d pb(plane.at(3).toDouble(), plane.at(4).toDouble(), plane.at(5).toDouble());
+    const Eigen::Vector3d pc(plane.at(6).toDouble(), plane.at(7).toDouble(), plane.at(8).toDouble());
+    const Eigen::Vector3d va = pb - pa;
+    const Eigen::Vector3d vb = pc - pa;
+    // 手写叉积：测试二进制不保证链接 Eigen/Geometry 表达式模板
+    const Eigen::Vector3d normal(va.y() * vb.z() - va.z() * vb.y(), va.z() * vb.x() - va.x() * vb.z(),
+                                 va.x() * vb.y() - va.y() * vb.x());
+    QVERIFY2(std::abs(normal.z()) > 1e-9, "fitted plane must not be vertical");
+    const double planeD = -normal.dot(pa);
+    const MeasurementOverlayFace3D face = content3D->measurementFaces3D().first();
+    QCOMPARE(face.vertices.size(), 4);
+    QVERIFY2(face.fillColor.alpha() > 0 && face.fillColor.alpha() < 255, "fit face must be semi-transparent");
+    for (const Eigen::Vector3d& p : face.vertices) {
+        const double expectedZ = -(normal.x() * p.x() + normal.y() * p.y() + planeD) / normal.z();
+        QVERIFY2(std::abs(p.z() - expectedZ) < 1e-4, "face vertex must lie on the fitted plane");
+    }
+    QVERIFY2(content3D->measurementInfoPanel().join(QLatin1Char('\n')).contains(QStringLiteral("平面拟合")),
+             "fit result must reach the info panel without 3DPreProcessing");
+}
+
+void TestMainWindow::testToolboxTooltipClearsWhenPluginBecomesAvailable() {
+    // 插件在工具箱建立后才完成注册时，drag 标志会被 pluginLoaded 修复，
+    // 但 tooltip 若不清空，界面仍显示“该插件不可加入流程”。
+    PluginManager::instance().initialize();
+    ToolBox box;
+    box.addModule(QStringLiteral("3d"), QStringLiteral("LoadPointCloud"), QStringLiteral("加载点云"));
+    QTreeWidgetItem* item = nullptr;
+    for (QTreeWidgetItemIterator it(box.treeWidget()); *it; ++it) {
+        if ((*it)->data(0, Qt::UserRole + 1).toString() == QLatin1String("LoadPointCloud")) {
+            item = *it;
+            break;
+        }
+    }
+    QVERIFY(item != nullptr);
+    // 显式复现工具箱构造早于插件注册时的状态，避免测试间插件状态影响前置条件。
+    item->setFlags(item->flags() & ~Qt::ItemIsDragEnabled);
+    item->setToolTip(0, QStringLiteral("该插件不可加入流程"));
+    QVERIFY(!(item->flags() & Qt::ItemIsDragEnabled));
+
+    emit PluginManager::instance().pluginLoaded(QStringLiteral("LoadPointCloud"));
+
+    QVERIFY2(item->flags() & Qt::ItemIsDragEnabled, "plugin registration must re-enable dragging");
+    QVERIFY2(!item->toolTip(0).contains(QStringLiteral("不可加入")),
+             "stale 'cannot join flow' tooltip must be cleared");
+}
+
+void TestMainWindow::testOverlayInsetFollowsViewportToolbar() {
+    MainWindow window;
+    window.resize(900, 650);
+    window.show();
+    QCoreApplication::processEvents();
+    ViewportWidget* viewport = window.findChild<ViewportWidget*>();
+    QVERIFY(viewport != nullptr);
+    viewport->ensure3DContent();
+    Viewport3DContent* content = viewport->viewport3D();
+    QVERIFY(content != nullptr);
+    const OverlayProjectionState state = content->overlayProjectionState();
+    QVERIFY2(state.topInset > 0, "floating toolbar height must be reserved for the info panel");
+    QVERIFY2(state.topInset < 100, "toolbar inset must be a small top strip, not the whole viewport");
+}
+
+void TestMainWindow::testRunButtonStateAndGeometry() {
+    MainWindow window;
+    window.resize(1200, 800);
+    window.show();
+    QCoreApplication::processEvents();
+
+    auto* toolbar = window.findChild<QToolBar*>(QStringLiteral("MainToolBar"));
+    auto* run = window.findChild<QToolButton*>(QStringLiteral("RunOnceButton"));
+    auto* step = window.findChild<QToolButton*>(QStringLiteral("RunStepButton"));
+    auto* cycle = window.findChild<QToolButton*>(QStringLiteral("RunCycleButton"));
+    QVERIFY(toolbar && run && step && cycle);
+    QVERIFY2(toolbar->height() - run->geometry().bottom() >= 4, "run button must leave a bottom gap in the toolbar");
+
+    QCOMPARE(step->property("runState").toString(), QStringLiteral("idle"));
+    QCOMPARE(cycle->property("runState").toString(), QStringLiteral("idle"));
+    QVERIFY(QMetaObject::invokeMethod(&window, "setUiRunningState", Qt::DirectConnection, Q_ARG(bool, true),
+                                      Q_ARG(bool, true)));
+    QCOMPARE(cycle->property("runState").toString(), QStringLiteral("active"));
+    QCOMPARE(step->property("runState").toString(), QStringLiteral("idle"));
+    QVERIFY(QMetaObject::invokeMethod(&window, "setUiRunningState", Qt::DirectConnection, Q_ARG(bool, false),
+                                      Q_ARG(bool, false)));
+    QCOMPARE(cycle->property("runState").toString(), QStringLiteral("idle"));
+
+    QVERIFY(QMetaObject::invokeMethod(&window, "setUiRunningState", Qt::DirectConnection, Q_ARG(bool, true),
+                                      Q_ARG(bool, false)));
+    QVERIFY(QMetaObject::invokeMethod(&window, "setStepMode", Qt::DirectConnection, Q_ARG(bool, true)));
+    QCOMPARE(step->property("runState").toString(), QStringLiteral("active"));
+    QCOMPARE(cycle->property("runState").toString(), QStringLiteral("idle"));
+    QVERIFY(QMetaObject::invokeMethod(&window, "setStepMode", Qt::DirectConnection, Q_ARG(bool, false)));
+    QCOMPARE(step->property("runState").toString(), QStringLiteral("idle"));
+
+    QVERIFY2(window.styleSheet().contains(QStringLiteral("RunStepButton[runState=\"active\"]")),
+             "active step button must have a dark highlight style");
+    QVERIFY2(window.styleSheet().contains(QStringLiteral("RunCycleButton[runState=\"active\"]")),
+             "active cycle button must have a dark highlight style");
 }
 
 int main(int argc, char* argv[]) {

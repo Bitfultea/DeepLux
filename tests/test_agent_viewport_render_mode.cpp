@@ -1,16 +1,22 @@
 #include <QAction>
+#include <QDoubleSpinBox>
 #include <QFile>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QPointer>
 #include <QTemporaryDir>
+#include <QToolBar>
+#include <QToolButton>
 #include <QtTest/QtTest>
+#include <algorithm>
 #include <core/agent/AgentController.h>
 #include <core/agent/ToolSchema.h>
 #include <core/display/DisplayData.h>
+#include <core/geometry/MeasurementData.h>
 #include <core/manager/ProjectManager.h>
 #include <core/model/DataSource.h>
+#include <core/model/ImageData.h>
 #include <core/model/Project.h>
 #include <memory>
 #include <thread>
@@ -34,6 +40,114 @@ private slots:
         qputenv("DEEPLUX_APP_DATA_DIR", QFile::encodeName(m_appDataDir->path()));
         ToolSchema::instance().registerDefaultTools();
         ProjectManager::instance().closeProject();
+    }
+
+    // 回归：渲染模式菜单只跟着合并器一条显示路径刷新。选中节点回显模块输出走 displayImage，
+    // 2.5D 图像已经以 2D/3D 双数据显示在视口里，「视图」菜单里的「高度」等选项却一直不出现。
+    void testRenderModeFollowsModuleOutputShownOnDemand() {
+        MainWindow window;
+        window.show();
+        auto* displayManager = window.findChild<DisplayManager*>();
+        QVERIFY(displayManager);
+        ViewportWidget* primary = displayManager->allViewports().constFirst();
+        QVERIFY(primary);
+        auto renderAction = [&window](int index) {
+            return window.findChild<QAction*>(QStringLiteral("RenderModeAction%1").arg(index));
+        };
+        for (int i = 0; i < 6; ++i)
+            QVERIFY(renderAction(i));
+        QVERIFY(!primary->hasCachedPointCloud());
+        QVERIFY(!renderAction(2)->isVisible());
+
+        ImageData dual(QImage(16, 12, QImage::Format_RGB32));
+        PointCloudData cloud;
+        cloud.points = {{0.0, 0.0, 0.0}, {1.0, 0.0, 0.5}, {0.0, 1.0, 1.0}};
+        MeasurementData::setPointCloud(dual, cloud);
+        QVERIFY(QMetaObject::invokeMethod(&window, "displayImage", Qt::DirectConnection, Q_ARG(ImageData, dual),
+                                          Q_ARG(QString, QString()), Q_ARG(QString, QStringLiteral("grab_1")),
+                                          Q_ARG(int, 0)));
+        QVERIFY(primary->hasCachedPointCloud());
+        QVERIFY(renderAction(2)->isVisible());
+        QVERIFY(renderAction(2)->isEnabled());
+        QVERIFY(renderAction(0)->isVisible());
+        QVERIFY(!renderAction(1)->isVisible());
+        QVERIFY(!renderAction(4)->isVisible());
+
+        // 视口浮条上的「着色」按钮复用视图菜单的同一组动作：两边勾选与可用状态一致。
+        auto* colorModeButton = primary->findChild<QToolButton*>(QStringLiteral("ViewportColorModeButton"));
+        QVERIFY(colorModeButton);
+        QVERIFY(colorModeButton->menu());
+        QCOMPARE(colorModeButton->menu()->actions().count(), 6);
+        QVERIFY(colorModeButton->menu()->actions().contains(renderAction(2)));
+        colorModeButton->menu()->actions().at(2)->trigger();
+        QCOMPARE(primary->renderMode(), 2);
+        QVERIFY(renderAction(2)->isChecked());
+        QCOMPARE(colorModeButton->text(), QStringLiteral("高度"));
+        QVERIFY(primary->setDisplayMode(ViewportWidget::DisplayMode::Auto3D));
+        QTRY_VERIFY(colorModeButton->isVisible());
+        renderAction(2)->trigger();
+        QCOMPARE(primary->viewport3D()->renderMode(), ColorMode::Height);
+
+        window.resize(1000, 700);
+        QTest::qWait(80);
+        auto* toolbar = primary->findChild<QToolBar*>(QStringLiteral("ViewportToolBar"));
+        QVERIFY(toolbar);
+        QList<QWidget*> visibleControls;
+        for (QAction* action : toolbar->actions()) {
+            if (action && action->isSeparator())
+                continue;
+            QWidget* control = action && action->isVisible() ? toolbar->widgetForAction(action) : nullptr;
+            if (control && control->isVisible())
+                visibleControls.append(control);
+        }
+        std::sort(visibleControls.begin(), visibleControls.end(),
+                  [](const QWidget* left, const QWidget* right) { return left->x() < right->x(); });
+        QVERIFY(visibleControls.size() >= 5);
+        for (int index = 0; index < visibleControls.size(); ++index) {
+            const QWidget* control = visibleControls.at(index);
+            QVERIFY2(
+                toolbar->contentsRect().contains(visibleControls.at(index)->geometry()),
+                qPrintable(
+                    QStringLiteral("toolbar control is clipped: %1").arg(visibleControls.at(index)->objectName())));
+            if (control->property("viewportTextButton").toBool()) {
+                QVERIFY2(control->width() >= control->minimumSizeHint().width(),
+                         qPrintable(QStringLiteral("toolbar text control is narrower than its minimum: %1 (%2 < %3)")
+                                        .arg(control->objectName())
+                                        .arg(control->width())
+                                        .arg(control->minimumSizeHint().width())));
+            }
+            if (index > 0) {
+                const QWidget* previous = visibleControls.at(index - 1);
+                const QWidget* current = visibleControls.at(index);
+                QVERIFY2(!previous->geometry().intersects(current->geometry()),
+                         qPrintable(QStringLiteral("toolbar controls overlap: %1 / %2")
+                                        .arg(previous->objectName(), current->objectName())));
+                QVERIFY2(current->x() - previous->geometry().right() - 1 <= 12,
+                         qPrintable(QStringLiteral("toolbar wastes space between: %1 / %2")
+                                        .arg(previous->objectName(), current->objectName())));
+            }
+        }
+        auto* pointSizeSpin = primary->findChild<QDoubleSpinBox*>(QStringLiteral("ViewportPointSizeSpinBox"));
+        QVERIFY(pointSizeSpin);
+        QWidget* pointSizeControl = pointSizeSpin;
+        while (pointSizeControl && pointSizeControl->parentWidget() != toolbar)
+            pointSizeControl = pointSizeControl->parentWidget();
+        QVERIFY(pointSizeControl);
+        const int pointSizeIndex = visibleControls.indexOf(pointSizeControl);
+        QVERIFY(pointSizeIndex >= 0 && pointSizeIndex + 1 < visibleControls.size());
+        const QRect spinRect(pointSizeSpin->mapTo(toolbar, QPoint(0, 0)), pointSizeSpin->size());
+        QVERIFY2(visibleControls.at(pointSizeIndex + 1)->x() - spinRect.right() - 1 <= 12,
+                 "point-size control must not leave a blank strip before the next action");
+
+        // 换成没有点云的图像后，点云着色入口随之收起。
+        ImageData plain(QImage(8, 8, QImage::Format_RGB32));
+        QVERIFY(QMetaObject::invokeMethod(&window, "displayImage", Qt::DirectConnection, Q_ARG(ImageData, plain),
+                                          Q_ARG(QString, QString()), Q_ARG(QString, QStringLiteral("cam_1")),
+                                          Q_ARG(int, 0)));
+        QVERIFY(!primary->hasCachedPointCloud());
+        QVERIFY(!renderAction(2)->isVisible());
+        QVERIFY(!renderAction(0)->isVisible());
+        QTRY_VERIFY(colorModeButton->isHidden());
     }
 
     void testRequiresGuiWithoutWindow() {

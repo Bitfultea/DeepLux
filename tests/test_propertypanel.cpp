@@ -6,7 +6,9 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMetaObject>
+#include <QPushButton>
 #include <QSignalSpy>
+#include <QToolButton>
 #include <QtTest/QtTest>
 #include <core/base/ModuleBase.h>
 #include <core/manager/PluginManager.h>
@@ -178,6 +180,37 @@ private:
     PluginInfo m_info;
 };
 
+class PropertyPanelMatrixModule : public ModuleBase {
+    Q_OBJECT
+
+public:
+    PropertyPanelMatrixModule() {
+        m_moduleId = QStringLiteral("matrix-test");
+        m_name = QStringLiteral("Matrix Test");
+        m_category = QStringLiteral("test");
+        m_params = QJsonObject{{QStringLiteral("rectangles"), QJsonArray{QJsonArray{10.0, 20.0, 5.0, 6.0, 0.0}}}};
+        m_defaultParams = m_params;
+    }
+
+    bool validateParams(const QJsonObject& params, QString& error) const override {
+        if (params.value(QStringLiteral("rectangles")).toArray().size() > 2) {
+            error = QStringLiteral("最多两行");
+            return false;
+        }
+        return ModuleBase::validateParams(params, error);
+    }
+
+protected:
+    bool process(const ImageData& input, ImageData& output) override {
+        Q_UNUSED(input)
+        Q_UNUSED(output)
+        return true;
+    }
+    QWidget* createConfigWidget() override {
+        return nullptr;
+    }
+};
+
 // Helper: trigger editingFinished on a widget that supports it
 static void triggerEditingFinished(QWidget* widget) {
     if (auto* edit = qobject_cast<QLineEdit*>(widget)) {
@@ -200,10 +233,12 @@ private slots:
     void testInstanceIdOverridesModuleIdInParamSignals();
     void testSettingModuleTwiceReplacesPreviousParamGroups();
     void testMetadataLabelDisplayed();
-    void testLongFallbackLabelIsElidedWithTooltip();
+    void testLongFallbackLabelWrapsAboveField();
     void testRangeAndUnitAppliedToSpinBox();
     void testValidationFailureKeepsOldValue();
     void testEditingFinishedCommitsOnce();
+    void testNumberMatrixEditsAndViewportPickSignal();
+    void testLongLabelAndOptionsUseFullWidthRow();
 };
 
 void TestPropertyPanel::testEditingTextParamUpdatesModuleAndEmitsSignal() {
@@ -445,7 +480,7 @@ void TestPropertyPanel::testMetadataLabelDisplayed() {
     QVERIFY2(foundThreshold, "Metadata label '阈值' should be displayed");
 }
 
-void TestPropertyPanel::testLongFallbackLabelIsElidedWithTooltip() {
+void TestPropertyPanel::testLongFallbackLabelWrapsAboveField() {
     PropertyPanel panel;
     PropertyPanelTestModule module;
     module.addLongParamName();
@@ -460,9 +495,10 @@ void TestPropertyPanel::testLongFallbackLabelIsElidedWithTooltip() {
     }
 
     QVERIFY(longLabel != nullptr);
-    QVERIFY(!longLabel->wordWrap());
-    QVERIFY(longLabel->text() != longLabel->toolTip());
-    QCOMPARE(longLabel->width(), 104);
+    // 窄检查器里长说明不再被省略号截断：整行显示 + 自动换行 + 完整文本。
+    QVERIFY(longLabel->wordWrap());
+    QCOMPARE(longLabel->text(), longLabel->toolTip());
+    QVERIFY(longLabel->width() > 104);
 }
 
 void TestPropertyPanel::testRangeAndUnitAppliedToSpinBox() {
@@ -542,6 +578,122 @@ void TestPropertyPanel::testEditingFinishedCommitsOnce() {
     const QList<QVariant> lastSignal = spy.takeLast();
     QCOMPARE(lastSignal.at(1).toString(), QString("textParam"));
     QCOMPARE(lastSignal.at(2).toString(), QString("new_value"));
+}
+
+void TestPropertyPanel::testNumberMatrixEditsAndViewportPickSignal() {
+    PropertyPanel panel;
+    PropertyPanelMatrixModule module;
+    QSignalSpy spy(&panel, &PropertyPanel::paramsChanged);
+    QSignalSpy pickSpy(&panel, &PropertyPanel::viewportInputRequested);
+
+    PluginInfo info;
+    QJsonObject rectMeta;
+    rectMeta[QStringLiteral("label")] = QStringLiteral("矩形数组");
+    rectMeta[QStringLiteral("editor")] = QStringLiteral("numberMatrix");
+    rectMeta[QStringLiteral("minItems")] = 1;
+    rectMeta[QStringLiteral("maxItems")] = 3;
+    rectMeta[QStringLiteral("columns")] = QJsonArray{
+        QJsonObject{{QStringLiteral("label"), QStringLiteral("cx")},
+                    {QStringLiteral("line"), 1},
+                    {QStringLiteral("min"), -1000},
+                    {QStringLiteral("max"), 1000}},
+        QJsonObject{{QStringLiteral("label"), QStringLiteral("cy")},
+                    {QStringLiteral("line"), 1},
+                    {QStringLiteral("min"), -1000},
+                    {QStringLiteral("max"), 1000}},
+        QJsonObject{{QStringLiteral("label"), QStringLiteral("l1")}, {QStringLiteral("line"), 2}},
+        QJsonObject{{QStringLiteral("label"), QStringLiteral("l2")}, {QStringLiteral("line"), 2}},
+        QJsonObject{{QStringLiteral("label"), QStringLiteral("deg")}, {QStringLiteral("line"), 2}},
+    };
+    rectMeta[QStringLiteral("viewportPick")] =
+        QJsonObject{{QStringLiteral("label"), QStringLiteral("在主视窗中框选添加矩形")},
+                    {QStringLiteral("hint"), QStringLiteral("拖拽添加矩形")}};
+    QJsonObject uiObj;
+    uiObj[QStringLiteral("parameters")] = QJsonObject{{QStringLiteral("rectangles"), rectMeta}};
+    info.ui = uiObj;
+
+    panel.setPluginInfo(info);
+    panel.setModule(&module, QStringLiteral("crop-instance-1"));
+
+    auto* cell = panel.findChild<QDoubleSpinBox*>(QStringLiteral("NumberMatrixCell_0_0"));
+    QVERIFY(cell != nullptr);
+    QCOMPARE(cell->value(), 10.0);
+    cell->setValue(33.0);
+    triggerEditingFinished(cell);
+    QVERIFY(spy.count() >= 1);
+    const QList<QVariant> committed = spy.takeLast();
+    QCOMPARE(committed.at(0).toString(), QStringLiteral("crop-instance-1"));
+    QCOMPARE(committed.at(1).toString(), QStringLiteral("rectangles"));
+    const QVariantList rows = committed.at(2).toList();
+    QCOMPARE(rows.size(), 1);
+    QCOMPARE(rows.first().toList().size(), 5);
+    QCOMPARE(rows.first().toList().first().toDouble(), 33.0);
+
+    // 添加一行走同一提交入口。PropertyPanel 只发信号不改模型，因此把两行写回模块后
+    // 再刷新面板；此时第三次添加会被 validateParams 拒绝，编辑器整表恢复。
+    auto* addButton = panel.findChild<QPushButton*>(QStringLiteral("NumberMatrixAddButton"));
+    QVERIFY(addButton != nullptr);
+    addButton->click();
+    QCOMPARE(spy.count(), 1);
+    module.setParam(QStringLiteral("rectangles"),
+                    QJsonArray{QJsonArray{33.0, 20.0, 5.0, 6.0, 0.0}, QJsonArray{33.0, 20.0, 5.0, 6.0, 0.0}});
+    panel.setModule(&module, QStringLiteral("crop-instance-1"));
+    addButton = panel.findChild<QPushButton*>(QStringLiteral("NumberMatrixAddButton"));
+    QVERIFY(addButton != nullptr);
+    addButton->click();
+    QCOMPARE(spy.count(), 1); // 校验失败不发信号
+    cell = panel.findChild<QDoubleSpinBox*>(QStringLiteral("NumberMatrixCell_0_0"));
+    QVERIFY(cell != nullptr);
+    QCOMPARE(cell->value(), 33.0);
+
+    auto* pickButton = panel.findChild<QPushButton*>(QStringLiteral("ParamViewportPick_rectangles"));
+    QVERIFY(pickButton != nullptr);
+    QCOMPARE(pickButton->text(), QStringLiteral("在主视窗中框选添加矩形"));
+    pickButton->click();
+    QTRY_COMPARE_WITH_TIMEOUT(pickSpy.count(), 1, 1000);
+    QCOMPARE(pickSpy.first().at(0).toString(), QStringLiteral("crop-instance-1"));
+    QCOMPARE(pickSpy.first().at(1).toString(), QStringLiteral("rectangles"));
+}
+
+void TestPropertyPanel::testLongLabelAndOptionsUseFullWidthRow() {
+    PropertyPanel panel;
+    PropertyPanelChoiceModule module;
+    panel.resize(280, 320);
+
+    PluginInfo info;
+    const QString longLabel = QStringLiteral("点云模式（自动按输入切换 2D/3D）");
+    QJsonObject modeMeta;
+    modeMeta[QStringLiteral("label")] = longLabel;
+    modeMeta[QStringLiteral("options")] = QJsonArray{
+        QJsonObject{{QStringLiteral("value"), QStringLiteral("Auto")},
+                    {QStringLiteral("label"), QStringLiteral("AutomaticBilateralFilter")}},
+        QJsonObject{{QStringLiteral("value"), QStringLiteral("Manual")},
+                    {QStringLiteral("label"), QStringLiteral("ManualGaussianBlur")}},
+    };
+    QJsonObject uiObj;
+    uiObj[QStringLiteral("parameters")] = QJsonObject{{QStringLiteral("mode"), modeMeta}};
+    info.ui = uiObj;
+
+    panel.setPluginInfo(info);
+    panel.setModule(&module);
+    panel.show();
+    QCoreApplication::processEvents();
+
+    QLabel* description = nullptr;
+    for (QLabel* label : panel.findChildren<QLabel*>()) {
+        if (label->text() == longLabel) {
+            description = label;
+            break;
+        }
+    }
+    QVERIFY(description != nullptr);
+    QVERIFY(description->wordWrap());
+    QVERIFY(description->width() > 104);
+
+    QComboBox* combo = panel.findChild<QComboBox*>();
+    QVERIFY(combo != nullptr);
+    QVERIFY2(combo->width() > 150,
+             qPrintable(QStringLiteral("long-option combo needs full row width, got %1").arg(combo->width())));
 }
 
 QTEST_MAIN(TestPropertyPanel)

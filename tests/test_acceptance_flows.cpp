@@ -6978,11 +6978,14 @@ void TestAcceptanceFlows::testAgentFitPlaneUsesHeightMapScaledCoordinates() {
     QVERIFY(engine.runOutputSnapshot(runId, fit.id, output, named, ports));
     const QVariantList actual = ports.value(QStringLiteral("plane")).toList();
     QCOMPARE(actual.size(), 9);
+    // fixture 的 provenance 把局部像素平移 (71,43) 到源图，FitPlane 按源图坐标系输出：
+    // 局部 x=2X-71、y=Y/2-43（pixelSizeX=0.5/pixelSizeY=2.0），z=0.25*(3x+4y+10)
+    // ⇒ z=1.5X+0.5Y-93.75，常数项 = 1.5*35.5 + 0.5*86 - 2.5。
     for (int i = 0; i < actual.size(); i += 3) {
         const double x = actual.at(i).toDouble();
         const double y = actual.at(i + 1).toDouble();
         const double z = actual.at(i + 2).toDouble();
-        QVERIFY(std::abs(z - (1.5 * x + 0.5 * y + 2.5)) < 1e-8);
+        QVERIFY(std::abs(z - (1.5 * x + 0.5 * y - 93.75)) < 1e-8);
     }
 
     AgentActor actor;
@@ -6991,7 +6994,7 @@ void TestAcceptanceFlows::testAgentFitPlaneUsesHeightMapScaledCoordinates() {
     QCOMPARE(response.value(QStringLiteral("status")).toString(), QStringLiteral("available"));
     QCOMPARE(response.value(QStringLiteral("type")).toString(), QStringLiteral("Plane3D"));
     QCOMPARE(response.value(QStringLiteral("coordinateSystem")).toString(),
-             QStringLiteral("height_map_local_scaled_xyz"));
+             QStringLiteral("height_map_source_scaled_xyz"));
     QCOMPARE(response.value(QStringLiteral("unitBasis")).toArray(), QJsonArray({"pixelSizeX", "pixelSizeY", "zScale"}));
     const QJsonArray jsonPlane = response.value(QStringLiteral("value")).toArray();
     QCOMPARE(jsonPlane.size(), 9);

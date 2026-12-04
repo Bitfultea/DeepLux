@@ -353,8 +353,15 @@ void TestPluginManager::testSafeModulePluginUnload() {
         QVERIFY(manager.tryUnloadPlugin(pluginName, &error));
     }
 
+    // 相机插件只有在存在真实采集设备时才能加载成功；无 /dev/video* 的容器/CI 环境里
+    // loadPlugin 必然失败，属环境能力缺失而非插件缺陷（fail-closed 政策仍由上方的模块段覆盖）。
+    bool hasCaptureDevice = true;
+#ifdef Q_OS_LINUX
+    hasCaptureDevice =
+        !QDir(QStringLiteral("/dev")).entryList(QStringList{QStringLiteral("video*")}, QDir::System).isEmpty();
+#endif
     const QStringList cameras = manager.availableCameras();
-    if (!cameras.isEmpty()) {
+    if (!cameras.isEmpty() && hasCaptureDevice) {
         const QString cameraName = cameras.first();
         if (!manager.isPluginLoaded(cameraName))
             QVERIFY(manager.loadPlugin(cameraName, 5000));
@@ -369,8 +376,9 @@ void TestPluginManager::testSafeModulePluginUnload() {
         QCOMPARE(CameraManager::instance().plugins(), registeredBefore);
         QCOMPARE(unloadedSpy.count(), 0);
     } else {
-        // Some reduced builds omit camera plugins; the unconditional reason-code assertion above still locks
-        // the fail-closed policy, while Linux/Windows plugin builds exercise manager integration here.
+        // Reduced builds may omit camera plugins, and headless hosts may expose no capture device;
+        // the unconditional reason-code assertion above still locks the fail-closed policy, while
+        // Linux/Windows plugin builds with a device exercise manager integration here.
     }
 }
 

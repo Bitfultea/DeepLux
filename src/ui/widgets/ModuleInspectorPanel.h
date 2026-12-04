@@ -14,8 +14,9 @@
 #include <QToolButton>
 #include <QWidget>
 
-class QGridLayout;
+class QHBoxLayout;
 class QVBoxLayout;
+class QFrame;
 class QScrollArea;
 
 namespace DeepLux {
@@ -144,6 +145,7 @@ public:
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 signals:
     void paramsChanged(const QString& instanceId, const QString& key, const QVariant& value);
@@ -156,6 +158,8 @@ signals:
     void enabledToggled(const QString& instanceId, bool enabled);
     void breakpointToggled(const QString& instanceId, bool breakpoint);
     void noteChanged(const QString& instanceId, const QString& note);
+    // 参数区请求在主视窗中交互输入某个参数（如裁剪矩形框选）
+    void viewportInputRequested(const QString& instanceId, const QString& key);
 
 private slots:
     void onPinToggled(bool checked);
@@ -165,6 +169,7 @@ private slots:
     void onResetClicked();
     void onAdvancedClicked();
     void onParamChanged(const QString& moduleId, const QString& key, const QVariant& value);
+    void onViewportInputRequested(const QString& moduleId, const QString& key);
 
 private:
     void setupUi();
@@ -176,6 +181,13 @@ private:
     void setupEmptyState();
     void updateCollapsedState();
     void updateBottomBarLayout();
+    // 备注输入框按需展开：点「备注」才出现一行编辑框，回车/失焦提交，Esc 放弃。
+    void showNoteEditor();
+    void hideNoteEditor();
+    void commitNoteEditor();
+    // 底栏图标按钮的状态（断点=红点、备注=有内容时高亮）随主题与状态变化。
+    void updateBottomIcons();
+    void updateHeaderLayout();
     void refreshResults(const ImageData& output);
 
     // 标题栏控件
@@ -206,9 +218,14 @@ private:
     QWidget* createResultVerdictRow(const QString& verdict, bool pass);
     void clearResultCards();
 
-    // 底部按钮栏
+    // 底部操作栏：单行「重新运行 / 启用 / 断点 / 备注 / 更多」，放不下才折成真正的两行
     QWidget* m_bottomBar = nullptr;
-    QGridLayout* m_bottomLayout = nullptr;
+    QWidget* m_actionsRow = nullptr;
+    QWidget* m_stateRow = nullptr; // 仅在放不进一行时可见的第二行
+    QFrame* m_noteRow = nullptr;
+    QHBoxLayout* m_bottomLayout = nullptr;
+    QHBoxLayout* m_stateLayout = nullptr;
+    QToolButton* m_noteBtn = nullptr;
     QPushButton* m_rerunBtn = nullptr;
     QToolButton* m_moreBtn = nullptr;
     class QAction* m_advancedAction = nullptr;
@@ -216,7 +233,10 @@ private:
     QToolButton* m_breakpointBtn = nullptr;
     QLineEdit* m_noteEdit = nullptr;
     bool m_runtimeStateUpdating = false;
-    bool m_compactBottomBar = false;
+    bool m_noteCommitting = false;
+    bool m_noteBtnWasOpen = false;
+    QString m_committedNote;
+    bool m_singleRowBottomBar = true;
 
     // 空状态
     QWidget* m_emptyState = nullptr;

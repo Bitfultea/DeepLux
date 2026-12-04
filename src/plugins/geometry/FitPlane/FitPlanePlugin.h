@@ -6,7 +6,8 @@ namespace DeepLux {
 
 // 阶7 批3：平面拟合（0143D 重建）。输入单通道高度图与可选旋转矩形 ROI
 // （中心/长边/短边/角度，两边必须同为 0=全图或同 >0），对有效像素做最小二乘
-// 平面拟合 z = aX+bY+c（X/Y 为 pixelSize 缩放物理坐标，z 乘 zScale）。
+// 平面拟合 z = aX+bY+c（X/Y 为经 ImageCoordinateProvenance 映射回源图后、再乘
+// pixelSize 的物理坐标；裁剪子图的局部原点偏移据此贯通到 Plane3D 输出，z 乘 zScale）。
 // 无效值契约：输入携带的 height_invalid_value（3DPreProcessing 写出）优先于
 // 自身 invalidValue 参数，哨兵按源图存储精度量化（CV_32F 非整数哨兵可精确
 // 匹配，键存在但类型错误或非有限均失败关闭）；TiffLoader 重复极值 NoData

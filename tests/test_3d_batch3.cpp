@@ -10,6 +10,7 @@
 #include "plugins/geometry/FitPlane/FitPlanePlugin.h"
 #include "plugins/geometry/GapMeasure3D/GapMeasure3DPlugin.h"
 #include "plugins/image_processing/PreProcessing3D/PreProcessing3DPlugin.h"
+#include "ui/display/3d/FitResultOverlay.h"
 
 #include <QDir>
 #include <QFile>
@@ -935,6 +936,205 @@ private slots:
                            crLen;
         QVERIFY2(std::abs(std::abs(dot) - 1.0) < 1e-3,
                  qPrintable(QString("normals must be parallel, dot=%1").arg(dot)));
+    }
+
+    // 坐标溯源贯通：上游裁剪把局部原点偏移记入 provenance，Plane3D 必须落在源图
+    // 世界坐标而非裁剪子图的局部原点。撤销该贯通后本用例应在质心断言处变红。
+    void testFitPlanePlane3DUsesSourceCoordinates() {
+        FitPlanePlugin plugin;
+        plugin.setParams(planeParams(0, 0, 0, 0, 0.0, 1.0, 1.0, 1.0, -99999.0));
+        QVERIFY(plugin.initialize());
+
+        ImageData local(makeTiltedPlane(200, 200, 0.1, 0.2, 10.0));
+        ImageData bare;
+        QVERIFY2(plugin.execute(local, bare), "bare fit must succeed");
+
+        // 模拟从 (50,70) 裁出同尺寸子图：像素不变，仅 provenance 记录局部原点偏移
+        ImageData cropped(makeTiltedPlane(200, 200, 0.1, 0.2, 10.0));
+        cropped.offsetCoordinateOrigin(50, 70);
+        QVERIFY2(cropped.hasCoordinateProvenance(), "crop provenance must be present");
+        ImageData shifted;
+        QVERIFY2(plugin.execute(cropped, shifted), "provenance fit must succeed");
+
+        const auto barePlane = MeasurementData::parsePlane3D(bare.data("plane"), nullptr);
+        const auto shiftedPlane = MeasurementData::parsePlane3D(shifted.data("plane"), nullptr);
+        QVERIFY2(barePlane && shiftedPlane, "both outputs must satisfy Plane3D contract");
+
+        // plane 三点 p1/p2 的中点即平面质心 (mx,my)，应精确平移裁剪偏移
+        const double bareCx = (barePlane->p1.x + barePlane->p2.x) / 2.0;
+        const double bareCy = (barePlane->p1.y + barePlane->p2.y) / 2.0;
+        const double shiftedCx = (shiftedPlane->p1.x + shiftedPlane->p2.x) / 2.0;
+        const double shiftedCy = (shiftedPlane->p1.y + shiftedPlane->p2.y) / 2.0;
+        QVERIFY2(std::abs(shiftedCx - (bareCx + 50.0)) < 1e-6,
+                 qPrintable(QString("plane centroid X must shift by crop offset: bare=%1 shifted=%2")
+                                .arg(bareCx, 0, 'f', 3)
+                                .arg(shiftedCx, 0, 'f', 3)));
+        QVERIFY2(std::abs(shiftedCy - (bareCy + 70.0)) < 1e-6,
+                 qPrintable(QString("plane centroid Y must shift by crop offset: bare=%1 shifted=%2")
+                                .arg(bareCy, 0, 'f', 3)
+                                .arg(shiftedCy, 0, 'f', 3)));
+
+        // 平移不改变法向；源平面截距变为 -9（z=0.1(x-50)+0.2(y-70)+10），D=9/|n|
+        QVERIFY2(std::abs(shifted.data("plane_nx").toDouble() - bare.data("plane_nx").toDouble()) < 1e-9,
+                 "crop offset must not change normal X");
+        QVERIFY2(std::abs(shifted.data("plane_ny").toDouble() - bare.data("plane_ny").toDouble()) < 1e-9,
+                 "crop offset must not change normal Y");
+        const double norm = std::sqrt(1.05);
+        QVERIFY2(std::abs(shifted.data("plane_d").toDouble() - (9.0 / norm)) < 1e-2,
+                 qPrintable(QString("D must follow source-plane intercept: %1")
+                                .arg(shifted.data("plane_d").toDouble(), 0, 'f', 4)));
+        QVERIFY2(shifted.data("flatness").toDouble() < 1e-2, "flatness must stay ~0 after provenance shift");
+    }
+
+    // 拟合结果显示为覆盖点云范围的矩形网格（mesh）：范围随点云变化，顶点落在拟合平面上；
+    // 无点云范围时仍保留 A/B/C 三角形，兼容既有调用方。
+    // 上游点云被缩放（LoadPointCloud 把 scale 烘焙进坐标）后，FitPlane 必须采用
+    // 同一尺度，否则平面与点云/裁切框不在同一坐标系。
+    void testFitPlaneAdoptsUpstreamPointScale() {
+        FitPlanePlugin plugin;
+        plugin.setParams(planeParams(0, 0, 0, 0, 0.0, 1.0, 1.0, 1.0, -99999.0));
+        QVERIFY(plugin.initialize());
+
+        ImageData plainInput(makeTiltedPlane(100, 100, 0.1, 0.2, 5.0));
+        ImageData plainOut;
+        QVERIFY2(plugin.execute(plainInput, plainOut), "plain fit must succeed");
+
+        // 模拟上游把点云整体缩放 3 倍：坐标已乘 3，拟合必须跟随同一尺度
+        ImageData scaledInput(makeTiltedPlane(100, 100, 0.1, 0.2, 5.0));
+        scaledInput.setData(QStringLiteral("point_scale_x"), 3.0);
+        scaledInput.setData(QStringLiteral("point_scale_y"), 3.0);
+        scaledInput.setData(QStringLiteral("point_scale_z"), 3.0);
+        ImageData scaledOut;
+        QVERIFY2(plugin.execute(scaledInput, scaledOut), "scaled fit must succeed");
+
+        const auto plainPlane = MeasurementData::parsePlane3D(plainOut.data("plane"), nullptr);
+        const auto scaledPlane = MeasurementData::parsePlane3D(scaledOut.data("plane"), nullptr);
+        QVERIFY2(plainPlane && scaledPlane, "both outputs must satisfy Plane3D contract");
+
+        const double plainCx = (plainPlane->p1.x + plainPlane->p2.x) / 2.0;
+        const double scaledCx = (scaledPlane->p1.x + scaledPlane->p2.x) / 2.0;
+        QVERIFY2(std::abs(scaledCx - plainCx * 3.0) < 1e-6,
+                 qPrintable(QString("plane must follow upstream point scale: plain=%1 scaled=%2")
+                                .arg(plainCx, 0, 'f', 3)
+                                .arg(scaledCx, 0, 'f', 3)));
+        // 均匀放大 3 倍时法向不变，截距随 Z 同倍放大
+        QVERIFY2(std::abs(scaledOut.data("plane_nx").toDouble() - plainOut.data("plane_nx").toDouble()) < 1e-9,
+                 "uniform scale must not change normal X");
+        QVERIFY2(std::abs(scaledOut.data("plane_d").toDouble() - plainOut.data("plane_d").toDouble() * 3.0) < 1e-6,
+                 "plane_d must scale with point scale");
+    }
+
+    // FitPlane 必须发布拟合输入的世界 XY 范围，叠加层据此只覆盖实际拟合区域。
+    void testFitPlanePlaneBoundsCoverInputRegion() {
+        FitPlanePlugin plugin;
+        plugin.setParams(planeParams(0, 0, 0, 0, 0.0, 1.0, 1.0, 1.0, -99999.0));
+        QVERIFY(plugin.initialize());
+
+        ImageData input(makeTiltedPlane(80, 60, 0.1, 0.2, 5.0));
+        ImageData out;
+        QVERIFY2(plugin.execute(input, out), "fit must succeed");
+        QVERIFY2(out.hasData(QStringLiteral("plane_bounds")), "fit must publish its input world XY bounds");
+        const QVariantList bounds = out.data(QStringLiteral("plane_bounds")).toList();
+        QCOMPARE(bounds.size(), 4);
+        QVERIFY2(std::abs(bounds.at(0).toDouble() - 0.0) < 1e-9, "bounds minX");
+        QVERIFY2(std::abs(bounds.at(1).toDouble() - 0.0) < 1e-9, "bounds minY");
+        QVERIFY2(std::abs(bounds.at(2).toDouble() - 80.0) < 1e-9, "bounds maxX");
+        QVERIFY2(std::abs(bounds.at(3).toDouble() - 60.0) < 1e-9, "bounds maxY");
+
+        // 带裁剪溯源时，范围随局部原点偏移到源图坐标
+        ImageData cropped(makeTiltedPlane(80, 60, 0.1, 0.2, 5.0));
+        cropped.offsetCoordinateOrigin(20, 30);
+        ImageData croppedOut;
+        QVERIFY2(plugin.execute(cropped, croppedOut), "cropped fit must succeed");
+        const QVariantList croppedBounds = croppedOut.data(QStringLiteral("plane_bounds")).toList();
+        QCOMPARE(croppedBounds.size(), 4);
+        QVERIFY2(std::abs(croppedBounds.at(0).toDouble() - 20.0) < 1e-9, "cropped bounds minX");
+        QVERIFY2(std::abs(croppedBounds.at(1).toDouble() - 30.0) < 1e-9, "cropped bounds minY");
+        QVERIFY2(std::abs(croppedBounds.at(2).toDouble() - 100.0) < 1e-9, "cropped bounds maxX");
+        QVERIFY2(std::abs(croppedBounds.at(3).toDouble() - 90.0) < 1e-9, "cropped bounds maxY");
+    }
+
+    void testFitResultOverlayMeshFollowsCloudBounds() {
+        FitPlanePlugin plugin;
+        plugin.setParams(planeParams(0, 0, 0, 0, 0.0, 1.0, 1.0, 1.0, -99999.0));
+        QVERIFY(plugin.initialize());
+        ImageData input(makeTiltedPlane(100, 100, 0.1, 0.2, 5.0));
+        ImageData out;
+        QVERIFY2(plugin.execute(input, out), "fit must succeed");
+
+        QVariantMap moduleData;
+        moduleData.insert(QString::fromLatin1(MeasurementKeys::Plane), out.data("plane"));
+
+        const QRectF smallBounds(10.0, 20.0, 40.0, 30.0);
+        const auto small = buildFitResultOverlay(moduleData, smallBounds);
+        QVERIFY2(small.has_value(), "overlay must be built from valid Plane3D");
+        QVERIFY2(small->points.isEmpty(), "face display must not keep A/B/C triangle points");
+        QVERIFY2(small->lines.isEmpty(), "face display must not emit wireframe lines");
+        QVERIFY2(small->faces.size() == 1, "fit result must be a single filled quad face");
+        const MeasurementOverlayFace3D& smallFace = small->faces.first();
+        QVERIFY2(smallFace.vertices.size() == 4, "face must be a quad of 4 world vertices");
+        QVERIFY2(smallFace.fillColor.alpha() > 0 && smallFace.fillColor.alpha() < 255,
+                 "fill must be semi-transparent so the cloud shows through");
+        double minX = std::numeric_limits<double>::infinity();
+        double maxX = -std::numeric_limits<double>::infinity();
+        for (const Eigen::Vector3d& p : smallFace.vertices) {
+            QVERIFY2(p.x() >= smallBounds.left() - 1e-9 && p.x() <= smallBounds.right() + 1e-9,
+                     "face X must stay inside cloud bounds");
+            QVERIFY2(p.y() >= smallBounds.top() - 1e-9 && p.y() <= smallBounds.bottom() + 1e-9,
+                     "face Y must stay inside cloud bounds");
+            QVERIFY2(std::abs(p.z() - (0.1 * p.x() + 0.2 * p.y() + 5.0)) < 1e-4,
+                     "face vertices must lie on the fitted plane");
+            minX = qMin(minX, p.x());
+            maxX = qMax(maxX, p.x());
+        }
+        QVERIFY2(std::abs(minX - smallBounds.left()) < 1e-9, "face must reach cloud left edge");
+        QVERIFY2(std::abs(maxX - smallBounds.right()) < 1e-9, "face must reach cloud right edge");
+
+        // 点云范围变化时面片随之扩展
+        const QRectF largeBounds(-5.0, -10.0, 200.0, 100.0);
+        const auto large = buildFitResultOverlay(moduleData, largeBounds);
+        QVERIFY2(large.has_value(), "overlay with larger bounds must be built");
+        QVERIFY2(large->faces.size() == 1, "larger bounds must still produce a single face");
+        double largeMinX = std::numeric_limits<double>::infinity();
+        double largeMaxX = -std::numeric_limits<double>::infinity();
+        for (const Eigen::Vector3d& p : large->faces.first().vertices) {
+            largeMinX = qMin(largeMinX, p.x());
+            largeMaxX = qMax(largeMaxX, p.x());
+        }
+        QVERIFY2(std::abs(largeMinX - largeBounds.left()) < 1e-9, "face must follow cloud left edge");
+        QVERIFY2(std::abs(largeMaxX - largeBounds.right()) < 1e-9, "face must follow cloud right edge");
+
+        // 无点云包围盒时保留旧的 A/B/C 三角形（无线框面片）
+        const auto legacy = buildFitResultOverlay(moduleData);
+        QVERIFY2(legacy.has_value(), "legacy overlay must still build");
+        QVERIFY2(legacy->points.size() == 3, "legacy path keeps A/B/C triangle points");
+        QVERIFY2(legacy->lines.size() == 3, "legacy path keeps triangle edges");
+        QVERIFY2(legacy->faces.isEmpty(), "legacy path must not emit a filled face");
+    }
+
+    // 视口点云范围可能远大于拟合输入（如视口显示原图、拟合只用了裁剪子图），
+    // 面片必须优先使用 FitPlane 发布的 plane_bounds。
+    void testFitResultOverlayPrefersPlaneBounds() {
+        FitPlanePlugin plugin;
+        plugin.setParams(planeParams(0, 0, 0, 0, 0.0, 1.0, 1.0, 1.0, -99999.0));
+        QVERIFY(plugin.initialize());
+        ImageData input(makeTiltedPlane(100, 100, 0.1, 0.2, 5.0));
+        ImageData out;
+        QVERIFY2(plugin.execute(input, out), "fit must succeed");
+
+        QVariantMap moduleData;
+        moduleData.insert(QString::fromLatin1(MeasurementKeys::Plane), out.data("plane"));
+        moduleData.insert(QStringLiteral("plane_bounds"), out.data("plane_bounds"));
+
+        // 视口范围故意给得更大；面片必须仍落在拟合输入 [0,100]x[0,100] 内
+        const QRectF viewportBounds(-500.0, -500.0, 1000.0, 1000.0);
+        const auto overlay = buildFitResultOverlay(moduleData, viewportBounds);
+        QVERIFY2(overlay.has_value(), "overlay must be built");
+        QVERIFY2(overlay->faces.size() == 1, "one filled face expected");
+        for (const Eigen::Vector3d& p : overlay->faces.first().vertices) {
+            QVERIFY2(p.x() >= -1e-9 && p.x() <= 100.0 + 1e-9, "face must stay in fitted input region (X)");
+            QVERIFY2(p.y() >= -1e-9 && p.y() <= 100.0 + 1e-9, "face must stay in fitted input region (Y)");
+        }
     }
 
     void testFitPlaneValidation() {

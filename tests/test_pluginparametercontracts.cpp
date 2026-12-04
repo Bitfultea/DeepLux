@@ -83,6 +83,7 @@ private slots:
     void testHeightMapRoiMetadataMatchesAgentSchema();
     void testMeasureCirclePixelParametersDescribeInputGrid();
     void testCropImageRoiMetadataSchemaAndGuiDescribePixels();
+    void testNumberMatrixMetadataWellFormed();
 
 private:
     struct PluginEntry {
@@ -1299,6 +1300,43 @@ void TestPluginParameterContracts::testCropImageRoiMetadataSchemaAndGuiDescribeP
         QVERIFY2(guiLabels.contains(fragment), qPrintable(guiLabels));
     QVERIFY(foundFormLabel);
     QVERIFY(guiLabels.contains(QStringLiteral("输入图像局部像素")));
+}
+
+void TestPluginParameterContracts::testNumberMatrixMetadataWellFormed() {
+    // 防止后续插件声明 editor=numberMatrix 却漏掉列定义/范围，导致检查器画出不可读的空表。
+    int checked = 0;
+    for (const PluginEntry& entry : m_entries) {
+        QFile metadataFile(entry.metadataPath);
+        QVERIFY2(metadataFile.open(QIODevice::ReadOnly), qPrintable(entry.metadataPath));
+        const QJsonObject parameters = QJsonDocument::fromJson(metadataFile.readAll())
+                                           .object()
+                                           .value(QStringLiteral("ui"))
+                                           .toObject()
+                                           .value(QStringLiteral("parameters"))
+                                           .toObject();
+        for (auto parameter = parameters.constBegin(); parameter != parameters.constEnd(); ++parameter) {
+            const QJsonObject info = parameter.value().toObject();
+            if (info.value(QStringLiteral("editor")).toString() != QLatin1String("numberMatrix"))
+                continue;
+            ++checked;
+            const QString where = entry.name + QLatin1Char('.') + parameter.key();
+            const QJsonArray columns = info.value(QStringLiteral("columns")).toArray();
+            QVERIFY2(!columns.isEmpty(), qPrintable(where + QStringLiteral(": numberMatrix needs columns")));
+            for (const QJsonValue& value : columns) {
+                const QJsonObject column = value.toObject();
+                QVERIFY2(!column.value(QStringLiteral("label")).toString().isEmpty(),
+                         qPrintable(where + QStringLiteral(": empty column label")));
+                const double minimum = column.value(QStringLiteral("min")).toDouble(-1e9);
+                const double maximum = column.value(QStringLiteral("max")).toDouble(1e9);
+                QVERIFY2(minimum <= maximum, qPrintable(where + QStringLiteral(": min > max")));
+            }
+            const int minimumRows = info.value(QStringLiteral("minItems")).toInt(1);
+            const int maximumRows = info.value(QStringLiteral("maxItems")).toInt(64);
+            QVERIFY2(minimumRows >= 1 && maximumRows >= minimumRows,
+                     qPrintable(where + QStringLiteral(": invalid minItems/maxItems")));
+        }
+    }
+    QVERIFY2(checked > 0, "expected at least one numberMatrix parameter");
 }
 
 QTEST_MAIN(TestPluginParameterContracts)

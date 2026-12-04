@@ -297,6 +297,11 @@ void drawIcon(QPainter& painter, AppIconProvider::Icon icon, qreal scale) {
             line(painter, scale, x1, y1, x2, y2);
         }
         break;
+    case AppIconProvider::Icon::Terminal:
+        // 设计稿 #i-term："M4 17l6-6-6-6 M12 19h8" —— 尖括号 + 下划线光标。
+        chevron(painter, scale, 4, 17, 10, 11, 4, 5);
+        line(painter, scale, 12, 19, 20, 19);
+        break;
     case AppIconProvider::Icon::Agent:
         roundedRect(painter, scale, 5, 7, 14, 10, 3);
         line(painter, scale, 12, 7, 12, 4);
@@ -345,6 +350,20 @@ void drawIcon(QPainter& painter, AppIconProvider::Icon icon, qreal scale) {
         painter.setBrush(painter.pen().color());
         painter.drawEllipse(QPointF(pt(12, 12, scale)), 3 * scale, 3 * scale);
         painter.setBrush(Qt::NoBrush);
+        break;
+    case AppIconProvider::Icon::Breakpoint:
+        // IDE 断点记号：外环 + 中心实点
+        painter.drawEllipse(rect(7, 7, 10, 10, scale));
+        painter.setBrush(painter.pen().color());
+        painter.drawEllipse(QPointF(pt(12, 12, scale)), 2.2 * scale, 2.2 * scale);
+        painter.setBrush(Qt::NoBrush);
+        break;
+    case AppIconProvider::Icon::Note:
+        // 便签：圆角纸面 + 三行字
+        roundedRect(painter, scale, 5, 4, 14, 16, 2);
+        line(painter, scale, 8.5, 9, 15.5, 9);
+        line(painter, scale, 8.5, 12.5, 15.5, 12.5);
+        line(painter, scale, 8.5, 16, 12, 16);
         break;
     }
 }

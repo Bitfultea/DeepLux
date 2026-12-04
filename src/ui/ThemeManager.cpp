@@ -1,5 +1,7 @@
 #include "ThemeManager.h"
 
+#include <QColor>
+
 namespace DeepLux {
 
 LayoutMetrics ThemeManager::layoutMetrics() {
@@ -121,6 +123,15 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
 
     // 所有色值唯一来源：设计稿 v2.5 的 token 真源。
     const ThemeTokens t = ThemeManager::tokens(isDark);
+    // 日志页签选中态：设计稿用 --accent-dim，本机实测与未选中页签的 --raised 对比偏弱，
+    // 这里只把 alpha 略提一档（浅 .10→.16 / 深 .14→.22），描边 .45→.65，仍取自同一 accent。
+    const QColor logAccent(t.accent);
+    QColor logSelBg = logAccent;
+    logSelBg.setAlphaF(isDark ? 0.22 : 0.16);
+    QColor logSelBorder = logAccent;
+    logSelBorder.setAlphaF(0.65);
+    const QString logSelectedBg = logSelBg.name(QColor::HexArgb);
+    const QString logSelectedBorder = logSelBorder.name(QColor::HexArgb);
     const QString onAccent = isDark ? t.page : QStringLiteral("#ffffff");
 
     const QString mainWindowBg = t.page;
@@ -169,7 +180,8 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
     const QString processPanelRightBorder = t.borderSoft;
     const QString imageDisplayBg = t.canvas;
     const QString imageDisplayLeftBorder = t.borderSoft;
-    const QString logDockBorderTop = t.borderSoft;
+    // 与圆角覆盖层使用同一描边色，避免 Dock 顶边和圆角弧线在浅色主题下断成两种近似色。
+    const QString logDockBorderTop = t.border;
     const QString labelFg = t.text1;
     const QString scrollAreaBg = t.panel;
     const QString frameBg = QStringLiteral("transparent");
@@ -243,8 +255,8 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
     s += QString("QToolBar#MainToolBar { min-height: %1; max-height: %1; border-bottom: %2 solid %3; "
                  "padding: 0 8px; spacing: 4px; }")
              .arg(toolbarContentHeight, borderW, toolBarBorder);
-    s += QString("QToolBar QToolButton { background-color: transparent; color: %1; min-height: 34px; "
-                 "padding: 4px 8px; border: 1px solid transparent; border-radius: %2; }")
+    s += QString("QToolBar QToolButton { background-color: transparent; color: %1; min-height: 30px; "
+                 "padding: 2px 8px; border: 1px solid transparent; border-radius: %2; }")
              .arg(toolBtnFg, controlRadius);
     s += QString("QToolBar QToolButton:hover { background-color: %1; border-color: %2; }")
              .arg(toolBtnHoverBg, toolBtnHoverBorder);
@@ -254,7 +266,7 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
              .arg(toolBtnCheckedBg, t.accent, toolBtnCheckedBorder);
     // 设计稿 .tbtn.primary：运行是主操作，用实心运行色把它从一排次要按钮里区分出来。
     s += QString("QToolBar#MainToolBar QToolButton#RunOnceButton { background-color: %1; color: %2; "
-                 "border: %3 solid %1; font-weight: 600; padding: 4px 14px; }")
+                 "border: %3 solid %1; font-weight: 600; padding: 2px 14px; }")
              .arg(t.runBtnBg, t.runBtnFg, borderW);
     s += QString("QToolBar#MainToolBar QToolButton#RunOnceButton:hover { background-color: %1; border-color: %1; }")
              .arg(t.runBtnHover);
@@ -263,6 +275,11 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
     s += QString("QToolBar#MainToolBar QToolButton#RunOnceButton:disabled { background-color: %1; color: %2; "
                  "border-color: %3; }")
              .arg(t.raised, t.text3, t.border);
+    // 运行态按钮：单步瞬时高亮、循环持续高亮，深色底白字与单次运行主操作区分。
+    s += "QToolBar#MainToolBar QToolButton#RunStepButton[runState=\"active\"] { background-color: #0F766E; "
+         "color: #F8FAFC; border-color: #0F766E; font-weight: 600; }";
+    s += "QToolBar#MainToolBar QToolButton#RunCycleButton[runState=\"active\"] { background-color: #1D4ED8; "
+         "color: #F8FAFC; border-color: #1D4ED8; font-weight: 600; }";
     // 设计稿 .runstate：圆角胶囊。高度固定后用一个足够大的半径得到完整半圆两端。
     s += QString("QFrame#RunStateChip { background-color: %1; border: %2 solid %3; border-radius: 13px; "
                  "min-height: 24px; max-height: 24px; }")
@@ -274,12 +291,12 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
     s += QString("QToolBar#ViewportToolBar QToolButton { min-width: %1; max-width: %1; min-height: %1; "
                  "max-height: %1; padding: 0; }")
              .arg(px(m.compactIconButtonSize));
+    s += QString("QToolBar#ViewportToolBar QToolButton[viewportTextButton=\"true\"] { "
+                 "min-width: %1; max-width: 96px; padding: 0 6px; }")
+             .arg(px(m.compactIconButtonSize + 4));
     s += QString("QLabel#ViewportZoomLabel { min-height: %1; max-height: %1; padding: 0 6px; "
                  "background-color: %2; color: %3; border: %4 solid %5; }")
              .arg(px(m.compactIconButtonSize), inputBg, inputFg, borderW, inputBorder);
-    s += QString("QWidget#ViewportPointSizeControl { background-color: transparent; }"
-                 "QLabel#ViewportPointSizeUnit { color: %1; padding: 0; }")
-             .arg(inputFg);
     s += QString("QLabel#ViewportContentInfo { color: %1; font-size: %2; padding-left: 6px; }")
              .arg(inspectorEmptyFg, baseFont);
 
@@ -340,9 +357,14 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
     s += QString("QWidget#ProcessTabContent { background-color: %1; border: none; border-radius: 0; }")
              .arg(processPanelBg);
     s += QString("QWidget#ImageDisplayWidget { background-color: %1; }").arg(imageDisplayBg);
-    s += QString("QDockWidget#LogDock { border-top: %1 solid %2; }").arg(borderW, logDockBorderTop);
-    // 日志页签与流程面板同一口径：设计稿 .log-tabs{padding:0 8px}，页签不贴面板左上角。
-    s += QString("QTabWidget#LogTerminalTabs::tab-bar { left: %1; top: %2; }").arg(tabBarInset, tabBarTopInset);
+    s += QString("QDockWidget#LogDock { background-color: %1; border-top: %2 solid %3; }")
+             .arg(dockBg, borderW, logDockBorderTop);
+    s += QString("QTabWidget#LogTerminalTabs QTabBar::tab:selected { background-color: %1; "
+                 "border-color: %2; color: %3; font-weight: 600; }")
+             .arg(logSelectedBg, logSelectedBorder, t.accent);
+    // 页签条的 9/4px 让位走外层容器（见 MainWindowLayout），不能只挪 ::tab-bar：
+    // 那会让 QStackedWidget 页面区仍按原矩形起算，终端不透明内容压到页签上。
+    // corner widget 覆盖在 QTabWidget 原生右上角区域；显式使用面板色，避免漏出系统默认灰底。
     s += QString("QWidget#LogCornerActions { background-color: %1; }").arg(tabBarBg);
     s += QString("QToolButton#ClearLogButton, QToolButton#CollapseLogButton { background-color: transparent; "
                  "border: none; padding: 4px; }");
@@ -440,12 +462,27 @@ QString buildBaseStyleSheet(bool isDark, const LayoutMetrics& m) {
     s += QString("QLabel#InspectorEmptyLabel { color: %1; font-size: %2; }").arg(inspectorEmptyFg, baseFont);
     s += QString("QWidget#InspectorBottomBar { background-color: %1; border-top: %2 solid %3; }")
              .arg(inspectorPanelBg, borderW, inspectorHeaderBorder);
-    s += QString("QPushButton#InspectorRerunBtn { min-height: %1; padding: 4px 12px; font-weight: 600; }")
+    // 检查器最小宽度 280px 下五个控件必须排成一行（实测合计约 272px）：主按钮左右内边距
+    // 10px、三个图标按钮用与标题栏一致的 28px 紧凑尺寸、间距 3px。改这三项前先核对合计宽度。
+    s += QString("QPushButton#InspectorRerunBtn { min-height: %1; padding: 4px 10px; font-weight: 600; }")
              .arg(px(m.controlHeight));
-    s += QString("QToolButton#InspectorMoreBtn { min-width: %1; max-width: %1; min-height: %1; max-height: %1; "
+    s += QString("QToolButton#InspectorMoreBtn, QToolButton#InspectorBreakpointBtn, QToolButton#InspectorNoteBtn { "
+                 "min-width: %1; max-width: %1; min-height: %1; max-height: %1; "
                  "background-color: transparent; border: %2 solid %3; }")
-             .arg(px(m.controlHeight), borderW, inspectorHeaderBorder);
-    s += QString("QToolButton#InspectorMoreBtn:hover { background-color: %1; }").arg(inspectorTabHoverBg);
+             .arg(px(m.compactIconButtonSize), borderW, inspectorHeaderBorder);
+    s += QString("QToolButton#InspectorMoreBtn:hover, QToolButton#InspectorBreakpointBtn:hover, "
+                 "QToolButton#InspectorNoteBtn:hover { background-color: %1; }")
+             .arg(inspectorTabHoverBg);
+    // 状态开关的选中态：断点/备注用主色描边与浅底，与「更多」这类无状态按钮区分。
+    s += QString("QToolButton#InspectorBreakpointBtn:checked, QToolButton#InspectorNoteBtn:checked { "
+                 "border-color: %1; background-color: %2; }")
+             .arg(t.accentBorder, t.accentDim);
+    // 按需展开的备注编辑行：贴在操作行下方，与操作行同宽。
+    s += QString("QFrame#InspectorNoteRow { background-color: %1; border: %2 solid %3; border-radius: %4; }"
+                 "QLabel#InspectorNoteCaption { color: %5; padding-left: 8px; background: transparent; }"
+                 "QLineEdit#InspectorNoteEdit { background-color: transparent; border: none; "
+                 "padding: 4px 6px 4px 0; }")
+             .arg(t.raised, borderW, t.borderSoft, controlRadius, t.text3);
 
     // 结果读数 / 日志徽标 / 流程节点底色：QSS 能表达的部分统一在此声明。
     s += QString("QLabel#InspectorResultValue { color: %1; font-family: %2; font-size: %3px; font-weight: 600; }")

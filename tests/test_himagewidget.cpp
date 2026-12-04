@@ -1,6 +1,7 @@
 #include <QApplication>
 #include <QLineF>
 #include <QMouseEvent>
+#include <QSignalSpy>
 #include <QWheelEvent>
 #include <QtTest/QtTest>
 #include <cmath>
@@ -19,6 +20,11 @@ private slots:
     void testClickCoordinatesRoundTripAcrossDisplayTransforms();
     void testCancelPendingPanStopsLateMoves();
     void testBackgroundRefreshPreservesPan();
+    void testRegionSelectDragEmitsImageRectAndSuppressesRoi();
+    void testRegionSelectTwoClicksEmitsImageRect();
+    void testRegionSelectMovesAndResizesExistingRegion();
+    void testRegionSelectResizePreservesRotation();
+    void testRegionSelectCursorMatchesCornerDirection();
 };
 
 void TestHImageWidget::testEmptyStatePaintsReadableCenteredHint() {
@@ -218,6 +224,159 @@ void TestHImageWidget::testBackgroundRefreshPreservesPan() {
     QApplication::sendEvent(&widget, &move);
     QCOMPARE(widget.imageToWidget(QPointF(40, 30)), before + QPointF(delta));
     QTest::mouseRelease(&widget, Qt::MiddleButton, Qt::NoModifier, start + delta);
+}
+
+void TestHImageWidget::testRegionSelectDragEmitsImageRectAndSuppressesRoi() {
+    HImageWidget widget;
+    widget.resize(240, 180);
+    widget.setImage(QImage(80, 60, QImage::Format_RGB32));
+    widget.setRoiMode(RoiType::Rectangle1);
+    widget.setRegionSelectMode(true);
+    widget.show();
+    QCoreApplication::processEvents();
+
+    QSignalSpy regionSpy(&widget, &HImageWidget::regionSelected);
+    QSignalSpy clickSpy(&widget, &HImageWidget::imageClicked);
+    int roiCount = 0;
+    connect(&widget, &HImageWidget::roiCreated, &widget, [&](const RoiData&) { ++roiCount; });
+
+    const QPoint start = widget.imageToWidget(QPointF(10, 12)).toPoint();
+    const QPoint end = widget.imageToWidget(QPointF(30, 24)).toPoint();
+    QTest::mousePress(&widget, Qt::LeftButton, Qt::NoModifier, start);
+    // offscreen 下 QTest::mouseMove 不保证把拖动事件投递给鼠标抓取者；
+    // 显式发送带按下状态的 MouseMove，确定性地走真实 mouseMoveEvent 路径。
+    QMouseEvent move(QEvent::MouseMove, QPointF(end), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&widget, &move);
+    QTest::mouseRelease(&widget, Qt::LeftButton, Qt::NoModifier, end);
+
+    QCOMPARE(regionSpy.count(), 1);
+    const QRectF rect = regionSpy.first().first().toRectF();
+    QVERIFY(qAbs(rect.left() - 10.0) < 1.5);
+    QVERIFY(qAbs(rect.top() - 12.0) < 1.5);
+    QVERIFY(qAbs(rect.right() - 30.0) < 1.5);
+    QVERIFY(qAbs(rect.bottom() - 24.0) < 1.5);
+    QCOMPARE(clickSpy.count(), 0);
+    QCOMPARE(roiCount, 0);
+}
+
+void TestHImageWidget::testRegionSelectTwoClicksEmitsImageRect() {
+    HImageWidget widget;
+    widget.resize(240, 180);
+    widget.setImage(QImage(80, 60, QImage::Format_RGB32));
+    widget.setRegionSelectMode(true);
+    widget.show();
+    QCoreApplication::processEvents();
+
+    QSignalSpy regionSpy(&widget, &HImageWidget::regionSelected);
+    const QPoint first = widget.imageToWidget(QPointF(12, 14)).toPoint();
+    const QPoint second = widget.imageToWidget(QPointF(34, 28)).toPoint();
+
+    // 第一次单击只拾取第一角，不应产生矩形；第二次单击才提交。
+    QTest::mouseClick(&widget, Qt::LeftButton, Qt::NoModifier, first);
+    QCOMPARE(regionSpy.count(), 0);
+    QTest::mouseClick(&widget, Qt::LeftButton, Qt::NoModifier, second);
+
+    QCOMPARE(regionSpy.count(), 1);
+    const QRectF rect = regionSpy.first().first().toRectF();
+    QVERIFY(qAbs(rect.left() - 12.0) < 1.5);
+    QVERIFY(qAbs(rect.top() - 14.0) < 1.5);
+    QVERIFY(qAbs(rect.right() - 34.0) < 1.5);
+    QVERIFY(qAbs(rect.bottom() - 28.0) < 1.5);
+}
+
+void TestHImageWidget::testRegionSelectMovesAndResizesExistingRegion() {
+    HImageWidget widget;
+    widget.resize(480, 360);
+    widget.setImage(QImage(160, 120, QImage::Format_RGB32));
+    widget.setRegionSelectMode(true);
+    QPolygonF initialPolygon;
+    initialPolygon << QPointF(20, 20) << QPointF(60, 20) << QPointF(60, 50) << QPointF(20, 50);
+    widget.setRegionPolygons({initialPolygon});
+    widget.show();
+    QCoreApplication::processEvents();
+
+    QSignalSpy selectedSpy(&widget, &HImageWidget::regionSelected);
+    QSignalSpy editedSpy(&widget, &HImageWidget::regionEdited);
+
+    const QPoint moveStart = widget.imageToWidget(QPointF(40, 35)).toPoint();
+    const QPoint moveEnd = widget.imageToWidget(QPointF(50, 45)).toPoint();
+    QTest::mousePress(&widget, Qt::LeftButton, Qt::NoModifier, moveStart);
+    QMouseEvent moveEvent(QEvent::MouseMove, QPointF(moveEnd), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&widget, &moveEvent);
+    QTest::mouseRelease(&widget, Qt::LeftButton, Qt::NoModifier, moveEnd);
+
+    QCOMPARE(editedSpy.count(), 1);
+    QCOMPARE(selectedSpy.count(), 0);
+    QCOMPARE(editedSpy.at(0).at(0).toInt(), 0);
+    QPolygonF movedPolygon = editedSpy.at(0).at(1).value<QPolygonF>();
+    QVERIFY(qAbs(movedPolygon.boundingRect().center().x() - 50.0) < 1.5);
+    QVERIFY(qAbs(movedPolygon.boundingRect().center().y() - 45.0) < 1.5);
+
+    const QPoint resizeStart = widget.imageToWidget(movedPolygon.at(1)).toPoint();
+    const QPoint resizeEnd = widget.imageToWidget(QPointF(100, 10)).toPoint();
+    QTest::mousePress(&widget, Qt::LeftButton, Qt::NoModifier, resizeStart);
+    QMouseEvent resizeEvent(QEvent::MouseMove, QPointF(resizeEnd), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&widget, &resizeEvent);
+    QTest::mouseRelease(&widget, Qt::LeftButton, Qt::NoModifier, resizeEnd);
+
+    QCOMPARE(editedSpy.count(), 2);
+    QCOMPARE(selectedSpy.count(), 0);
+    QPolygonF resizedPolygon = editedSpy.at(1).at(1).value<QPolygonF>();
+    QVERIFY(qAbs(resizedPolygon.boundingRect().width() - 70.0) < 2.0);
+    QVERIFY(qAbs(resizedPolygon.boundingRect().height() - 50.0) < 2.0);
+}
+
+void TestHImageWidget::testRegionSelectResizePreservesRotation() {
+    HImageWidget widget;
+    widget.resize(480, 360);
+    widget.setImage(QImage(160, 120, QImage::Format_RGB32));
+    widget.setRegionSelectMode(true);
+
+    const double radians = qDegreesToRadians(30.0);
+    const QPointF u(std::cos(radians), std::sin(radians));
+    const QPointF v(-std::sin(radians), std::cos(radians));
+    const QPointF center(80, 60);
+    QPolygonF rotated;
+    rotated << center - 20.0 * u - 10.0 * v << center + 20.0 * u - 10.0 * v << center + 20.0 * u + 10.0 * v
+            << center - 20.0 * u + 10.0 * v;
+    widget.setRegionPolygons({rotated});
+    widget.show();
+    QCoreApplication::processEvents();
+
+    QSignalSpy editedSpy(&widget, &HImageWidget::regionEdited);
+    const QPoint start = widget.imageToWidget(rotated.at(1)).toPoint();
+    const QPoint end = widget.imageToWidget(rotated.at(1) + QPointF(15, 10)).toPoint();
+    QTest::mousePress(&widget, Qt::LeftButton, Qt::NoModifier, start);
+    QMouseEvent moveEvent(QEvent::MouseMove, QPointF(end), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&widget, &moveEvent);
+    QTest::mouseRelease(&widget, Qt::LeftButton, Qt::NoModifier, end);
+
+    QCOMPARE(editedSpy.count(), 1);
+    const QPolygonF edited = editedSpy.first().at(1).value<QPolygonF>();
+    const QPointF editedU = edited.at(1) - edited.at(0);
+    const double degrees = qRadiansToDegrees(std::atan2(editedU.y(), editedU.x()));
+    QVERIFY(qAbs(degrees - 30.0) < 1.0);
+}
+
+void TestHImageWidget::testRegionSelectCursorMatchesCornerDirection() {
+    HImageWidget widget;
+    widget.resize(480, 360);
+    widget.setImage(QImage(160, 120, QImage::Format_RGB32));
+    widget.setRegionSelectMode(true);
+    QPolygonF polygon;
+    polygon << QPointF(30, 30) << QPointF(70, 30) << QPointF(70, 60) << QPointF(30, 60);
+    widget.setRegionPolygons({polygon});
+    widget.show();
+    QCoreApplication::processEvents();
+
+    const QList<Qt::CursorShape> expected{Qt::SizeFDiagCursor, Qt::SizeBDiagCursor, Qt::SizeFDiagCursor,
+                                          Qt::SizeBDiagCursor};
+    for (int index = 0; index < polygon.size(); ++index) {
+        const QPoint point = widget.imageToWidget(polygon.at(index)).toPoint();
+        QMouseEvent move(QEvent::MouseMove, QPointF(point), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&widget, &move);
+        QCOMPARE(widget.cursor().shape(), expected.at(index));
+    }
 }
 
 QTEST_MAIN(TestHImageWidget)

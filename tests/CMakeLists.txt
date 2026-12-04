@@ -13,6 +13,9 @@ endif()
 
 set(TEST_SOURCES
     test_pathtutils.cpp
+    test_glenvironment.cpp
+    test_projecttreesync.cpp
+    test_measurementoverlay.cpp
     test_modulebase.cpp
     test_mainviewmodel.cpp
     test_globalvarview.cpp

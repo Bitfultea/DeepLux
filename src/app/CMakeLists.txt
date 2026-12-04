@@ -2,6 +2,8 @@
 
 set(APP_SOURCES
     main.cpp
+    GlStartup.cpp
+    GlStartup.h
     ../ui/resources/icons.qrc
 )
 

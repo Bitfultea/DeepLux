@@ -2,6 +2,7 @@
 #include "core/agent/ToolSchema.h"
 #include "core/deeplux/DataContract.h"
 #include "core/engine/RunEngine.h"
+#include "core/geometry/MeasurementData.h"
 #include "core/manager/PluginManager.h"
 #include "core/manager/ProjectManager.h"
 #include "core/model/ImageData.h"
@@ -237,6 +238,121 @@ private slots:
         QCOMPARE(row.value(QStringLiteral("crop_height")).toInt(), 100);
         QVERIFY(row.value(QStringLiteral("image")).canConvert<ImageData>());
         QCOMPARE(row.value(QStringLiteral("image")).value<ImageData>().toMat().cols, 200);
+    }
+
+    void testCropRaster25DAutoCropsAlignedCloud() {
+        // TIFF 2.5D：图像 + 一一对应栅格点云；auto 模式应同步裁剪点云且主输出只留裁剪子云。
+        CropImagePlugin plugin;
+        plugin.setParams(cropParams(QJsonArray{rect(3.5, 2.5, 1.5, 1.5, 0)}));
+        QVERIFY(plugin.initialize());
+
+        ImageData input(makePatternImage(8, 6));
+        PointCloudData cloud;
+        for (int row = 0; row < 6; ++row) {
+            for (int column = 0; column < 8; ++column) {
+                cloud.points.emplace_back(static_cast<double>(column), static_cast<double>(row),
+                                          static_cast<double>(row) * 0.125);
+            }
+        }
+        MeasurementData::setPointCloud(input, cloud);
+
+        ImageData out;
+        QVERIFY2(plugin.execute(input, out), "auto mode must crop raster cloud with image");
+        QCOMPARE(out.toMat().cols, 3);
+        QCOMPARE(out.toMat().rows, 3);
+        QCOMPARE(out.data(QStringLiteral("crop_mode")).toString(), QStringLiteral("3d"));
+
+        const auto croppedCloud = MeasurementData::pointCloud(out, nullptr);
+        QVERIFY(croppedCloud.has_value());
+        QCOMPARE(croppedCloud->points.size(), size_t(9));
+        for (const Eigen::Vector3d& point : croppedCloud->points) {
+            QVERIFY(point.x() >= 2.0 && point.x() <= 4.0);
+            QVERIFY(point.y() >= 1.0 && point.y() <= 3.0);
+        }
+
+        const QVariantMap row = out.data(QStringLiteral("crop_images")).toList().first().toMap();
+        const ImageData cropImage = row.value(QStringLiteral("image")).value<ImageData>();
+        const auto rowCloud = MeasurementData::pointCloud(cropImage, nullptr);
+        QVERIFY(rowCloud.has_value());
+        QCOMPARE(rowCloud->points.size(), size_t(9));
+    }
+
+    void testCropRaster25DModesAndValidation() {
+        auto makeRasterInput = [](ImageData& input) {
+            input = ImageData(makePatternImage(8, 6));
+            PointCloudData cloud;
+            for (int row = 0; row < 6; ++row) {
+                for (int column = 0; column < 8; ++column) {
+                    cloud.points.emplace_back(static_cast<double>(column), static_cast<double>(row), 0.0);
+                }
+            }
+            MeasurementData::setPointCloud(input, cloud);
+        };
+
+        // 2d 模式只裁图像：主输出和裁剪结果都不得携带点云。
+        {
+            CropImagePlugin plugin;
+            plugin.setParams(cropParams(QJsonArray{rect(3.5, 2.5, 1.5, 1.5, 0)}));
+            plugin.setParam(QStringLiteral("mode"), QStringLiteral("2d"));
+            QVERIFY(plugin.initialize());
+            ImageData input;
+            makeRasterInput(input);
+            ImageData out;
+            QVERIFY(plugin.execute(input, out));
+            QCOMPARE(out.data(QStringLiteral("crop_mode")).toString(), QStringLiteral("2d"));
+            QVERIFY(!MeasurementData::pointCloud(out, nullptr).has_value());
+            const ImageData cropImage = out.data(QStringLiteral("crop_images"))
+                                            .toList()
+                                            .first()
+                                            .toMap()
+                                            .value(QStringLiteral("image"))
+                                            .value<ImageData>();
+            QVERIFY(!MeasurementData::pointCloud(cropImage, nullptr).has_value());
+        }
+
+        // 3d 模式没有栅格点云必须失败；非一一对应的稀疏点云也不能冒充栅格。
+        {
+            CropImagePlugin plugin;
+            plugin.setParams(cropParams(QJsonArray{rect(3.5, 2.5, 1.5, 1.5, 0)}));
+            plugin.setParam(QStringLiteral("mode"), QStringLiteral("3d"));
+            QVERIFY(plugin.initialize());
+            ImageData plain(makePatternImage(8, 6));
+            ImageData out;
+            QVERIFY(!plugin.execute(plain, out));
+
+            PointCloudData sparse;
+            sparse.points.emplace_back(1.0, 1.0, 0.0);
+            sparse.points.emplace_back(2.0, 2.0, 0.0);
+            ImageData sparseInput(makePatternImage(8, 6));
+            MeasurementData::setPointCloud(sparseInput, sparse);
+            QVERIFY(!plugin.execute(sparseInput, out));
+        }
+
+        // 透传模式下主输出保留整幅输入（含点云），裁剪行仍带子点云。
+        {
+            CropImagePlugin plugin;
+            QJsonObject params = cropParams(QJsonArray{rect(3.5, 2.5, 1.5, 1.5, 0)}, false);
+            params[QStringLiteral("mode")] = QStringLiteral("auto");
+            plugin.setParams(params);
+            QVERIFY(plugin.initialize());
+            ImageData input;
+            makeRasterInput(input);
+            ImageData out;
+            QVERIFY(plugin.execute(input, out));
+            const auto passthrough = MeasurementData::pointCloud(out, nullptr);
+            QVERIFY(passthrough.has_value());
+            QCOMPARE(passthrough->points.size(), size_t(48));
+            QCOMPARE(out.data(QStringLiteral("crop_mode")).toString(), QStringLiteral("3d"));
+            const ImageData cropImage = out.data(QStringLiteral("crop_images"))
+                                            .toList()
+                                            .first()
+                                            .toMap()
+                                            .value(QStringLiteral("image"))
+                                            .value<ImageData>();
+            const auto cropCloud = MeasurementData::pointCloud(cropImage, nullptr);
+            QVERIFY(cropCloud.has_value());
+            QCOMPARE(cropCloud->points.size(), size_t(9));
+        }
     }
 
     void testCropCoordinateProvenanceComposesAndSerializesOnlyPixels() {

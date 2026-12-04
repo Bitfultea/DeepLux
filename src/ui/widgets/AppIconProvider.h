@@ -51,13 +51,16 @@ public:
         Copy,
         Settings,
         Agent,
+        Terminal,
         TestConnection,
         Step,
         Pin,
         Unpin,
         ChevronLeft,
         ChevronRight,
-        Dot
+        Dot,
+        Breakpoint,
+        Note
     };
 
     static QIcon icon(Icon icon, int size = 24, const QColor& color = QColor("#374151"));

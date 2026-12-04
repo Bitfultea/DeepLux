@@ -6,6 +6,7 @@
 #include <QMouseEvent>
 #include <QOpenGLContext>
 #include <QPainter>
+#include <QToolBar>
 #include <algorithm>
 #include <cmath>
 
@@ -55,6 +56,7 @@ void Viewport3DContent::initializeGL() {
         m_camera.reset();
     }
     updateMatrices();
+    emit overlayStateChanged();
 }
 
 void Viewport3DContent::resizeGL(int w, int h) {
@@ -86,7 +88,6 @@ void Viewport3DContent::paintGL() {
 
     // 渲染
     m_renderer->render(m_viewMatrix, m_projectionMatrix);
-    drawMeasurementOverlay();
 }
 
 void Viewport3DContent::displayData(const DisplayData& data) {
@@ -138,7 +139,12 @@ void Viewport3DContent::displayData(const DisplayData& data) {
     }
 
     m_needsUpdate = true;
+    // frameData 改写了相机取景；overlay 收到 overlayStateChanged 会立即重绘，
+    // 而矩阵原本只在 paintGL 更新，会先用旧取景投影 → 拟合平面与点云错位。
+    // 这里先同步矩阵，保证叠加层与点云始终同一投影。
+    updateMatrices();
     update();
+    emit overlayStateChanged();
 }
 
 void Viewport3DContent::setRenderMode(ColorMode mode) {
@@ -179,25 +185,32 @@ void Viewport3DContent::clearDisplay() {
 }
 
 void Viewport3DContent::setMeasurementOverlay(const QList<MeasurementOverlayPoint3D>& points,
-                                              const QList<MeasurementOverlayLine3D>& lines) {
+                                              const QList<MeasurementOverlayLine3D>& lines,
+                                              const QList<MeasurementOverlayFace3D>& faces) {
     m_measurementPoints = points;
     m_measurementLines = lines;
+    m_measurementFaces = faces;
     update();
+    emit overlayStateChanged();
 }
 
 void Viewport3DContent::clearMeasurementOverlay() {
-    if (m_measurementPoints.isEmpty() && m_measurementLines.isEmpty() && m_infoPanelLines.isEmpty()) {
+    if (m_measurementPoints.isEmpty() && m_measurementLines.isEmpty() && m_measurementFaces.isEmpty() &&
+        m_infoPanelLines.isEmpty()) {
         return;
     }
     m_measurementPoints.clear();
     m_measurementLines.clear();
+    m_measurementFaces.clear();
     m_infoPanelLines.clear();
     update();
+    emit overlayStateChanged();
 }
 
 void Viewport3DContent::setMeasurementInfoPanel(const QStringList& lines) {
     m_infoPanelLines = lines;
     update();
+    emit overlayStateChanged();
 }
 
 void Viewport3DContent::clearMeasurementInfoPanel() {
@@ -206,6 +219,7 @@ void Viewport3DContent::clearMeasurementInfoPanel() {
     }
     m_infoPanelLines.clear();
     update();
+    emit overlayStateChanged();
 }
 
 void Viewport3DContent::resetCamera() {
@@ -217,6 +231,7 @@ void Viewport3DContent::resetCamera() {
     updateMatrices();
     m_needsUpdate = true;
     update();
+    emit overlayStateChanged();
 }
 
 void Viewport3DContent::applyTheme(bool isDark) {
@@ -225,6 +240,7 @@ void Viewport3DContent::applyTheme(bool isDark) {
         m_renderer->setBackgroundColor(isDark ? QColor("#1a1a1a") : QColor("#f0f0f0"));
     }
     update();
+    emit overlayStateChanged();
 }
 
 void Viewport3DContent::setLODEnabled(bool enabled) {
@@ -247,6 +263,32 @@ void Viewport3DContent::updateMatrices() {
 
     m_projectionMatrix = m_camera.projectionMatrix(aspect);
     m_viewMatrix = m_camera.viewMatrix();
+}
+
+OverlayProjectionState Viewport3DContent::overlayProjectionState() const {
+    OverlayProjectionState state;
+    state.view = m_viewMatrix;
+    state.projection = m_projectionMatrix;
+    state.viewport = size();
+    state.darkTheme = m_isDarkTheme;
+
+    // ViewportWidget 的浮动工具栏是父控件的直接子对象；换算到本控件坐标后留出下方空间。
+    for (QWidget* parent = parentWidget(); parent; parent = parent->parentWidget()) {
+        QToolBar* toolbar = parent->findChild<QToolBar*>(QStringLiteral("ViewportToolBar"), Qt::FindDirectChildrenOnly);
+        if (!toolbar || !toolbar->isVisible())
+            continue;
+        const QPoint toolbarBottom = toolbar->mapTo(parent, QPoint(0, toolbar->height()));
+        const QPoint contentTop = mapTo(parent, QPoint(0, 0));
+        state.topInset = qMax(0, toolbarBottom.y() - contentTop.y()) + 6;
+        break;
+    }
+    return state;
+}
+
+void Viewport3DContent::refreshOverlayMatrices() {
+    updateMatrices();
+    m_needsUpdate = true;
+    emit overlayStateChanged();
 }
 
 bool Viewport3DContent::projectToScreen(const Eigen::Vector3d& worldPos, QPointF* screenPos) const {
@@ -432,11 +474,52 @@ void Viewport3DContent::flushPendingInteraction() {
     }
 
     m_needsUpdate = true;
+    // 旋转/平移/缩放同样改写了相机；立即同步矩阵，避免叠加层与点云错位。
+    updateMatrices();
     update();
+    emit overlayStateChanged();
+}
+
+void Viewport3DContent::setRegionSelectMode(bool enabled) {
+    m_regionSelectMode = enabled;
+    m_regionSelecting = false;
+    m_regionAwaitingSecondClick = false;
+    if (enabled)
+        m_hasPendingLeftPress = false;
+}
+
+std::optional<QRectF> Viewport3DContent::regionRubberBand() const {
+    if (m_regionSelecting)
+        return QRectF(m_regionStart, m_regionCurrent).normalized();
+    // 单击定第一角后返回一个零尺寸矩形，绘制层据此画十字标记。
+    if (m_regionAwaitingSecondClick)
+        return QRectF(m_regionStart, m_regionStart);
+    return std::nullopt;
+}
+
+void Viewport3DContent::setRegionPolylines(const QList<std::vector<Eigen::Vector3d>>& polylines) {
+    m_regionPolylines = polylines;
+    emit overlayStateChanged();
 }
 
 void Viewport3DContent::mousePressEvent(QMouseEvent* event) {
     m_lastMousePos = event->pos();
+    // 框选模式：左键只用于拖出屏幕矩形，不拾取、不旋转相机
+    if (m_regionSelectMode && event->button() == Qt::LeftButton) {
+        m_hasPendingLeftPress = false;
+        if (m_regionAwaitingSecondClick) {
+            const QRectF region = QRectF(m_regionStart, event->pos()).normalized();
+            m_regionAwaitingSecondClick = false;
+            emit overlayStateChanged();
+            if (region.width() >= 3.0 && region.height() >= 3.0)
+                emit screenRegionSelected(region);
+            return;
+        }
+        m_regionSelecting = true;
+        m_regionStart = event->pos();
+        m_regionCurrent = event->pos();
+        return;
+    }
     if (event->button() == Qt::LeftButton) {
         m_pickPressPos = event->pos();
         m_hasPendingLeftPress = true;
@@ -444,6 +527,17 @@ void Viewport3DContent::mousePressEvent(QMouseEvent* event) {
 }
 
 void Viewport3DContent::mouseMoveEvent(QMouseEvent* event) {
+    if (m_regionSelecting) {
+        if (!(event->buttons() & Qt::LeftButton)) {
+            // 在控件外松开左键：放弃这次拖动
+            m_regionSelecting = false;
+        } else {
+            m_regionCurrent = event->pos();
+        }
+        emit overlayStateChanged();
+        return;
+    }
+
     const Qt::MouseButtons buttons = event->buttons() & (Qt::LeftButton | Qt::RightButton | Qt::MiddleButton);
     const QPoint delta = event->pos() - m_lastMousePos;
     m_lastMousePos = event->pos();
@@ -461,6 +555,22 @@ void Viewport3DContent::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void Viewport3DContent::mouseReleaseEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton && m_regionSelecting) {
+        m_regionSelecting = false;
+        const QRectF region = QRectF(m_regionStart, event->pos()).normalized();
+        if (region.width() < 3.0 && region.height() < 3.0) {
+            // 短按 = 拾取第一角，等待第二角
+            m_regionAwaitingSecondClick = true;
+            m_regionStart = event->pos();
+            emit overlayStateChanged();
+            return;
+        }
+        emit overlayStateChanged();
+        if (region.width() >= 3.0 && region.height() >= 3.0)
+            emit screenRegionSelected(region);
+        return;
+    }
+
     if (!(event->buttons() & (Qt::LeftButton | Qt::RightButton | Qt::MiddleButton))) {
         endInteraction();
     }
@@ -521,7 +631,10 @@ void Viewport3DContent::wheelEvent(QWheelEvent* event) {
     float steps = event->angleDelta().y() / 120.0f;
     m_camera.zoom(steps * 0.15f);
     m_needsUpdate = true;
+    // 缩放后相机距离变了；立即同步矩阵，避免 overlay 用旧矩阵重绘导致平面滞后错位。
+    updateMatrices();
     update();
+    emit overlayStateChanged();
 }
 
 } // namespace DeepLux
