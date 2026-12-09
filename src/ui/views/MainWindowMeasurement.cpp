@@ -1961,13 +1961,14 @@ void MainWindow::updateFitResultOverlay3D(const QMap<QString, QVariantMap>& snap
     };
 
     // 先按原优先级选中输出了有效平面的拟合模块；面片要等目标视口确定后，
-    // 才能按该视口的点云范围生成，因此这里只筛选身份、不构造叠加内容。
+    // 才能按该视口的点云范围生成，因此这里只用轻量谓词筛选身份
+    // （只解析 Plane3D 契约，不构造叠加内容），选中后才完整构造一次。
     QString sourceModuleId;
     for (const ModuleInstance& instance : currentProject->modules()) {
         if (!isFitPlane(instance)) {
             continue;
         }
-        if (!buildFitResultOverlay(snapshot.value(instance.id))) {
+        if (!hasValidFitPlane(snapshot.value(instance.id))) {
             continue;
         }
         if (instance.id == m_selectedModuleId) {
@@ -1983,14 +1984,50 @@ void MainWindow::updateFitResultOverlay3D(const QMap<QString, QVariantMap>& snap
     Viewport3DContent* content = nullptr;
     QString contentViewportId;
     if (!sourceModuleId.isEmpty()) {
-        // 视口按模块身份绑定；未绑定时回退到帧的视口，仍不唯一则不绘制。
-        const QString boundViewportId = m_moduleViewportIds.value(sourceModuleId);
-        ViewportWidget* target = boundViewportId.isEmpty() ? nullptr : m_displayManager->viewport(boundViewportId);
+        // 拟合面片要覆盖点云，必须落到真正持有 3D 点云的视口上。
+        // m_moduleViewportIds 只记录 2D 图像显示的归属（点云不参与绑定），
+        // 若照它直接选，FitPlane 输出被「显示图像」当 2D 图显示时，面片会贴到那个
+        // 2D 视口，而用户正在看的点云视口反而收不到面片。
+        // 选择优先级：模块绑定视口 → 最近显示帧视口 → 唯一的点云视口。
+        // 无法消歧时不画，避免把 A 支路的拟合结果覆盖到 B 支路。
+        const auto hasCloudBounds = [](ViewportWidget* viewport) {
+            Viewport3DContent* candidate = viewport ? viewport->viewport3D() : nullptr;
+            return candidate && candidate->hasCloudBounds();
+        };
+        const auto cloudViewportFor = [this, &hasCloudBounds](const QString& viewportId) -> ViewportWidget* {
+            if (viewportId.isEmpty()) {
+                return nullptr;
+            }
+            ViewportWidget* viewport = m_displayManager->viewport(viewportId);
+            return hasCloudBounds(viewport) ? viewport : nullptr;
+        };
+        ViewportWidget* target = cloudViewportFor(m_moduleViewportIds.value(sourceModuleId));
         if (!target) {
-            target = m_displayManager->viewport(m_latestDisplayFrame.viewportId);
+            target = cloudViewportFor(m_latestDisplayFrame.viewportId);
         }
-        if (!target && viewports.size() == 1) {
-            target = viewports.first();
+        if (!target) {
+            ViewportWidget* onlyCloudViewport = nullptr;
+            int cloudViewportCount = 0;
+            for (ViewportWidget* viewport : viewports) {
+                if (hasCloudBounds(viewport)) {
+                    onlyCloudViewport = viewport;
+                    ++cloudViewportCount;
+                }
+            }
+            if (cloudViewportCount == 1)
+                target = onlyCloudViewport;
+        }
+        if (!target) {
+            ViewportWidget* only3DViewport = nullptr;
+            int threeDViewportCount = 0;
+            for (ViewportWidget* viewport : viewports) {
+                if (viewport && viewport->viewport3D()) {
+                    only3DViewport = viewport;
+                    ++threeDViewportCount;
+                }
+            }
+            if (threeDViewportCount == 1)
+                target = only3DViewport;
         }
         content = target ? target->viewport3D() : nullptr;
         contentViewportId = target ? target->viewportId() : QString();
@@ -1999,12 +2036,13 @@ void MainWindow::updateFitResultOverlay3D(const QMap<QString, QVariantMap>& snap
     // 拟合平面以覆盖当前点云 XY 范围的半透明矩形面片显示，范围随点云大小变化。
     std::optional<FitResultOverlay> overlay;
     if (!sourceModuleId.isEmpty()) {
-        overlay = buildFitResultOverlay(snapshot.value(sourceModuleId),
-                                        content ? content->cloudBounds() : std::nullopt);
+        overlay =
+            buildFitResultOverlay(snapshot.value(sourceModuleId), content ? content->cloudBounds() : std::nullopt);
     }
 
     const QString previousViewportId = m_fitOverlayAppliedViewportId;
     m_fitOverlayAppliedViewportId = content ? contentViewportId : QString();
+    m_fitOverlayAppliedCloudBounds = content ? content->cloudBounds() : std::nullopt;
     for (ViewportWidget* viewport : viewports) {
         Viewport3DContent* candidate = viewport ? viewport->viewport3D() : nullptr;
         if (!candidate) {

@@ -33,4 +33,9 @@ struct FitResultOverlay {
 std::optional<FitResultOverlay> buildFitResultOverlay(
     const QVariantMap& moduleData, const std::optional<QRectF>& cloudBounds = std::nullopt);
 
+/// 轻量有效性谓词：只解析 Plane3D 契约，不构造叠加内容。
+/// 与 buildFitResultOverlay 的 nullopt 判据完全一致（Plane3D 解析失败即无效），
+/// 供调用方在确定目标之前筛选候选模块，避免每个候选都完整构造一次叠加。
+bool hasValidFitPlane(const QVariantMap& moduleData);
+
 } // namespace DeepLux

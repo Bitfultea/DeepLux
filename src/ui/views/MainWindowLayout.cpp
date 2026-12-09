@@ -1158,13 +1158,17 @@ void MainWindow::setupMainLayout() {
     // P2: 同步菜单勾选状态，自适应隐藏不设 userClosed
     // 高: setChecked 会触发 toggled → onToggleToolPanel → 设 userClosed，
     //     用 blockSignals 阻止 toggled 回调
+    // 高: 不得在这里从 visibilityChanged(false) 反推 userClosed。窗口 hide/最小化时
+    //     Qt 会把隐藏传播给子控件（最小化时窗口 isVisible 仍为 true，无法据此过滤），
+    //     误判成用户关闭会污染 userClosed，切回窗口后自适应布局把工具面板永久隐藏。
+    //     真实用户关闭路径（×按钮 / 视图菜单 / Agent 工具）都在 setVisible 之前自行
+    //     写入 userClosed；自适应隐藏与聚焦模式本来就不该置 userClosed。
+    //     与底部面板（m_logDock）的对称修复保持一致。
     connect(m_toolBoxDock, &QDockWidget::visibilityChanged, this, [this](bool visible) {
         if (m_viewToolPanelAction && !m_focusMode) {
             const QSignalBlocker blocker(m_viewToolPanelAction);
             m_viewToolPanelAction->setChecked(visible);
         }
-        if (!visible && !m_toolPanelSuppressSignal && !m_focusMode)
-            m_toolPanelUserClosed = true;
     });
     // 与工具面板对称：visibilityChanged 只同步菜单勾选状态，不能反向触发
     // toggled → onToggleBottomPanel → setVisible，否则窗口隐藏/最小化时 Qt 自动

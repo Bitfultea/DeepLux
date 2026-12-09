@@ -1104,12 +1104,14 @@ private slots:
         QVERIFY2(std::abs(largeMinX - largeBounds.left()) < 1e-9, "face must follow cloud left edge");
         QVERIFY2(std::abs(largeMaxX - largeBounds.right()) < 1e-9, "face must follow cloud right edge");
 
-        // 无点云包围盒时保留旧的 A/B/C 三角形（无线框面片）
+        // 无点云包围盒时仍画 A/B/C 三角形面片：用户必须在任何视口状态下都能看到平面，
+        // 同时保留点线以兼容既有调用方。
         const auto legacy = buildFitResultOverlay(moduleData);
         QVERIFY2(legacy.has_value(), "legacy overlay must still build");
         QVERIFY2(legacy->points.size() == 3, "legacy path keeps A/B/C triangle points");
         QVERIFY2(legacy->lines.size() == 3, "legacy path keeps triangle edges");
-        QVERIFY2(legacy->faces.isEmpty(), "legacy path must not emit a filled face");
+        QVERIFY2(legacy->faces.size() == 1, "legacy path must still emit a visible triangle face");
+        QVERIFY2(legacy->faces.first().vertices.size() == 3, "legacy face must be the A/B/C triangle");
     }
 
     // 视口点云范围可能远大于拟合输入（如视口显示原图、拟合只用了裁剪子图），
@@ -1135,6 +1137,37 @@ private slots:
             QVERIFY2(p.x() >= -1e-9 && p.x() <= 100.0 + 1e-9, "face must stay in fitted input region (X)");
             QVERIFY2(p.y() >= -1e-9 && p.y() <= 100.0 + 1e-9, "face must stay in fitted input region (Y)");
         }
+    }
+
+    // 轻量谓词必须与 buildFitResultOverlay 的 nullopt 判据完全一致：
+    // 身份筛选靠它避免为每个候选模块完整构造叠加，判据分叉会导致
+    // 「筛选通过但构造失败」的模块被选中后画不出面片。
+    void testHasValidFitPlaneMatchesOverlayCriterion() {
+        FitPlanePlugin plugin;
+        plugin.setParams(planeParams(0, 0, 0, 0, 0.0, 1.0, 1.0, 1.0, -99999.0));
+        QVERIFY(plugin.initialize());
+        ImageData input(makeTiltedPlane(100, 100, 0.1, 0.2, 5.0));
+        ImageData out;
+        QVERIFY2(plugin.execute(input, out), "fit must succeed");
+
+        QVariantMap valid;
+        valid.insert(QString::fromLatin1(MeasurementKeys::Plane), out.data("plane"));
+        QVERIFY2(hasValidFitPlane(valid), "valid Plane3D must pass the lightweight predicate");
+        QVERIFY2(buildFitResultOverlay(valid).has_value(), "same data must build an overlay");
+
+        // 缺失 plane / 共线 / 元素个数错误：两套判据必须同时拒绝
+        QVERIFY2(!hasValidFitPlane(QVariantMap()), "empty module data must be rejected");
+        QVERIFY2(!buildFitResultOverlay(QVariantMap()).has_value(), "empty module data must not build an overlay");
+
+        QVariantMap collinear;
+        collinear.insert(QString::fromLatin1(MeasurementKeys::Plane),
+                         QVariantList{0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0});
+        QVERIFY2(!hasValidFitPlane(collinear), "collinear points must be rejected");
+        QVERIFY2(!buildFitResultOverlay(collinear).has_value(), "collinear data must not build an overlay");
+
+        QVariantMap wrongCount;
+        wrongCount.insert(QString::fromLatin1(MeasurementKeys::Plane), QVariantList{0.0, 0.0, 0.0, 1.0, 1.0, 1.0});
+        QVERIFY2(!hasValidFitPlane(wrongCount), "wrong element count must be rejected");
     }
 
     void testFitPlaneValidation() {

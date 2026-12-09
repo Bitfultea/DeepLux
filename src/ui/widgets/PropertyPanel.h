@@ -9,6 +9,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMap>
+#include <QPointer>
 #include <QScrollArea>
 #include <QSpinBox>
 #include <QStringList>
@@ -79,7 +80,9 @@ private:
 
     QLabel* m_noSelectionLabel = nullptr;
 
-    IModule* m_currentModule = nullptr;
+    // QPointer：模块析构时自动置空，使 loadParams/commitParam 等处的 null 守卫
+    // 能拦截「延迟刷新晚于模块销毁」的悬垂访问（裸指针会穿透守卫导致 UAF）。
+    QPointer<IModule> m_currentModule;
     QString m_currentModuleId;
     QJsonObject m_uiParameters; // ui.parameters 元数据
 

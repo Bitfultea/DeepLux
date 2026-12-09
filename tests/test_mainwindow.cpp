@@ -51,9 +51,11 @@
 #include <QScrollBar>
 #include <QSemaphore>
 #include <QSet>
+#include <QSettings>
 #include <QShortcut>
 #include <QSignalSpy>
 #include <QSplitter>
+#include <QStandardPaths>
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTabWidget>
@@ -899,6 +901,12 @@ private slots:
     void testDarkThemeCloseAndDestroyWindowDirectly();
     void testVisibleMainWindowDisconnectsDockCallbacksBeforeDestruction();
     void testBottomPanelVisibilitySyncDoesNotToggleAction();
+    void testWindowVisibilityChangeDoesNotPolluteToolPanelUserClosed();
+    void testNarrowToolPanelManualReopenSurvivesInspectorLayout();
+    void testToolPanelUserClosedPersistsAcrossRestart();
+    void testDelayedDualDisplaySignalsAfterRender();
+    void testFitOverlayRefreshesWhenSameViewportCloudBoundsChange();
+    void testFitOverlayRejectsAmbiguousMultiViewportTarget();
     void testLogDockTopCornersStayContinuousAroundTabs();
     void testPluginConfigDialogRestylesLegacyDarkPlugin();
     void testGrabImageEditorSurvivesCommitSignal();
@@ -9959,6 +9967,284 @@ void TestMainWindow::testBottomPanelVisibilitySyncDoesNotToggleAction() {
     QCOMPARE(toggledSpy.count(), 0);
 }
 
+// 高: 回归测试 — 窗口隐藏/最小化传播不得污染 userClosed。
+// Qt 在窗口 hide/最小化时会把 visibilityChanged(false) 传播给子控件（最小化时窗口
+// isVisible 仍为 true，不能据此过滤）；若 handler 据此推断用户关闭，切回窗口后
+// 自适应布局会把工具面板永久隐藏。显式关闭路径（×按钮/视图菜单/Agent 工具）都在
+// setVisible 之前自行写入 userClosed，handler 不需要也不得反向推断。
+void TestMainWindow::testWindowVisibilityChangeDoesNotPolluteToolPanelUserClosed() {
+    MainWindow window;
+    window.resize(1600, 900);
+    window.show();
+    QCoreApplication::processEvents();
+
+    QDockWidget* toolDock = window.findChild<QDockWidget*>(QStringLiteral("ToolPanelDock"));
+    QVERIFY(toolDock != nullptr);
+    QVERIFY2(toolDock->isVisible(), "Tool panel should be visible at 1600px");
+
+    // 切回窗口后触发 adaptInspectorLayout 的扳机：resize（等价于点击模块后的重排）。
+    // 面板必须保持可见——窗口级可见性变化不是用户意图。
+    const auto triggerLayoutAndAssertVisible = [&]() {
+        window.resize(window.width() + 1, 900); // resizeEvent → adaptInspectorLayout
+        QCoreApplication::processEvents();
+        QVERIFY2(toolDock->isVisible(),
+                 "Tool panel must survive window visibility change: propagated visibilityChanged is not "
+                 "user intent");
+        window.resize(window.width() - 1, 900);
+        QCoreApplication::processEvents();
+    };
+
+    // 周期 1：hide → show。窗口隐藏把 visibilityChanged(false) 传播给子控件
+    // （offscreen 下 hide 的 isVisible 传播可靠），这是污染路径的确定性触发。
+    window.hide();
+    QCoreApplication::processEvents();
+    QVERIFY2(!toolDock->isVisible(), "Dock hide must propagate with the window");
+    window.show();
+    QCoreApplication::processEvents();
+    QVERIFY2(toolDock->isVisible(), "Dock must be restored with the window");
+    triggerLayoutAndAssertVisible();
+
+    // 周期 2：最小化 → 恢复（最常见的 Alt-Tab 切走形态）。最小化同样向子控件传播
+    // visibilityChanged(false)（旧 handler 据此污染 userClosed）。offscreen 平台对
+    // 最小化的可见性/信号实现不完整，故此处只断言最终结果：恢复并触发布局后面板可见。
+    window.showMinimized();
+    QCoreApplication::processEvents();
+    window.showNormal();
+    QCoreApplication::processEvents();
+    QVERIFY2(toolDock->isVisible(), "Dock must be restored after minimize");
+    triggerLayoutAndAssertVisible();
+}
+
+void TestMainWindow::testNarrowToolPanelManualReopenSurvivesInspectorLayout() {
+    MainWindow window;
+    window.resize(1600, 900);
+    window.show();
+    QCoreApplication::processEvents();
+
+    auto* toolDock = window.findChild<QDockWidget*>(QStringLiteral("ToolPanelDock"));
+    auto* toolsAction = window.findChild<QAction*>(QStringLiteral("WorkspaceToolsPanelAction"));
+    auto* closeButton = window.findChild<QToolButton*>(QStringLiteral("ToolCloseBtn"));
+    QVERIFY(toolDock);
+    QVERIFY(toolsAction);
+    QVERIFY(closeButton);
+    if (!toolsAction->isChecked())
+        toolsAction->trigger();
+    QCoreApplication::processEvents();
+    QVERIFY(toolDock->isVisible());
+
+    window.resize(1024, 700);
+    QCoreApplication::processEvents();
+    QVERIFY(!toolDock->isVisible());
+
+    toolsAction->trigger();
+    QCoreApplication::processEvents();
+    QVERIFY(toolDock->isVisible());
+
+    // 点击流程节点会走这里；窄屏手动重开不能被宽度规则再次覆盖。
+    window.adaptInspectorLayoutForTest();
+    QCoreApplication::processEvents();
+    QVERIFY2(toolDock->isVisible(), "narrow manual reopen must survive module selection");
+
+    window.resize(1600, 900);
+    QCoreApplication::processEvents();
+    QVERIFY(toolDock->isVisible());
+    window.resize(1024, 700);
+    QCoreApplication::processEvents();
+    QVERIFY2(!toolDock->isVisible(), "crossing back below 1100px must responsive-hide again");
+
+    window.resize(1600, 900);
+    QCoreApplication::processEvents();
+    QVERIFY(toolDock->isVisible());
+    closeButton->click();
+    QCoreApplication::processEvents();
+    QVERIFY(!toolDock->isVisible());
+    window.resize(1024, 700);
+    QCoreApplication::processEvents();
+    window.resize(1600, 900);
+    QCoreApplication::processEvents();
+    QVERIFY2(!toolDock->isVisible(), "explicit close must survive responsive width changes");
+}
+
+void TestMainWindow::testToolPanelUserClosedPersistsAcrossRestart() {
+    const QString originalSettingsDir = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    QTemporaryDir settingsDir;
+    QVERIFY(settingsDir.isValid());
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
+    const auto restoreSettingsPath = qScopeGuard([originalSettingsDir]() {
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, originalSettingsDir);
+    });
+
+    {
+        MainWindow window;
+        window.resize(1600, 900);
+        window.show();
+        QCoreApplication::processEvents();
+        auto* closeButton = window.findChild<QToolButton*>(QStringLiteral("ToolCloseBtn"));
+        QVERIFY(closeButton);
+        closeButton->click();
+        QCoreApplication::processEvents();
+        QVERIFY(!window.findChild<QDockWidget*>(QStringLiteral("ToolPanelDock"))->isVisible());
+        window.close();
+        QTRY_VERIFY_WITH_TIMEOUT(!window.isVisible(), 2000);
+    }
+    {
+        QSettings persisted(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("DeepLux"),
+                            QStringLiteral("DeepLuxVision"));
+        QVERIFY2(persisted.value(QStringLiteral("MainWindow/toolPanelUserClosed")).toBool(),
+                 "closing the main window must persist the explicit tool-panel close intent");
+    }
+
+    MainWindow restored;
+    restored.resize(1600, 900);
+    restored.show();
+    QCoreApplication::processEvents();
+    auto* toolDock = restored.findChild<QDockWidget*>(QStringLiteral("ToolPanelDock"));
+    auto* toolsAction = restored.findChild<QAction*>(QStringLiteral("WorkspaceToolsPanelAction"));
+    QVERIFY(toolDock);
+    QVERIFY(toolsAction);
+    QVERIFY2(!toolDock->isVisible(), "explicitly closed tool panel must stay hidden after restart");
+    QVERIFY(!toolsAction->isChecked());
+    toolsAction->trigger();
+    QCoreApplication::processEvents();
+    QVERIFY(toolDock->isVisible());
+}
+
+void TestMainWindow::testDelayedDualDisplaySignalsAfterRender() {
+    MainWindow window;
+    window.show();
+    QCoreApplication::processEvents();
+    auto* displayManager = window.findChild<DisplayManager*>();
+    QVERIFY(displayManager);
+    ViewportWidget* viewport = displayManager->allViewports().first();
+    QVERIFY(viewport);
+    QSignalSpy displayedSpy(displayManager, &DisplayManager::dataDisplayed);
+    QVERIFY(displayedSpy.isValid());
+
+    PointCloudData cloud;
+    cloud.points = {{0.0, 0.0, 0.0}, {10.0, 10.0, 1.0}};
+    DisplayData cloudData;
+    cloudData.variant() = cloud;
+    cloudData.setViewportId(viewport->viewportId());
+    QImage image(8, 8, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    displayManager->displayDualData(image, cloudData, 40);
+
+    QCOMPARE(displayedSpy.count(), 0);
+    QTRY_COMPARE_WITH_TIMEOUT(displayedSpy.count(), 1, 1000);
+    QCOMPARE(displayedSpy.first().at(0).toString(), viewport->viewportId());
+    QVERIFY(viewport->viewport3D());
+    QVERIFY(viewport->viewport3D()->hasCloudBounds());
+
+    displayedSpy.clear();
+    DisplayData imageData;
+    imageData.variant() = ImageData(image);
+    imageData.setViewportId(viewport->viewportId());
+    displayManager->displayData(imageData, 40);
+    QCOMPARE(displayedSpy.count(), 0);
+    QTRY_COMPARE_WITH_TIMEOUT(displayedSpy.count(), 1, 1000);
+
+    displayedSpy.clear();
+    displayManager->displayToViewport(imageData, viewport->viewportId(), 40);
+    QCOMPARE(displayedSpy.count(), 0);
+    QTRY_COMPARE_WITH_TIMEOUT(displayedSpy.count(), 1, 1000);
+}
+
+void TestMainWindow::testFitOverlayRefreshesWhenSameViewportCloudBoundsChange() {
+    MainWindow window;
+    window.show();
+    QCoreApplication::processEvents();
+    Project* project = ProjectManager::instance().newProject();
+    QVERIFY(project);
+    ModuleInstance fit;
+    fit.id = QStringLiteral("fit_refresh");
+    fit.moduleId = QStringLiteral("FitPlane");
+    project->addModule(fit);
+
+    auto* displayManager = window.findChild<DisplayManager*>();
+    QVERIFY(displayManager);
+    ViewportWidget* viewport = displayManager->allViewports().first();
+    QVERIFY(viewport);
+    const auto displayCloud = [viewport](double maxX) {
+        PointCloudData cloud;
+        cloud.points = {{0.0, 0.0, 0.0}, {maxX, 10.0, 1.0}, {0.0, 10.0, 2.0}};
+        DisplayData data;
+        data.variant() = cloud;
+        viewport->displayData(data);
+        QCoreApplication::processEvents();
+    };
+
+    QVariantMap moduleData;
+    moduleData.insert(QString::fromLatin1(MeasurementKeys::Plane),
+                      QVariantList{0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0, 0.0});
+    DisplayFrame frame;
+    frame.viewportId = viewport->viewportId();
+    frame.moduleDataSnapshot.insert(fit.id, moduleData);
+    window.setLatestDisplayFrameForTest(frame);
+
+    displayCloud(10.0);
+    window.updateFitResultOverlay3DForTest(frame.moduleDataSnapshot);
+    const auto faceMaxX = [viewport]() {
+        const QList<MeasurementOverlayFace3D> faces = viewport->viewport3D()->measurementFaces3D();
+        if (faces.isEmpty() || faces.first().vertices.empty())
+            return -std::numeric_limits<double>::infinity();
+        double maximum = -std::numeric_limits<double>::infinity();
+        for (const Eigen::Vector3d& point : faces.first().vertices)
+            maximum = qMax(maximum, point.x());
+        return maximum;
+    };
+    QVERIFY(std::abs(faceMaxX() - 10.0) < 1e-6);
+
+    displayCloud(130.0);
+    QVERIFY(QMetaObject::invokeMethod(displayManager, "dataDisplayed", Qt::DirectConnection,
+                                      Q_ARG(QString, viewport->viewportId())));
+    QCoreApplication::processEvents();
+    QVERIFY2(std::abs(faceMaxX() - 130.0) < 1e-6, "same-viewport cloud replacement must refresh the fit face bounds");
+}
+
+void TestMainWindow::testFitOverlayRejectsAmbiguousMultiViewportTarget() {
+    MainWindow window;
+    window.show();
+    QCoreApplication::processEvents();
+    Project* project = ProjectManager::instance().newProject();
+    QVERIFY(project);
+    ModuleInstance fit;
+    fit.id = QStringLiteral("fit_ambiguous");
+    fit.moduleId = QStringLiteral("FitPlane");
+    project->addModule(fit);
+
+    auto* displayManager = window.findChild<DisplayManager*>();
+    QVERIFY(displayManager);
+    ViewportWidget* first = displayManager->allViewports().first();
+    QVERIFY(first);
+    ViewportWidget* second = displayManager->viewport(displayManager->createViewport(QStringLiteral("Second 3D")));
+    QVERIFY(second);
+    const auto displayCloud = [](ViewportWidget* viewport, double minX, double maxX) {
+        PointCloudData cloud;
+        cloud.points = {{minX, 0.0, 0.0}, {maxX, 10.0, 1.0}, {minX, 10.0, 2.0}};
+        DisplayData data;
+        data.variant() = cloud;
+        viewport->displayData(data);
+        QCoreApplication::processEvents();
+        QVERIFY(viewport->viewport3D()->hasCloudBounds());
+    };
+    displayCloud(first, 0.0, 10.0);
+    displayCloud(second, 100.0, 130.0);
+
+    QVariantMap moduleData;
+    moduleData.insert(QString::fromLatin1(MeasurementKeys::Plane),
+                      QVariantList{0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0, 0.0});
+    QMap<QString, QVariantMap> snapshot;
+    snapshot.insert(fit.id, moduleData);
+    window.updateFitResultOverlay3DForTest(snapshot);
+    QVERIFY(first->viewport3D()->measurementFaces3D().isEmpty());
+    QVERIFY(second->viewport3D()->measurementFaces3D().isEmpty());
+
+    second->clearDisplay();
+    window.updateFitResultOverlay3DForTest(snapshot);
+    QVERIFY2(first->viewport3D()->measurementFaces3D().size() == 1,
+             "unique 3D viewport must still receive the fit face");
+}
+
 void TestMainWindow::testLogDockTopCornersStayContinuousAroundTabs() {
     MainWindow window;
     window.resize(1440, 900);
@@ -14869,6 +15155,7 @@ void TestMainWindow::testAgentWorkspacePanelVisibilityWithoutProjectAndInFocusMo
     AgentController& controller = AgentController::instance();
     controller.setPermissionLevel(AgentController::PermissionLevel::Observer);
     MainWindow window;
+    window.resize(1500, 900);
     window.show();
     QCoreApplication::processEvents();
 

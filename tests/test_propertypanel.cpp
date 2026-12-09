@@ -1,3 +1,4 @@
+#include <QAbstractSpinBox>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
@@ -526,6 +527,9 @@ void TestPropertyPanel::testRangeAndUnitAppliedToSpinBox() {
     QCOMPARE(spin->minimum(), 0.0);
     QCOMPARE(spin->maximum(), 100.0);
     QCOMPARE(spin->singleStep(), 1.0);
+    // 数字输入隐藏上下步进键（键盘 ↑/↓ 与滚轮仍可步进，范围钳制不变）。
+    QVERIFY2(spin->buttonSymbols() == QAbstractSpinBox::NoButtons,
+             "numeric input must hide spin buttons (keyboard/wheel stepping still works)");
 
     // Verify the unit is shown in the label
     QList<QLabel*> labels = panel.findChildren<QLabel*>();

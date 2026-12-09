@@ -313,6 +313,8 @@ private:
 };
 
 namespace {
+constexpr int kToolPanelResponsiveMinWidth = 1100;
+
 class SetModulePositionCommand final : public QUndoCommand {
 public:
     SetModulePositionCommand(Project* project, QString instanceId, int oldX, int oldY, int newX, int newY,
@@ -1054,6 +1056,20 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), m_displayManager(
         }
         m_displayingModuleId.clear();
         m_displayingImage2D = false;
+
+        // 点云晚于最后一次显示帧加载时（如单次运行结束后才导入 PLY），包围盒在帧后
+        // 才可用，帧驱动的叠加链不会再触发：此处按当前帧快照补画拟合面片。
+        // 门控：视口已持有 3D 点云，且叠加尚未以点云范围应用在该视口上——
+        // 稳态帧刷新（叠加已带点云应用）不会重复重建。
+        if (m_hasDisplayFrame && m_latestDisplayFrame.hasSnapshot()) {
+            ViewportWidget* displayed = m_displayManager->viewport(viewportId);
+            Viewport3DContent* displayedContent = displayed ? displayed->viewport3D() : nullptr;
+            const std::optional<QRectF> cloudBounds = displayedContent ? displayedContent->cloudBounds() : std::nullopt;
+            if (cloudBounds &&
+                (m_fitOverlayAppliedViewportId != viewportId || m_fitOverlayAppliedCloudBounds != cloudBounds)) {
+                updateFitResultOverlay3D(m_latestDisplayFrame.moduleDataSnapshot);
+            }
+        }
     });
 
     // Connect Agent action log to UI (will be set after m_agentActionLogWidget is created)
@@ -3321,9 +3337,6 @@ void MainWindow::toggleFocusMode() {
         m_focusModeAction->setChecked(m_focusMode);
     }
 
-    // 高: 抑制 visibilityChanged 在 hide/show 时设 userClosed
-    m_toolPanelSuppressSignal = true;
-
     if (m_focusMode) {
         m_focusSavedMainSizes = m_mainSplitter->sizes();
         m_focusSavedRightTopSizes = m_rightTopSplitter->sizes();
@@ -3339,8 +3352,6 @@ void MainWindow::toggleFocusMode() {
         if (m_logDock)
             m_logDock->setVisible(false);
     } else {
-        if (m_toolBoxDock && !m_toolPanelUserClosed)
-            m_toolBoxDock->setVisible(true);
         if (m_processTabWidget)
             m_processTabWidget->parentWidget()->setVisible(true);
         if (m_inspectorPanel && !m_inspectorClosed)
@@ -3355,9 +3366,8 @@ void MainWindow::toggleFocusMode() {
             m_rightTopSplitter->setSizes(m_focusSavedRightTopSizes);
         if (!m_focusSavedRightSplitterSizes.isEmpty())
             m_rightSplitter->setSizes(m_focusSavedRightSplitterSizes);
+        updateToolPanelResponsiveVisibility();
     }
-
-    m_toolPanelSuppressSignal = false;
 }
 
 void MainWindow::_phase8_openAdvancedPluginConfig(const QString& instanceId) {
@@ -3765,6 +3775,7 @@ void MainWindow::saveSettings() {
     settings.beginGroup("MainWindow");
     settings.setValue("geometry", saveGeometry());
     settings.setValue("state", saveState());
+    settings.setValue("toolPanelUserClosed", m_toolPanelUserClosed);
     settings.endGroup();
 
     // Splitter 状态
@@ -3813,6 +3824,7 @@ void MainWindow::loadSettings() {
 
     // 主窗口尺寸和位置
     settings.beginGroup("MainWindow");
+    m_toolPanelUserClosed = settings.value("toolPanelUserClosed", false).toBool();
     const QByteArray geometry = settings.value("geometry").toByteArray();
     if (!geometry.isEmpty()) {
         restoreGeometry(geometry);
@@ -3862,7 +3874,23 @@ void MainWindow::loadSettings() {
     }
 
     // 自适应布局
+    updateToolPanelResponsiveVisibility();
     adaptInspectorLayout();
+}
+
+void MainWindow::updateToolPanelResponsiveVisibility() {
+    if (!m_toolBoxDock || m_focusMode) {
+        return;
+    }
+
+    const bool shouldBeVisible = !m_toolPanelUserClosed && width() >= kToolPanelResponsiveMinWidth;
+    if (m_toolBoxDock->isHidden() == shouldBeVisible) {
+        m_toolBoxDock->setVisible(shouldBeVisible);
+    }
+    if (m_viewToolPanelAction && m_viewToolPanelAction->isChecked() != shouldBeVisible) {
+        const QSignalBlocker blocker(m_viewToolPanelAction);
+        m_viewToolPanelAction->setChecked(shouldBeVisible);
+    }
 }
 
 void MainWindow::adaptInspectorLayout() {
@@ -3874,20 +3902,6 @@ void MainWindow::adaptInspectorLayout() {
     const int minMainView = 520; // 主视图最小宽度
     const LayoutMetrics metrics = ThemeManager::layoutMetrics();
 
-    // ===== 窄屏自适应：在判断布局前先压缩流程面板 / 隐藏工具面板 =====
-    // P1/P2: 阈值从 900 提到 1100，确保 1024px 窗口也能隐藏工具面板
-    // P2: 如果用户显式关闭工具面板，不自动重新显示
-    if (m_toolBoxDock) {
-        const bool toolShouldBeVisible = windowWidth >= 1100 && !m_toolPanelUserClosed;
-        if (m_toolBoxDock->isVisible() != toolShouldBeVisible) {
-            // P2: 抑制 visibilityChanged 设 userClosed（这是自适应隐藏，不是用户操作）
-            m_toolPanelSuppressSignal = true;
-            m_toolBoxDock->setVisible(toolShouldBeVisible);
-            m_toolPanelSuppressSignal = false;
-        }
-    }
-
-    // 用户覆盖只约束检查器自身，不应禁用窗口级的工具面板响应式规则。
     if (m_inspectorClosed || m_inspectorPanel->userOverrideMode()) {
         return;
     }
@@ -4195,6 +4209,11 @@ void MainWindow::changeEvent(QEvent* event) {
 
 void MainWindow::resizeEvent(QResizeEvent* event) {
     QMainWindow::resizeEvent(event);
+    const bool wasNarrow = event->oldSize().width() < kToolPanelResponsiveMinWidth;
+    const bool isNarrow = width() < kToolPanelResponsiveMinWidth;
+    if (wasNarrow != isNarrow) {
+        updateToolPanelResponsiveVisibility();
+    }
     if (QToolBar* toolbar = findChild<QToolBar*>(QStringLiteral("MainToolBar"))) {
         toolbar->setToolButtonStyle(width() < 1180 ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
     }

@@ -91,13 +91,15 @@ void DisplayManager::displayData(const DisplayData& data, int delayMs, bool pres
 
     // Display the data (with optional delay)
     if (data.imageData()) {
-        if (delayMs > 0) {
-            QTimer::singleShot(delayMs, target,
-                               [target, data, preserveView]() { target->displayData(data, preserveView); });
-        } else {
+        const auto display = [this, target, data, preserveView]() {
             target->displayData(data, preserveView);
+            emit dataDisplayed(target->viewportId());
+        };
+        if (delayMs > 0) {
+            QTimer::singleShot(delayMs, target, display);
+        } else {
+            display();
         }
-        emit dataDisplayed(target->viewportId());
     } else if (data.pointCloudData()) {
         qDebug() << "[DisplayManager] Routing PointCloudData to ViewportWidget, points="
                  << data.pointCloudData()->size();
@@ -125,14 +127,14 @@ void DisplayManager::displayDualData(const QImage& image, const DisplayData& clo
         qWarning() << "DisplayManager: No available viewport for dual image and point cloud";
         return;
     }
-    const auto display = [target, image, cloudData, preserveView]() {
+    const auto display = [this, target, image, cloudData, preserveView]() {
         target->setDualData(image, cloudData, ViewportWidget::DisplayMode::Auto3D, preserveView);
+        emit dataDisplayed(target->viewportId());
     };
     if (delayMs > 0)
         QTimer::singleShot(delayMs, target, display);
     else
         display();
-    emit dataDisplayed(target->viewportId());
 }
 
 void DisplayManager::displayData(IDisplayPort* source, int delayMs) {
@@ -166,13 +168,15 @@ void DisplayManager::displayToViewport(const DisplayData& data, const QString& v
     }
 
     if (data.imageData()) {
-        if (delayMs > 0) {
-            QTimer::singleShot(delayMs, target,
-                               [target, data, preserveView]() { target->displayData(data, preserveView); });
-        } else {
+        const auto display = [this, target, data, viewportId, preserveView]() {
             target->displayData(data, preserveView);
+            emit dataDisplayed(viewportId);
+        };
+        if (delayMs > 0) {
+            QTimer::singleShot(delayMs, target, display);
+        } else {
+            display();
         }
-        emit dataDisplayed(viewportId);
     }
 }
 

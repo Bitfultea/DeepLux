@@ -696,6 +696,11 @@ QWidget* PropertyPanel::createNumberWidget(const QString& key, const QJsonObject
     spin->setRange(-999999, 999999);
     spin->setDecimals(info.value("decimals").toInt(2));
 
+    // 隐藏上下步进键：绝大多数数字参数范围很大（如 ROI 坐标 0–1e6、step=1），
+    // 步进键既占宽度又几乎用不上；键盘 ↑/↓ 与滚轮仍可步进，范围钳制不变。
+    // 与矩阵单元格（createMatrixWidget）的 NoButtons 风格保持一致。
+    spin->setButtonSymbols(QAbstractSpinBox::NoButtons);
+
     // 使用 ui.parameters 中的 min/max/step
     if (info.contains("min")) {
         spin->setMinimum(info.value("min").toDouble());

@@ -39,6 +39,7 @@
 #include <QUuid>
 #include <QVector>
 #include <memory>
+#include <optional>
 
 class QDialog;
 class QMessageBox;
@@ -111,6 +112,16 @@ public:
     // 用于"关闭检查器后测量叠加清除"回归。
     void clearSelectionForCapture() {
         selectModule(QString(), false);
+    }
+    void adaptInspectorLayoutForTest() {
+        adaptInspectorLayout();
+    }
+    void setLatestDisplayFrameForTest(const DisplayFrame& frame) {
+        m_latestDisplayFrame = frame;
+        m_hasDisplayFrame = frame.hasSnapshot();
+    }
+    void updateFitResultOverlay3DForTest(const QMap<QString, QVariantMap>& snapshot) {
+        updateFitResultOverlay3D(snapshot);
     }
     void renderDisplayFrameForTest(const DisplayFrame& frame) {
         renderDisplayFrame(frame);
@@ -435,6 +446,8 @@ protected:
     QString m_displayingModuleId;          // 正在显示图像的模块（用于记录视口归属）
     QString m_displayRequestModuleId;      // displayImage/renderDisplayFrame 的请求者（含双数据路径）
     QString m_fitOverlayAppliedViewportId; // 当前承载拟合叠加的视口；空表示无
+    // 已应用的云范围：同视口范围变化时重算，相同帧的重触发不重复重建。
+    std::optional<QRectF> m_fitOverlayAppliedCloudBounds;
     bool m_displayingImage2D = false;
 
     // 模块输出所在视口 + 图像缓存键：框选会话用它定位并检查内容身份。
@@ -548,10 +561,12 @@ protected:
     // ===== 阶段 9: 自适应布局与状态保存 =====
     void saveSettings();
     void loadSettings();
+    void updateToolPanelResponsiveVisibility();
     void adaptInspectorLayout();
     bool m_inspectorClosed = false;
+    // 用户显式关闭工具面板的意图（×按钮/视图菜单/Agent 工具在 setVisible 前写入）。
+    // 不得从 visibilityChanged 反推：窗口 hide/最小化传播的隐藏不是用户意图。
     bool m_toolPanelUserClosed = false;
-    bool m_toolPanelSuppressSignal = false; // 自适应隐藏时抑制 visibilityChanged 设 userClosed
 
 signals:
     void structureEditFailed(const QString& error);

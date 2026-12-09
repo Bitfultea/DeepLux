@@ -242,7 +242,10 @@ private:
     QWidget* m_emptyState = nullptr;
 
     // 当前状态
-    IModule* m_currentModule = nullptr;
+    // QPointer：onProjectOpened 等处以 QueuedConnection 延迟调用 refreshFromModule，
+    // 模块可能先被析构；裸指针的 null 守卫拦不住悬垂非空指针，会把已释放对象传给
+    // PropertyPanel::setModule 造成 UAF。QPointer 在模块析构时自动置空，使守卫生效。
+    QPointer<IModule> m_currentModule;
     QString m_instanceId;
     PluginInfo m_currentInfo;
     bool m_pinned = false;

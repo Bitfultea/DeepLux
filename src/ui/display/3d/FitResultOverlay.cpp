@@ -27,7 +27,7 @@ void appendScalar(QStringList& lines, const QString& label, const QVariantMap& d
 } // namespace
 
 std::optional<FitResultOverlay> buildFitResultOverlay(const QVariantMap& moduleData,
-                                                       const std::optional<QRectF>& cloudBounds) {
+                                                      const std::optional<QRectF>& cloudBounds) {
     const auto plane =
         MeasurementData::parsePlane3D(moduleData.value(QString::fromLatin1(MeasurementKeys::Plane)), nullptr);
     if (!plane) {
@@ -67,8 +67,7 @@ std::optional<FitResultOverlay> buildFitResultOverlay(const QVariantMap& moduleD
     const Eigen::Vector3d v1 = b - a;
     const Eigen::Vector3d v2 = c - a;
     // 手写叉积：避免依赖 Eigen/Geometry 的表达式模板 cross（libdeeplux_ui 未链接该模块）
-    Eigen::Vector3d normal(v1.y() * v2.z() - v1.z() * v2.y(),
-                           v1.z() * v2.x() - v1.x() * v2.z(),
+    Eigen::Vector3d normal(v1.y() * v2.z() - v1.z() * v2.y(), v1.z() * v2.x() - v1.x() * v2.z(),
                            v1.x() * v2.y() - v1.y() * v2.x());
     const double normalLength = normal.norm();
     const bool usableNormal = std::isfinite(normalLength) && normalLength > 1e-12;
@@ -84,19 +83,24 @@ std::optional<FitResultOverlay> buildFitResultOverlay(const QVariantMap& moduleD
             normal = -normal;
         }
         const double d = -normal.dot(a);
-        const auto zAt = [&](double x, double y) {
-            return -(normal.x() * x + normal.y() * y + d) / normal.z();
-        };
+        const auto zAt = [&](double x, double y) { return -(normal.x() * x + normal.y() * y + d) / normal.z(); };
         const QRectF bounds = effectiveBounds->normalized();
         MeasurementOverlayFace3D face;
         face.vertices.push_back(Eigen::Vector3d(bounds.left(), bounds.top(), zAt(bounds.left(), bounds.top())));
         face.vertices.push_back(Eigen::Vector3d(bounds.right(), bounds.top(), zAt(bounds.right(), bounds.top())));
-        face.vertices.push_back(
-            Eigen::Vector3d(bounds.right(), bounds.bottom(), zAt(bounds.right(), bounds.bottom())));
+        face.vertices.push_back(Eigen::Vector3d(bounds.right(), bounds.bottom(), zAt(bounds.right(), bounds.bottom())));
         face.vertices.push_back(Eigen::Vector3d(bounds.left(), bounds.bottom(), zAt(bounds.left(), bounds.bottom())));
         overlay.faces.append(face);
     } else {
-        // 无点云范围时退化为旧的 A/B/C 三点三角形，兼容既有调用方。
+        // 无范围也要让用户看到「面」：用 Plane3D 自身三点构成三角形面片，
+        // 同时保留 A/B/C 点线（既兼容既有调用方，也避免只剩线框看不出是平面）。
+        if (usableNormal) {
+            MeasurementOverlayFace3D triangle;
+            triangle.vertices.push_back(a);
+            triangle.vertices.push_back(b);
+            triangle.vertices.push_back(c);
+            overlay.faces.append(triangle);
+        }
         overlay.points.append(MeasurementOverlayPoint3D{a, QStringLiteral("A")});
         overlay.points.append(MeasurementOverlayPoint3D{b, QStringLiteral("B")});
         overlay.points.append(MeasurementOverlayPoint3D{c, QStringLiteral("C")});
@@ -104,7 +108,6 @@ std::optional<FitResultOverlay> buildFitResultOverlay(const QVariantMap& moduleD
         overlay.lines.append(MeasurementOverlayLine3D{b, c, QString()});
         overlay.lines.append(MeasurementOverlayLine3D{c, a, QString()});
     }
-
     QStringList lines;
     lines.append(QStringLiteral("平面拟合"));
     appendScalar(lines, QStringLiteral("法向量 X"), moduleData, QStringLiteral("plane_nx"), 4);
@@ -118,6 +121,11 @@ std::optional<FitResultOverlay> buildFitResultOverlay(const QVariantMap& moduleD
     appendScalar(lines, QStringLiteral("有效点数"), moduleData, QStringLiteral("valid_pixel_count"), 0);
     overlay.infoLines = lines;
     return overlay;
+}
+
+bool hasValidFitPlane(const QVariantMap& moduleData) {
+    return MeasurementData::parsePlane3D(moduleData.value(QString::fromLatin1(MeasurementKeys::Plane)), nullptr)
+        .has_value();
 }
 
 } // namespace DeepLux

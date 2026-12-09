@@ -1266,9 +1266,8 @@ QJsonObject MainWindow::executeAgentDataSourceViewAction(const QString& toolName
         action->setChecked(requestedVisible);
         if (m_focusMode && requestedVisible) {
             if (panel == QLatin1String("tools")) {
-                m_toolPanelSuppressSignal = true;
+                // 聚焦模式下工具面板保持隐藏（userClosed 已在上方按请求值写入）。
                 m_toolBoxDock->setVisible(false);
-                m_toolPanelSuppressSignal = false;
             } else if (panel == QLatin1String("bottom")) {
                 m_focusSavedLogVisible = true;
                 m_logDock->setVisible(false);
