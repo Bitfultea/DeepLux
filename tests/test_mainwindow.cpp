@@ -907,6 +907,7 @@ private slots:
     void testDelayedDualDisplaySignalsAfterRender();
     void testFitOverlayRefreshesWhenSameViewportCloudBoundsChange();
     void testFitOverlayRejectsAmbiguousMultiViewportTarget();
+    void testFloatingInspectorDoesNotOutliveMainWindow();
     void testLogDockTopCornersStayContinuousAroundTabs();
     void testPluginConfigDialogRestylesLegacyDarkPlugin();
     void testGrabImageEditorSurvivesCommitSignal();
@@ -10243,6 +10244,32 @@ void TestMainWindow::testFitOverlayRejectsAmbiguousMultiViewportTarget() {
     window.updateFitResultOverlay3DForTest(snapshot);
     QVERIFY2(first->viewport3D()->measurementFaces3D().size() == 1,
              "unique 3D viewport must still receive the fit face");
+}
+
+void TestMainWindow::testFloatingInspectorDoesNotOutliveMainWindow() {
+    QPointer<ModuleInspectorPanel> inspector;
+    {
+        MainWindow window;
+        inspector = window.findChild<ModuleInspectorPanel*>();
+        QVERIFY(inspector);
+        window.resize(900, 650);
+        window.show();
+        QCoreApplication::processEvents();
+        auto* toolsAction = window.findChild<QAction*>(QStringLiteral("WorkspaceToolsPanelAction"));
+        QVERIFY(toolsAction);
+        if (!toolsAction->isChecked())
+            toolsAction->trigger();
+        QCoreApplication::processEvents();
+        window.adaptInspectorLayoutForTest();
+        QTRY_COMPARE(inspector->layoutMode(), ModuleInspectorPanel::LayoutMode::Floating);
+        QVERIFY(inspector->isWindow());
+    }
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCoreApplication::processEvents();
+    const bool destroyed = inspector.isNull();
+    if (!destroyed)
+        inspector->deleteLater();
+    QVERIFY2(destroyed, "floating inspector must remain owned by MainWindow");
 }
 
 void TestMainWindow::testLogDockTopCornersStayContinuousAroundTabs() {

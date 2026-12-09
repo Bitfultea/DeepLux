@@ -3982,6 +3982,12 @@ void MainWindow::adaptInspectorLayout() {
             }
         }
         m_inspectorPanel->setLayoutMode(newMode);
+        if (newMode == ModuleInspectorPanel::LayoutMode::Floating) {
+            // Qt::Tool 仍是顶层窗口，但需要主窗口作为所有者，随主窗口关闭/销毁。
+            m_inspectorPanel->setParent(this);
+            m_inspectorPanel->setWindowFlags(Qt::Tool);
+            m_inspectorPanel->show();
+        }
         // 高: 折叠/展开后重分配 splitter 空间
         if (m_rightTopSplitter) {
             QList<int> sizes = m_rightTopSplitter->sizes();
