@@ -33,6 +33,7 @@ private:
     V4L2DiscoveryWorker* m_worker = nullptr;
     QByteArray m_payload;
     bool m_hasPayload = false;
+    bool m_threadStarted = false;
     bool m_threadFinished = false;
 };
 

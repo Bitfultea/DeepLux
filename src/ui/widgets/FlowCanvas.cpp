@@ -6,7 +6,9 @@
 #include "core/manager/ProjectManager.h"
 #include "core/model/Project.h"
 
+#include <QAction>
 #include <QApplication>
+#include <QCursor>
 #include <QDebug>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -14,9 +16,11 @@
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsTextItem>
 #include <QHash>
+#include <QMenu>
 #include <QMetaMethod>
 #include <QMimeData>
 #include <QPainter>
+#include <QPainterPathStroker>
 #include <QPolygonF>
 #include <QSet>
 #include <QToolTip>
@@ -138,9 +142,34 @@ void FlowCanvas::applyTheme(bool isDark) {
 bool FlowCanvas::portsCompatible(const PortSpec& fromPort, const PortSpec& toPort) {
     if (fromPort.control != toPort.control)
         return false;
-    if (fromPort.type == DataType::Any || toPort.type == DataType::Any)
-        return true;
-    return fromPort.type == toPort.type;
+    // 与引擎/Agent 共用连接级类型兼容（Image2D~HeightMap2D 互为兼容，Any 通配，其余精确匹配）。
+    return dataTypesCompatible(fromPort.type, toPort.type);
+}
+
+bool FlowCanvas::dataEdgeWouldCreateCycle(const QList<ModuleConnection>& connections, const QString& fromId,
+                                          const QString& toId) {
+    if (fromId == toId)
+        return true; // 自环
+    // 从 toId 沿现有「数据边」出发看能否到达 fromId；能到达则新增 from→to 会闭合数据环。
+    // 控制边（含合法循环回边）不参与数据环判定，避免误拒合法替换。
+    QSet<QString> visited;
+    QList<QString> stack;
+    stack.append(toId);
+    while (!stack.isEmpty()) {
+        const QString cur = stack.takeLast();
+        if (cur == fromId)
+            return true;
+        if (visited.contains(cur))
+            continue;
+        visited.insert(cur);
+        for (const ModuleConnection& c : connections) {
+            if (c.edgeType == QLatin1String("control"))
+                continue;
+            if (c.fromModuleId == cur)
+                stack.append(c.toModuleId);
+        }
+    }
+    return false;
 }
 
 QString FlowCanvas::connectionKey(const ModuleConnection& connection) {
@@ -219,21 +248,44 @@ void FlowCanvas::removeNode(const QString& nodeId) {
 }
 
 void FlowCanvas::removeConnectionsForNode(const QString& nodeId) {
+    struct RemovedEdge {
+        QString fromId;
+        QString toId;
+    };
+    QList<RemovedEdge> removed;
+    QSet<QString> survivors;
+
     for (int i = m_connections.size() - 1; i >= 0; i--) {
         FlowConnectionItem* conn = m_connections[i];
         if (conn->fromNodeId() == nodeId || conn->toNodeId() == nodeId) {
             const QString fromId = conn->fromNodeId();
             const QString toId = conn->toNodeId();
             m_scene->removeItem(conn);
-            delete conn;
             m_connections.removeAt(i);
-            if (!m_loadingProject) {
-                Project* project = ProjectManager::instance().currentProject();
-                if (project) {
-                    project->removeConnection(fromId, toId);
-                }
-                emit connectionRemoved(fromId, toId);
+            delete conn;
+            removed.append({fromId, toId});
+            const QString survivorId = (fromId == nodeId) ? toId : fromId;
+            if (!survivorId.isEmpty() && survivorId != nodeId)
+                survivors.insert(survivorId);
+        }
+    }
+
+    // 删除节点导致其连线被清时，存活的另一端若有“已连接 secondary”会重新收起，
+    // 统一刷新其尺寸与连线端点，避免空白高度、命中区错位或残留锚点。
+    for (const QString& survivorId : survivors) {
+        if (FlowNodeItem* survivor = m_nodes.value(survivorId)) {
+            survivor->refreshAfterConnectionChange();
+            updateConnectionsForNode(survivorId);
+        }
+    }
+
+    if (!m_loadingProject) {
+        Project* project = ProjectManager::instance().currentProject();
+        for (const RemovedEdge& edge : removed) {
+            if (project) {
+                project->removeConnection(edge.fromId, edge.toId);
             }
+            emit connectionRemoved(edge.fromId, edge.toId);
         }
     }
 }
@@ -272,6 +324,13 @@ void FlowCanvas::addConnection(const QString& fromNodeId, const QString& fromPor
     // B5.1：计划应用后新增的连线也要继承同一份回边视觉，避免 loadFromProject 重建后丢失标记。
     conn->setLoopBackEdge(isLoopBackConnection(m_loopBackEdgeKeys, conn));
 
+    // 新连接可能让某 secondary 输出因“已连接”而变为可见，从而改变两端可见端口数。
+    // 先重算尺寸（端口位置随之变化），再刷新两端连线端点，避免错位。
+    fromItem->refreshAfterConnectionChange();
+    toItem->refreshAfterConnectionChange();
+    updateConnectionsForNode(fromNodeId);
+    updateConnectionsForNode(toNodeId);
+
     if (!m_loadingProject && !m_syncingFromProject) {
         Project* project = ProjectManager::instance().currentProject();
         if (project) {
@@ -292,17 +351,28 @@ void FlowCanvas::addConnection(const QString& fromNodeId, const QString& fromPor
 
 void FlowCanvas::removeConnection(const QString& fromNodeId, const QString& fromPortId, const QString& toNodeId,
                                   const QString& toPortId) {
-    const QString key = connectionKey(fromNodeId, fromPortId, toNodeId, toPortId);
+    const QString normFromPort = fromPortId.isEmpty() ? QStringLiteral("image") : fromPortId;
+    const QString normToPort = toPortId.isEmpty() ? QStringLiteral("image") : toPortId;
+    const QString key = connectionKey(fromNodeId, normFromPort, toNodeId, normToPort);
     for (int i = m_connections.size() - 1; i >= 0; i--) {
         FlowConnectionItem* conn = m_connections[i];
         if (connectionKey(conn->fromNodeId(), conn->fromPortId(), conn->toNodeId(), conn->toPortId()) == key) {
+            const QString matchedFromPort = conn->fromPortId();
+            const QString matchedToPort = conn->toPortId();
             m_scene->removeItem(conn);
             m_connections.removeAt(i);
             delete conn;
+            // 连线删除后 secondary 输出可能恢复收起（不再 connected），刷新两端尺寸与连线端点。
+            if (FlowNodeItem* fromNode = m_nodes.value(fromNodeId))
+                fromNode->refreshAfterConnectionChange();
+            if (FlowNodeItem* toNode = m_nodes.value(toNodeId))
+                toNode->refreshAfterConnectionChange();
+            updateConnectionsForNode(fromNodeId);
+            updateConnectionsForNode(toNodeId);
             if (!m_loadingProject && !m_syncingFromProject) {
                 Project* project = ProjectManager::instance().currentProject();
                 if (project) {
-                    project->removeConnectionWithPorts(fromNodeId, fromPortId, toNodeId, toPortId);
+                    project->removeConnectionWithPorts(fromNodeId, matchedFromPort, toNodeId, matchedToPort);
                 }
             }
             emit connectionRemoved(fromNodeId, toNodeId);
@@ -485,6 +555,11 @@ void FlowCanvas::clearConnections() {
         }
     }
     m_connections.clear();
+    // 单独清空连线后，因已连接而强制展开的 secondary 输出应恢复收起并刷新几何。
+    for (FlowNodeItem* node : m_nodes) {
+        if (node)
+            node->refreshAfterConnectionChange();
+    }
 }
 
 QStringList FlowCanvas::nodeIds() const {
@@ -687,6 +762,70 @@ void FlowCanvas::drawBackground(QPainter* painter, const QRectF& rect) {
     painter->restore();
 }
 
+void FlowCanvas::keyPressEvent(QKeyEvent* event) {
+    // Delete/Backspace 删除当前选中的连线（节点删除仍由流程树等入口处理）。
+    if (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) {
+        struct EdgeRef {
+            QString fromId;
+            QString fromPort;
+            QString toId;
+            QString toPort;
+        };
+        QList<EdgeRef> selectedConns;
+        for (QGraphicsItem* item : m_scene->selectedItems()) {
+            if (FlowConnectionItem* conn = dynamic_cast<FlowConnectionItem*>(item)) {
+                selectedConns.append({conn->fromNodeId(), conn->fromPortId(), conn->toNodeId(), conn->toPortId()});
+            }
+        }
+        if (!selectedConns.isEmpty()) {
+            if (RunEngine::instance().isBusy()) {
+                emit editRejected(tr("流程运行中，无法删除连线"));
+                event->accept();
+                return;
+            }
+            // 按值快照逐条删除，避免信号槽级联改动画布导致指针悬空。
+            for (const EdgeRef& edge : selectedConns) {
+                removeConnection(edge.fromId, edge.fromPort, edge.toId, edge.toPort);
+            }
+            event->accept();
+            return;
+        }
+    }
+    QGraphicsView::keyPressEvent(event);
+}
+
+void FlowCanvas::contextMenuEvent(QContextMenuEvent* event) {
+    // 右键连线弹出删除菜单（命中依赖 shape() 的加粗命中区）。
+    QGraphicsItem* item = itemAt(event->pos());
+    FlowConnectionItem* conn = item ? dynamic_cast<FlowConnectionItem*>(item) : nullptr;
+    if (conn) {
+        if (RunEngine::instance().isBusy()) {
+            emit editRejected(tr("流程运行中，无法删除连线"));
+            return;
+        }
+        // 选中当前命中的连线并在菜单中展示端点，避免交叉连线误删。
+        m_scene->clearSelection();
+        conn->setSelected(true);
+        // 捕获端点字符串（而非 conn 指针）：菜单 exec 期间 conn 可能已被删除。
+        const QString from = conn->fromNodeId();
+        const QString fromPort = conn->fromPortId();
+        const QString to = conn->toNodeId();
+        const QString toPort = conn->toPortId();
+        QMenu menu(this);
+        QAction* deleteAction = menu.addAction(tr("删除连线 (%1.%2 → %3.%4)").arg(from, fromPort, to, toPort));
+        connect(deleteAction, &QAction::triggered, this, [this, from, fromPort, to, toPort]() {
+            if (RunEngine::instance().isBusy()) {
+                emit editRejected(tr("流程运行中，无法删除连线"));
+                return;
+            }
+            removeConnection(from, fromPort, to, toPort);
+        });
+        menu.exec(event->globalPos());
+        return;
+    }
+    QGraphicsView::contextMenuEvent(event);
+}
+
 // ========== FlowNodeItem ==========
 
 FlowNodeItem::FlowNodeItem(const QString& nodeId, const QString& name, const QString& moduleId, QGraphicsItem* parent)
@@ -702,7 +841,7 @@ void FlowNodeItem::setPortSpecs(const QList<PortSpec>& inputs, const QList<PortS
     prepareGeometryChange(); // P2-fix: 几何变更前通知场景
     m_inputPortSpecs = inputs;
     m_outputPortSpecs = outputs;
-    m_height = qMax<qreal>(64, 32 + qMax(inputs.size(), outputs.size()) * 18.0);
+    recalcGeometry(); // 按可见端口数重算卡片宽高（收起时 secondary 不占位）
     update();
 }
 
@@ -756,7 +895,8 @@ QPointF FlowNodeItem::inputPortPos(int index) const {
 }
 
 QPointF FlowNodeItem::outputPortPos(int index) const {
-    const int count = qMax(1, m_outputPortSpecs.size());
+    // item 3：按可见输出端口排布（收起时 secondary 结果不占位）
+    const int count = qMax(1, visibleOutputSpecs().size());
     const qreal spacing = 20.0;
     const qreal x = m_width / 2 + (index - (count - 1) / 2.0) * spacing;
     return QPointF(x, m_height);
@@ -771,11 +911,13 @@ QPointF FlowNodeItem::inputPortPos(const QString& portId) const {
 }
 
 QPointF FlowNodeItem::outputPortPos(const QString& portId) const {
-    for (int i = 0; i < m_outputPortSpecs.size(); ++i) {
-        if (m_outputPortSpecs[i].id == portId)
+    const QList<PortSpec> vis = visibleOutputSpecs();
+    for (int i = 0; i < vis.size(); ++i) {
+        if (vis[i].id == portId)
             return outputPortPos(i);
     }
-    return outputPortPos(0);
+    // 不可见的 secondary（理论上不会出现：有连接的 secondary 强制可见）——回退到底边中心。
+    return QPointF(m_width / 2, m_height);
 }
 
 QString FlowNodeItem::inputPortAt(const QPointF& pos) const {
@@ -793,14 +935,104 @@ QString FlowNodeItem::inputPortAt(const QPointF& pos) const {
 
 QString FlowNodeItem::outputPortAt(const QPointF& pos) const {
     const QPointF local = mapFromScene(pos);
-    for (int i = 0; i < m_outputPortSpecs.size(); ++i) {
+    const QList<PortSpec> vis = visibleOutputSpecs();
+    for (int i = 0; i < vis.size(); ++i) {
         const QPointF portPos = outputPortPos(i);
         const qreal dx = local.x() - portPos.x();
         const qreal dy = local.y() - portPos.y();
         if (dx * dx + dy * dy <= 36.0)
-            return m_outputPortSpecs[i].id;
+            return vis[i].id;
     }
     return QString();
+}
+
+// ==================== 结果分组辅助 ====================
+
+bool FlowNodeItem::isOutputPortConnected(const QString& portId) const {
+    QGraphicsScene* sc = scene();
+    FlowCanvas* canvas = sc ? qobject_cast<FlowCanvas*>(sc->parent()) : nullptr;
+    if (!canvas)
+        return false;
+    for (FlowConnectionItem* conn : canvas->m_connections) {
+        if (conn && conn->fromNodeId() == m_nodeId && conn->fromPortId() == portId)
+            return true;
+    }
+    return false;
+}
+
+QList<PortSpec> FlowNodeItem::visibleOutputSpecs() const {
+    if (m_resultsExpanded)
+        return m_outputPortSpecs;
+    QList<PortSpec> vis;
+    for (const PortSpec& s : m_outputPortSpecs) {
+        // secondary 收起，除非它已有活跃连接（避免把现有连线孤立成不可见端口）。
+        if (s.role != PortRole::Secondary || isOutputPortConnected(s.id))
+            vis.append(s);
+    }
+    return vis;
+}
+
+int FlowNodeItem::unconnectedSecondaryCount() const {
+    int n = 0;
+    for (const PortSpec& s : m_outputPortSpecs) {
+        if (s.role == PortRole::Secondary && !isOutputPortConnected(s.id))
+            ++n;
+    }
+    return n;
+}
+
+int FlowNodeItem::collapsedSecondaryCount() const {
+    return m_resultsExpanded ? 0 : unconnectedSecondaryCount();
+}
+
+bool FlowNodeItem::hasResultsExpander() const {
+    // 仅当存在未连接的 secondary 输出（即确有可展开/可收起的端口）时显示入口。
+    return unconnectedSecondaryCount() > 0;
+}
+
+void FlowNodeItem::recalcGeometry() {
+    const int outCount = visibleOutputSpecs().size();
+    const int maxPorts = qMax(m_inputPortSpecs.size(), outCount);
+    // 端口多于 9 个时同步扩展卡片宽度，保证所有端口圆点与标签都落在 boundingRect/shape 内。
+    m_width = qMax<qreal>(220.0, maxPorts * 20.0 + 40.0);
+    // 有结果分组入口时保证最低高度 76px，使入口矩形与副标题（y<=49）及底边端口命中区（y>=m_height-6）均无重叠。
+    const qreal minHeight = hasResultsExpander() ? 76.0 : 64.0;
+    m_height = qMax<qreal>(minHeight, 32 + maxPorts * 18.0);
+}
+
+QRectF FlowNodeItem::resultsExpanderRect() const {
+    // 「+N ▸ / 收起」入口：位于卡片内部右下角，底边距底缘 8px，避开 6px 半径的输出端口命中圆。
+    return QRectF(m_width - 62, m_height - 23, 56, 15);
+}
+
+QString FlowNodeItem::resultsExpanderAt(const QPointF& pos) const {
+    if (!hasResultsExpander())
+        return QString();
+    const QPointF local = mapFromScene(pos);
+    if (resultsExpanderRect().contains(local))
+        return QStringLiteral("++results-expander");
+    return QString();
+}
+
+void FlowNodeItem::setResultsExpanded(bool expanded) {
+    if (m_resultsExpanded == expanded)
+        return;
+    prepareGeometryChange(); // 宽高随展开状态变化
+    m_resultsExpanded = expanded;
+    recalcGeometry();
+    update();
+    // 切换后端口位置随尺寸变化，刷新本节点连线端点，避免错位。
+    if (QGraphicsScene* sc = scene()) {
+        if (FlowCanvas* canvas = qobject_cast<FlowCanvas*>(sc->parent()))
+            canvas->updateConnectionsForNode(m_nodeId);
+    }
+}
+
+void FlowNodeItem::refreshAfterConnectionChange() {
+    // 连线增删后按当前连通性重算尺寸（已连接的 secondary 强制可见会改变可见端口数）。
+    prepareGeometryChange();
+    recalcGeometry();
+    update();
 }
 
 void FlowNodeItem::paint(QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget) {
@@ -933,19 +1165,36 @@ void FlowNodeItem::paint(QPainter* painter, const QStyleOptionGraphicsItem* opti
         painter->drawEllipse(QPointF(m_width / 2, 0), 5, 5);
     }
 
-    // 输出端口
-    for (int i = 0; i < m_outputPortSpecs.size(); i++) {
+    // 输出端口（只画可见端口；收起时未连接的 secondary 结果进「+N ▸」入口）
+    const QList<PortSpec> visOut = visibleOutputSpecs();
+    for (int i = 0; i < visOut.size(); i++) {
         const QPointF pos = outputPortPos(i);
-        const PortSpec& spec = m_outputPortSpecs[i];
+        const PortSpec& spec = visOut[i];
         const QColor& pc = spec.control ? controlPortColor : portColor;
         painter->setBrush(pc);
         painter->setPen(QPen(pc.darker(120), 1));
         painter->drawEllipse(pos, 5, 5);
     }
+    // 仅在节点完全未声明输出端口时绘制默认圆点；全 secondary 收起时不画假端口。
     if (m_outputPortSpecs.isEmpty()) {
         painter->setBrush(portColor);
         painter->setPen(QPen(portColor.darker(120), 1));
         painter->drawEllipse(QPointF(m_width / 2, m_height), 5, 5);
+    }
+    // 结果分组入口：收起时显示「+N ▸」（可展开），展开时显示「收起」（可恢复紧凑）。
+    if (hasResultsExpander()) {
+        const QRectF expanderRect = resultsExpanderRect();
+        painter->setPen(QPen(portColor.darker(110), 1));
+        painter->setBrush(isDark ? QColor(60, 60, 66) : QColor(235, 240, 245));
+        painter->drawRoundedRect(expanderRect, 4, 4);
+        QFont expanderFont = painter->font();
+        expanderFont.setPointSize(7);
+        painter->setFont(expanderFont);
+        painter->setPen(secondaryTextColor);
+        const QString expanderLabel = m_resultsExpanded
+                                          ? QStringLiteral("收起")
+                                          : QStringLiteral("+%1 \xE2\x96\xB8").arg(collapsedSecondaryCount());
+        painter->drawText(expanderRect, Qt::AlignCenter, expanderLabel);
     }
 
     // P2-fix: 端口名称标签
@@ -958,9 +1207,9 @@ void FlowNodeItem::paint(QPainter* painter, const QStyleOptionGraphicsItem* opti
         const QString label = pid.length() > 6 ? pid.left(5) + QChar(0x2026) : pid;
         painter->drawText(QRectF(pos.x() - 30, -14, 60, 12), Qt::AlignCenter, label);
     }
-    for (int i = 0; i < m_outputPortSpecs.size(); ++i) {
+    for (int i = 0; i < visOut.size(); ++i) {
         const QPointF pos = outputPortPos(i);
-        const QString& pid = m_outputPortSpecs[i].id;
+        const QString& pid = visOut[i].id;
         const QString label = pid.length() > 6 ? pid.left(5) + QChar(0x2026) : pid;
         painter->drawText(QRectF(pos.x() - 30, m_height + 2, 60, 12), Qt::AlignCenter, label);
     }
@@ -1006,6 +1255,14 @@ QVariant FlowNodeItem::itemChange(GraphicsItemChange change, const QVariant& val
 }
 
 void FlowNodeItem::hoverMoveEvent(QGraphicsSceneHoverEvent* event) {
+    if (!resultsExpanderAt(event->scenePos()).isEmpty()) {
+        setCursor(Qt::PointingHandCursor);
+        const QString tip = m_resultsExpanded ? QStringLiteral("收起次级结果端口")
+                                              : QStringLiteral("展开 %1 个次级结果端口").arg(collapsedSecondaryCount());
+        QToolTip::showText(event->screenPos(), tip);
+        return;
+    }
+    unsetCursor();
     const QString inPort = inputPortAt(event->scenePos());
     if (!inPort.isEmpty()) {
         for (const PortSpec& spec : m_inputPortSpecs) {
@@ -1038,13 +1295,20 @@ void FlowNodeItem::hoverMoveEvent(QGraphicsSceneHoverEvent* event) {
 }
 
 void FlowNodeItem::hoverLeaveEvent(QGraphicsSceneHoverEvent* event) {
+    unsetCursor();
     QToolTip::hideText();
     QGraphicsItem::hoverLeaveEvent(event);
 }
 
 void FlowNodeItem::mousePressEvent(QGraphicsSceneMouseEvent* event) {
-    // 检查是否点击在输出端口上
+    // 检查是否点击在输出端口或结果分组入口上
     if (event->button() == Qt::LeftButton) {
+        // 点击「+N ▸ / 收起」入口切换展开/收起（不作为端口拖拽或节点移动）
+        if (!resultsExpanderAt(event->scenePos()).isEmpty()) {
+            setResultsExpanded(!m_resultsExpanded);
+            event->accept();
+            return;
+        }
         const QString portId = outputPortAt(event->scenePos());
         if (!portId.isEmpty()) {
             m_draggingConnection = true;
@@ -1090,10 +1354,23 @@ void FlowNodeItem::mouseMoveEvent(QGraphicsSceneMouseEvent* event) {
             const QPointF start = scenePos() + outputPortPos(m_dragFromPortId);
             canvas->showDragLine(start, m_dragCurrentPos);
         }
-        // P2-fix: 先清除旧高亮，再设置新高亮
-        if (m_highlightedTarget)
-            m_highlightedTarget->setHighlightCompatible(false);
-        m_highlightedTarget = nullptr;
+        // 先按 ID 安全清除旧高亮（同时兼容 canvas 管理与直接加入 scene 的节点），避免悬空指针
+        if (!m_highlightedTargetId.isEmpty() && currentScene) {
+            FlowNodeItem* prevTarget = canvas ? canvas->nodeItem(m_highlightedTargetId) : nullptr;
+            if (!prevTarget) {
+                for (QGraphicsItem* item : currentScene->items()) {
+                    if (FlowNodeItem* node = dynamic_cast<FlowNodeItem*>(item)) {
+                        if (node->nodeId() == m_highlightedTargetId) {
+                            prevTarget = node;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (prevTarget)
+                prevTarget->setHighlightCompatible(false);
+        }
+        m_highlightedTargetId.clear();
         if (currentScene) {
             for (QGraphicsItem* item : currentScene->items(event->scenePos())) {
                 FlowNodeItem* targetNode = dynamic_cast<FlowNodeItem*>(item);
@@ -1113,7 +1390,7 @@ void FlowNodeItem::mouseMoveEvent(QGraphicsSceneMouseEvent* event) {
                         }
                     }
                     targetNode->setHighlightCompatible(compatible);
-                    m_highlightedTarget = targetNode;
+                    m_highlightedTargetId = targetNode->nodeId();
                     break;
                 }
             }
@@ -1145,15 +1422,36 @@ void FlowNodeItem::mouseMoveEvent(QGraphicsSceneMouseEvent* event) {
 void FlowNodeItem::mouseReleaseEvent(QGraphicsSceneMouseEvent* event) {
     if (m_draggingConnection) {
         m_draggingConnection = false;
+        const QString fromId = nodeId();
+        const QString fromPort = m_dragFromPortId;
+        m_dragFromPortId.clear();
+        m_movedDuringDrag = false;
+
         QGraphicsScene* currentScene = scene();
         FlowCanvas* canvas = currentScene ? qobject_cast<FlowCanvas*>(currentScene->parent()) : nullptr;
         // P1-fix: 隐藏场景级临时连线
         if (canvas)
             canvas->hideDragLine();
-        // P2-fix: 清除高亮
-        if (m_highlightedTarget)
-            m_highlightedTarget->setHighlightCompatible(false);
-        m_highlightedTarget = nullptr;
+        // 清除高亮
+        if (!m_highlightedTargetId.isEmpty() && currentScene) {
+            FlowNodeItem* prevTarget = canvas ? canvas->nodeItem(m_highlightedTargetId) : nullptr;
+            if (!prevTarget) {
+                for (QGraphicsItem* item : currentScene->items()) {
+                    if (FlowNodeItem* node = dynamic_cast<FlowNodeItem*>(item)) {
+                        if (node->nodeId() == m_highlightedTargetId) {
+                            prevTarget = node;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (prevTarget)
+                prevTarget->setHighlightCompatible(false);
+        }
+        m_highlightedTargetId.clear();
+
+        QString requestToId;
+        QString requestToPort;
         if (currentScene) {
             for (QGraphicsItem* item : currentScene->items(event->scenePos())) {
                 FlowNodeItem* targetNode = dynamic_cast<FlowNodeItem*>(item);
@@ -1162,7 +1460,7 @@ void FlowNodeItem::mouseReleaseEvent(QGraphicsSceneMouseEvent* event) {
                     if (!targetPort.isEmpty()) {
                         bool compatible = false;
                         for (const PortSpec& outSpec : m_outputPortSpecs) {
-                            if (outSpec.id == m_dragFromPortId) {
+                            if (outSpec.id == fromPort) {
                                 for (const PortSpec& inSpec : targetNode->m_inputPortSpecs) {
                                     if (inSpec.id == targetPort) {
                                         compatible = FlowCanvas::portsCompatible(outSpec, inSpec);
@@ -1171,19 +1469,21 @@ void FlowNodeItem::mouseReleaseEvent(QGraphicsSceneMouseEvent* event) {
                                 }
                             }
                         }
-                        if (compatible && canvas) {
-                            emit canvas->connectionRequest(nodeId(), m_dragFromPortId, targetNode->nodeId(),
-                                                           targetPort);
+                        if (compatible) {
+                            requestToId = targetNode->nodeId();
+                            requestToPort = targetPort;
                         }
                     }
                     break;
                 }
             }
         }
-        m_dragFromPortId.clear();
-        m_movedDuringDrag = false;
+        // 在发射 connectionRequest 前完成自身状态清理与重绘：槽内可能弹出模态框并触发画布重载删除 this。
         update();
         event->accept();
+        if (!requestToId.isEmpty() && canvas) {
+            emit canvas->connectionRequest(fromId, fromPort, requestToId, requestToPort);
+        }
         return;
     }
     if (m_moveGestureCandidate) {
@@ -1237,6 +1537,8 @@ FlowConnectionItem::FlowConnectionItem(FlowNodeItem* fromNode, const QString& fr
     : QGraphicsItem(parent), m_fromNode(fromNode), m_toNode(toNode), m_fromPortId(fromPortId), m_toPortId(toPortId),
       m_edgeType(edgeType) {
     setZValue(0);
+    // 连线可被点选（配合 shape() 加粗命中区 + Delete/右键删除）。
+    setFlag(QGraphicsItem::ItemIsSelectable, true);
     setAcceptHoverEvents(true);
     setToolTip(QStringLiteral("%1.%2 → %3.%4 (%5)")
                    .arg(fromNode ? fromNode->nodeId() : QString(), fromPortId, toNode ? toNode->nodeId() : QString(),
@@ -1285,6 +1587,18 @@ QRectF FlowConnectionItem::boundingRect() const {
     return m_path.boundingRect().adjusted(-margin, -margin, margin, margin);
 }
 
+QPainterPath FlowConnectionItem::shape() const {
+    if (m_path.isEmpty()) {
+        return QPainterPath();
+    }
+    // 沿连线路径加粗命中区（12px），让细连线更易被点中选中/删除。
+    QPainterPathStroker stroker;
+    stroker.setWidth(12.0);
+    stroker.setCapStyle(Qt::RoundCap);
+    stroker.setJoinStyle(Qt::RoundJoin);
+    return stroker.createStroke(m_path);
+}
+
 void FlowConnectionItem::paint(QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget) {
     Q_UNUSED(option)
     Q_UNUSED(widget)
@@ -1294,7 +1608,17 @@ void FlowConnectionItem::paint(QPainter* painter, const QStyleOptionGraphicsItem
     if (m_loopBackEdge)
         strokeColor = isDark ? QColor("#FBBF24") : QColor("#B45309");
 
-    painter->setPen(QPen(strokeColor, 2, strokeStyle(), Qt::RoundCap, Qt::RoundJoin));
+    // 选中连线的视觉反馈：加粗并使用高对比强调色（浅色/深色主题均保持清晰辨识）。
+    const bool selected = isSelected();
+    const qreal penWidth = selected ? 3.5 : 2.0;
+    if (selected) {
+        if (m_loopBackEdge)
+            strokeColor = isDark ? QColor("#FDE047") : QColor("#92400E");
+        else
+            strokeColor = isDark ? QColor("#38BDF8") : QColor("#0078D7");
+    }
+
+    painter->setPen(QPen(strokeColor, penWidth, strokeStyle(), Qt::RoundCap, Qt::RoundJoin));
     painter->setBrush(Qt::NoBrush);
     painter->drawPath(m_path);
     drawConnectionArrow(painter, m_path, strokeColor);

@@ -133,17 +133,9 @@ PluginManager& PluginManager::instance() {
     return instance;
 }
 
-PluginManager::PluginManager() {
-    m_loadTimer = new QTimer(this);
-    m_loadTimer->setSingleShot(false);
-    m_loadTimer->setInterval(10);
-    connect(m_loadTimer, &QTimer::timeout, this, &PluginManager::onLoadTimer);
-}
+PluginManager::PluginManager() = default;
 
 PluginManager::~PluginManager() {
-    if (m_loadTimer) {
-        m_loadTimer->stop();
-    }
     unloadAllPlugins();
 }
 
@@ -329,6 +321,24 @@ bool parsePortArray(const QJsonArray& arr, QList<PortSpec>& out, QString& error,
         spec.required = o.value("required").toBool(false);
         spec.multiple = o.value("multiple").toBool(false);
         spec.control = o.value("control").toBool(false);
+        // 端口主次角色（默认 primary；secondary 仅用于数据输出端口，在节点卡片收起进「+N 结果」入口）。
+        if (o.contains("role")) {
+            if (!o.value("role").isString()) {
+                error = QString("%1: port %2 role must be a string").arg(pluginName, spec.id);
+                return false;
+            }
+            const QString roleStr = o.value("role").toString().toLower();
+            if (roleStr == QLatin1String("secondary")) {
+                spec.role = PortRole::Secondary;
+            } else if (roleStr != QLatin1String("primary")) {
+                error = QString("%1: port %2 has unknown role %3").arg(pluginName, spec.id, roleStr);
+                return false;
+            }
+        }
+        if (spec.role == PortRole::Secondary && (spec.control || section != QLatin1String("outputs"))) {
+            error = QString("%1: port %2 uses role=secondary outside data outputs").arg(pluginName, spec.id);
+            return false;
+        }
         if (o.contains("joinPolicy") && (!spec.control || !spec.multiple)) {
             error =
                 QString("%1: port %2 uses joinPolicy without control=true and multiple=true").arg(pluginName, spec.id);
@@ -868,25 +878,26 @@ void PluginManager::loadAllPlugins() {
 void PluginManager::loadAllPluginsAsync() {
     QStringList moduleNames;
     QStringList cameraNames;
+    QStringList pendingSnapshot;
     {
         QMutexLocker locker(&m_mutex);
         moduleNames = m_modules.keys();
         cameraNames = m_cameras.keys();
+        m_pendingPlugins.clear();
+        for (const QString& name : moduleNames) {
+            if (!m_loadedPlugins.contains(name)) {
+                m_pendingPlugins.append(name);
+            }
+        }
+        for (const QString& name : cameraNames) {
+            if (!m_loadedPlugins.contains(name)) {
+                m_pendingPlugins.append(name);
+            }
+        }
+        pendingSnapshot = m_pendingPlugins;
     }
 
-    m_pendingPlugins.clear();
-    for (const QString& name : moduleNames) {
-        if (!m_loadedPlugins.contains(name)) {
-            m_pendingPlugins.append(name);
-        }
-    }
-    for (const QString& name : cameraNames) {
-        if (!m_loadedPlugins.contains(name)) {
-            m_pendingPlugins.append(name);
-        }
-    }
-
-    m_loadingTotal = m_pendingPlugins.size();
+    m_loadingTotal = pendingSnapshot.size();
     m_loadingCurrent = 0;
 
     if (m_loadingTotal == 0) {
@@ -894,8 +905,8 @@ void PluginManager::loadAllPluginsAsync() {
         return;
     }
 
-    // 串行加载每个插件，每加载一个后立即处理事件以更新UI
-    for (const QString& name : m_pendingPlugins) {
+    // 遍历局部快照：循环内调用 processEvents() 期间若发生重入，不会导致 m_pendingPlugins 迭代器失效。
+    for (const QString& name : pendingSnapshot) {
         loadPlugin(name, 5000);
         m_loadingCurrent++;
         emit pluginLoadProgress(m_loadingCurrent, m_loadingTotal, name);
@@ -903,88 +914,6 @@ void PluginManager::loadAllPluginsAsync() {
     }
 
     emit allPluginsLoaded();
-}
-
-// PluginLoadRunnable implementation
-PluginManager::PluginLoadRunnable::PluginLoadRunnable(const QString& name, const QString& path)
-    : m_name(name), m_path(path) {}
-
-void PluginManager::PluginLoadRunnable::run() {
-    QPluginLoader* loader = new QPluginLoader(m_path);
-    loader->setLoadHints(QLibrary::LoadHints());
-    QLibrary* abiLibrary = nullptr;
-    QString error;
-    bool success = loader->load();
-    if (!success) {
-        error = loader->errorString();
-    }
-    if (success) {
-        abiLibrary = new QLibrary(m_path);
-        abiLibrary->setLoadHints(QLibrary::LoadHints());
-        success = validatePluginAbi(*abiLibrary, m_path, &error);
-        if (!success) {
-            abiLibrary->unload();
-            delete abiLibrary;
-            abiLibrary = nullptr;
-        }
-    }
-
-    loader->moveToThread(PluginManager::instance().thread());
-    if (abiLibrary)
-        abiLibrary->moveToThread(PluginManager::instance().thread());
-
-    // 通过事件通知主线程
-    QCoreApplication::postEvent(&PluginManager::instance(),
-                                new PluginLoadEvent(m_name, success, error, loader, abiLibrary));
-}
-
-bool PluginManager::event(QEvent* event) {
-    if (event->type() == QEvent::User) {
-        auto* loadEvent = static_cast<PluginLoadEvent*>(event);
-        m_loadingCurrent++;
-
-        QString validationError;
-        const PluginInfo candidate = pluginInfo(loadEvent->name);
-        if (candidate.name.isEmpty()) {
-            validationError = QStringLiteral("Plugin metadata not found: %1").arg(loadEvent->name);
-        }
-        if (loadEvent->success && !candidate.name.isEmpty() &&
-            validateLoadedPlugin(candidate, loadEvent->loader, &validationError)) {
-            markPluginLoaded(loadEvent->name, loadEvent->loader, loadEvent->abiLibrary);
-            emit pluginLoaded(loadEvent->name);
-
-            // 如果是相机插件，注册到 CameraManager
-            ICameraPlugin* cameraPlugin = qobject_cast<ICameraPlugin*>(loadEvent->loader->instance());
-            if (cameraPlugin) {
-                CameraManager::instance().registerCameraPlugin(cameraPlugin);
-                qDebug() << "Camera plugin registered:" << loadEvent->name;
-            }
-        } else {
-            QString error = validationError.isEmpty() ? loadEvent->error : validationError;
-            emit pluginLoadFailed(loadEvent->name, error);
-            if (loadEvent->loader) {
-                loadEvent->loader->unload();
-            }
-            if (loadEvent->abiLibrary) {
-                loadEvent->abiLibrary->unload();
-                delete loadEvent->abiLibrary;
-            }
-            delete loadEvent->loader;
-        }
-
-        emit pluginLoadProgress(m_loadingCurrent, m_loadingTotal, loadEvent->name);
-
-        // 检查是否全部完成
-        if (m_loadingCurrent >= m_loadingTotal) {
-            emit allPluginsLoaded();
-        }
-        return true;
-    }
-    return QObject::event(event);
-}
-
-void PluginManager::onLoadTimer() {
-    // 空实现，保持接口兼容
 }
 
 void PluginManager::unloadAllPlugins() {
@@ -1228,8 +1157,10 @@ IModule* PluginManager::createModule(const QString& name) {
     if (!mod)
         return nullptr;
 
-    // 图标优先级: PNG 文件 > 统一运行时生成 > 空
-    if (hasGuiApplication() && mod->icon().isNull() && m_modules.contains(name)) {
+    // 图标优先级: PNG 文件 > 统一运行时生成 > 空（仅在 GUI 线程允许构造 QPixmap/QIcon）
+    const bool onGuiThread = hasGuiApplication() && QCoreApplication::instance() &&
+                             QThread::currentThread() == QCoreApplication::instance()->thread();
+    if (onGuiThread && mod->icon().isNull() && m_modules.contains(name)) {
         PluginInfo info = m_modules[name];
         // 先尝试加载 PNG 文件
         if (!info.icon.isEmpty()) {

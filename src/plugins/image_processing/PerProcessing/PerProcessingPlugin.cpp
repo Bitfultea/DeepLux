@@ -67,6 +67,21 @@ bool PerProcessingPlugin::process(const ImageData& input, ImageData& output) {
         m_kernelSize++;
 
     cv::Mat gray, processed;
+    auto toGray8 = [](const cv::Mat& src, cv::Mat& dst) {
+        cv::Mat src8;
+        if (src.depth() == CV_8U) {
+            src8 = src;
+        } else {
+            cv::normalize(src, src8, 0, 255, cv::NORM_MINMAX, CV_8UC(src.channels()));
+        }
+        if (src8.channels() == 1) {
+            dst = src8;
+        } else if (src8.channels() == 4) {
+            cv::cvtColor(src8, dst, cv::COLOR_BGRA2GRAY);
+        } else {
+            cv::cvtColor(src8, dst, cv::COLOR_BGR2GRAY);
+        }
+    };
 
     // 根据类型处理
     if (typeStr == "GaussianBlur") {
@@ -76,16 +91,18 @@ bool PerProcessingPlugin::process(const ImageData& input, ImageData& output) {
     } else if (typeStr == "BilateralFilter") {
         cv::bilateralFilter(mat, m_resultMat, m_kernelSize, m_sigmaX * 2, m_sigmaX / 2);
     } else if (typeStr == "Sobel") {
-        cvtColor(mat, gray, cv::COLOR_BGR2GRAY);
+        toGray8(mat, gray);
         cv::Sobel(gray, m_resultMat, CV_16S, 1, 1);
         cv::convertScaleAbs(m_resultMat, m_resultMat);
     } else if (typeStr == "Laplacian") {
-        cvtColor(mat, gray, cv::COLOR_BGR2GRAY);
+        toGray8(mat, gray);
         cv::Laplacian(gray, m_resultMat, CV_16S, m_kernelSize);
         cv::convertScaleAbs(m_resultMat, m_resultMat);
     } else if (typeStr == "Canny") {
-        cvtColor(mat, gray, cv::COLOR_BGR2GRAY);
-        cv::Canny(gray, m_resultMat, 50, 150, m_kernelSize);
+        toGray8(mat, gray);
+        // OpenCV Canny 的 apertureSize 仅支持 {3, 5, 7}。
+        const int aperture = qBound(3, m_kernelSize, 7);
+        cv::Canny(gray, m_resultMat, 50, 150, aperture);
     } else if (typeStr == "Dilate") {
         m_resultMat = applyMorphology(mat, cv::MORPH_DILATE);
     } else if (typeStr == "Erode") {

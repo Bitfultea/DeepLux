@@ -19,6 +19,10 @@ SOURCE_DIR="${2:-$PROJECT_DIR}"
 PLUGINS_HOME="${3:-$BUILD_DIR/plugins}"
 
 mkdir -p "$PLUGINS_HOME"
+# 规范化路径（去掉尾随斜杠与相对分量），保证与 Python pathlib.Path 生成的索引键一致。
+BUILD_DIR="$(cd "$BUILD_DIR" && pwd)"
+SOURCE_DIR="$(cd "$SOURCE_DIR" && pwd)"
+PLUGINS_HOME="$(cd "$PLUGINS_HOME" && pwd)"
 manifest_entries=$(mktemp)
 metadata_list=$(mktemp)
 metadata_index=$(mktemp)
@@ -126,8 +130,11 @@ while IFS= read -r -d '' metadata_path; do
         echo "[META]  $(basename "$target_dir"): refreshed metadata.json"
         ((prepared++)) || true
     fi
+    # 同步刷新内存索引，避免干净目录首次构建时第二轮循环因查不到新复制的 metadata.json 而漏拷 .so。
+    META_NAME["$target_dir/metadata.json"]="$meta_name"
 
     icon_name=${META_ICON["${metadata_path#./}"]:-}
+    META_ICON["$target_dir/metadata.json"]="$icon_name"
     if [ -n "$icon_name" ] && [ -f "$plugin_src_dir/$icon_name" ]; then
         if [ ! -f "$target_dir/$icon_name" ] || ! cmp -s "$plugin_src_dir/$icon_name" "$target_dir/$icon_name"; then
             cp "$plugin_src_dir/$icon_name" "$target_dir/$icon_name"

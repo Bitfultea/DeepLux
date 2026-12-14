@@ -765,7 +765,7 @@ foreach(TEST_FILE ${TEST_SOURCES})
     endif()
     # 阶7 Agent 评审修复：set_param 转换/undo 保真回归需要真实可 createModule 的插件
     if(TEST_NAME STREQUAL "test_agentactor")
-        target_link_libraries(${TEST_NAME} PRIVATE GrabImagePlugin MeasureCirclePlugin MeasurementInputPlugin FitCirclePlugin IfPlugin ParallelPlugin SamPredictPlugin)
+        target_link_libraries(${TEST_NAME} PRIVATE GrabImagePlugin MeasureCirclePlugin MeasurementInputPlugin FitCirclePlugin IfPlugin ParallelPlugin SamPredictPlugin CropImagePlugin)
         target_compile_definitions(${TEST_NAME} PRIVATE
             TEST_AGENTACTOR_LIB_GrabImage="$<TARGET_FILE:GrabImagePlugin>"
             TEST_AGENTACTOR_META_GrabImage="${CMAKE_SOURCE_DIR}/src/plugins/image_processing/GrabImage/metadata.json"
@@ -780,7 +780,9 @@ foreach(TEST_FILE ${TEST_SOURCES})
             TEST_AGENTACTOR_LIB_Parallel="$<TARGET_FILE:ParallelPlugin>"
             TEST_AGENTACTOR_META_Parallel="${CMAKE_SOURCE_DIR}/src/plugins/logic/Parallel/metadata.json"
             TEST_AGENTACTOR_LIB_SamPredict="$<TARGET_FILE:SamPredictPlugin>"
-            TEST_AGENTACTOR_META_SamPredict="${CMAKE_SOURCE_DIR}/src/plugins/detection/SamPredict/metadata.json")
+            TEST_AGENTACTOR_META_SamPredict="${CMAKE_SOURCE_DIR}/src/plugins/detection/SamPredict/metadata.json"
+            TEST_AGENTACTOR_LIB_CropImage="$<TARGET_FILE:CropImagePlugin>"
+            TEST_AGENTACTOR_META_CropImage="${CMAKE_SOURCE_DIR}/src/plugins/image_processing/CropImage/metadata.json")
     endif()
     # 第一迭代闭环测试：安装真实 GrabImage 插件（Path 源）后跑 建流程→校验→运行→读输出→调参→截图
     if(TEST_NAME STREQUAL "test_agentclosedloop")
@@ -976,7 +978,7 @@ foreach(TEST_FILE ${TEST_SOURCES})
         set_tests_properties(${TEST_NAME} PROPERTIES TIMEOUT 120)
     endif()
     if(TEST_NAME STREQUAL "test_cameramanager")
-        set_tests_properties(${TEST_NAME} PROPERTIES TIMEOUT 30)
+        set_tests_properties(${TEST_NAME} PROPERTIES TIMEOUT 60)
     endif()
     # 并发/服务用例在 -j4 与慢机上有正常长尾，给足显式下限，避免全局 --timeout 误杀。
     if(TEST_NAME STREQUAL "test_flowexecutionservice" OR TEST_NAME STREQUAL "test_executionaffinity")
@@ -986,12 +988,6 @@ foreach(TEST_FILE ${TEST_SOURCES})
         set_tests_properties(${TEST_NAME} PROPERTIES TIMEOUT 600)
     elseif(TEST_NAME STREQUAL "test_agent_viewport_snapshot_handoff")
         set_tests_properties(${TEST_NAME} PROPERTIES TIMEOUT 120)
-    endif()
-    if(TEST_NAME STREQUAL "test_acceptance_flows")
-        set_tests_properties(${TEST_NAME} PROPERTIES TIMEOUT 60)
-    endif()
-    if(TEST_NAME STREQUAL "test_cameramanager")
-        set_tests_properties(${TEST_NAME} PROPERTIES TIMEOUT 60)
     endif()
     if(TEST_NAME STREQUAL "test_agent_folder_execution_g5")
         set_tests_properties(${TEST_NAME} PROPERTIES TIMEOUT 180)

@@ -95,6 +95,7 @@
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QIcon>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -136,7 +137,6 @@
 #include <QThread>
 #include <QTimer>
 #include <QToolBar>
-#include <QIcon>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
@@ -688,7 +688,7 @@ void MainWindow::setupMainLayout() {
             [this](const QString& fromId, const QString& fromPort, const QString& toId, const QString& toPort) {
                 if (rejectBusyFlowEdit(tr("创建流程连线")))
                     return;
-                Project* project = ProjectManager::instance().currentProject();
+                QPointer<Project> project = ProjectManager::instance().currentProject();
                 if (!project)
                     return;
                 // P1-fix: 根据两端端口声明推断边类型
@@ -712,6 +712,88 @@ void MainWindow::setupMainLayout() {
                 conn.fromPort = fromPort;
                 conn.toPort = toPort;
                 conn.edgeType = isControl ? QStringLiteral("control") : QStringLiteral("data");
+
+                const auto normalizePort = [](const QString& port) {
+                    return port.isEmpty() ? QStringLiteral("image") : port;
+                };
+                const QString normalizedFromPort = normalizePort(fromPort);
+                const QString normalizedToPort = normalizePort(toPort);
+
+                const auto collectTargetIncoming = [&](const QList<ModuleConnection>& connections,
+                                                       bool* alreadyExists) {
+                    QList<ModuleConnection> incoming;
+                    for (const ModuleConnection& c : connections) {
+                        if (c.toModuleId != toId || normalizePort(c.toPort) != normalizedToPort)
+                            continue;
+                        if (c.fromModuleId == fromId && normalizePort(c.fromPort) == normalizedFromPort) {
+                            if (alreadyExists)
+                                *alreadyExists = true;
+                        }
+                        incoming.append(c);
+                    }
+                    return incoming;
+                };
+
+                // 目标为非 multiple 输入且已有入边时，提示替换现有连接；若完全同边则幂等跳过。
+                bool targetIsMultiple = true;
+                if (toNode) {
+                    for (const PortSpec& inSpec : toNode->inputPortSpecs()) {
+                        if (inSpec.id == toPort) {
+                            targetIsMultiple = inSpec.multiple;
+                            break;
+                        }
+                    }
+                }
+                if (!targetIsMultiple) {
+                    bool alreadyExists = false;
+                    const QList<ModuleConnection> all = project->connections();
+                    const QList<ModuleConnection> existing = collectTargetIncoming(all, &alreadyExists);
+                    if (alreadyExists)
+                        return;
+                    if (!existing.isEmpty()) {
+                        // 替换前校验新连线不成数据环，避免先删旧有效边再加非法新边；
+                        // 控制边（含合法循环回边）交给 FlowGraphAnalyzer 校验，不在此误拒。
+                        if (conn.edgeType == QLatin1String("data") &&
+                            FlowCanvas::dataEdgeWouldCreateCycle(all, fromId, toId)) {
+                            statusBar()->showMessage(tr("新连线会形成环，已保留现有连接"), 5000);
+                            return;
+                        }
+                        QMessageBox box(this);
+                        box.setIcon(QMessageBox::Question);
+                        box.setWindowTitle(tr("输入已被占用"));
+                        box.setText(tr("输入「%1.%2」已有一条连接。\n是否替换为来自「%3.%4」的新连接？")
+                                        .arg(toId)
+                                        .arg(toPort)
+                                        .arg(fromId)
+                                        .arg(fromPort));
+                        QPushButton* replaceBtn = box.addButton(tr("替换现有连接"), QMessageBox::AcceptRole);
+                        box.addButton(tr("取消"), QMessageBox::RejectRole);
+                        box.setDefaultButton(replaceBtn);
+                        box.exec();
+                        if (box.clickedButton() != replaceBtn)
+                            return;
+
+                        // 模态框嵌套事件循环返回后复检工程有效性、运行态、节点与最新连接拓扑。
+                        if (!project || ProjectManager::instance().currentProject() != project.data())
+                            return;
+                        if (rejectBusyFlowEdit(tr("替换流程连线")))
+                            return;
+                        if (!project->findModule(fromId) || !project->findModule(toId))
+                            return;
+                        bool nowExists = false;
+                        const QList<ModuleConnection> latestAll = project->connections();
+                        const QList<ModuleConnection> latestExisting = collectTargetIncoming(latestAll, &nowExists);
+                        if (nowExists)
+                            return;
+                        if (conn.edgeType == QLatin1String("data") &&
+                            FlowCanvas::dataEdgeWouldCreateCycle(latestAll, fromId, toId)) {
+                            statusBar()->showMessage(tr("新连线会形成环，已保留现有连接"), 5000);
+                            return;
+                        }
+                        for (const ModuleConnection& c : latestExisting)
+                            project->removeConnectionWithPorts(c.fromModuleId, c.fromPort, c.toModuleId, c.toPort);
+                    }
+                }
                 project->addConnection(conn);
             });
 

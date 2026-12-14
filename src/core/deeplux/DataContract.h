@@ -55,6 +55,19 @@ enum class ControlJoinPolicy {
 };
 
 /**
+ * @brief 端口显示角色（节点卡片主次分组）
+ *
+ * Primary：主要数据端口（图像、点云、平面等），节点卡片上始终显示。
+ * Secondary：辅助统计结果端口（平面度、RMS、点数等），节点卡片默认收起进
+ * 「+N 结果」入口，点击展开后仍可连接。控制端口与此正交（见 PortSpec.control），
+ * role 只区分数据端口的主/次。未声明时默认 Primary（保持既有插件行为不变）。
+ */
+enum class PortRole {
+    Primary,
+    Secondary
+};
+
+/**
  * @brief 端口描述（由 metadata.json 的 ports.inputs/outputs 声明）
  */
 struct PortSpec {
@@ -65,6 +78,7 @@ struct PortSpec {
     bool multiple = false; // 是否可连接多个上游
     bool control = false;  // 阶段 3.2: true 表示控制端口（与数据端口分离）
     ControlJoinPolicy joinPolicy = ControlJoinPolicy::Any; // multiple+control 时的汇合策略
+    PortRole role = PortRole::Primary; // 主次分组：Secondary 在节点卡片默认收起进「+N 结果」
 };
 
 /// 端口值映射：portId -> QVariant（值为 DataType 对应的注册类型）
@@ -145,6 +159,13 @@ bool isSupportedPortType(DataType type);
 /// 验证端口值是否符合声明类型。Any 始终接受有效 QVariant。
 bool portValueMatchesType(const QVariant& value, DataType type);
 
+/// 连接级类型兼容：判断输出端口类型能否接入输入端口类型。
+/// 引擎 / Agent / 画布共用此函数，避免与值级校验（portValueMatchesType）分叉：
+/// Any 为通配；Image2D 与 HeightMap2D 同为 ImageData 载荷（值级校验等同），
+/// 连接级亦互为兼容；其余类型要求精确相等。控制端口的匹配由调用方负责
+/// （见 PortSpec.control），本函数只处理数据类型。
+bool dataTypesCompatible(DataType outType, DataType inType);
+
 /**
  * @brief 注册核心几何/数据元类型（幂等，进程内仅需一次）
  *
@@ -157,3 +178,4 @@ void registerDataContractMetaTypes();
 Q_DECLARE_METATYPE(DeepLux::DataType)
 Q_DECLARE_METATYPE(DeepLux::PortSpec)
 Q_DECLARE_METATYPE(DeepLux::ControlJoinPolicy)
+Q_DECLARE_METATYPE(DeepLux::PortRole)

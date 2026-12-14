@@ -514,6 +514,8 @@ void PluginTestDialog::onAddExpectedClicked() {
     form.addRow(tr("预期值:"), &valueEdit);
 
     QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     form.addRow(&buttons);
 
     if (dialog.exec() == QDialog::Accepted && !keyEdit.text().isEmpty()) {

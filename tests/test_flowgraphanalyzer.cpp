@@ -400,6 +400,8 @@ private slots:
     void testValidateCandidateRejectsInvalidCandidateWithoutTouchingProject();
     void testValidateCandidateRejectsBranchMergeAndMixedPortPatterns();
     void testValidateCandidateDetectsMissingModulesAndDuplicateEdges();
+    void testValidateCandidateAcceptsHeightMapToImage2DAndRejectsTable();
+    void testNestedLoopBackEdgeDoesNotRecurseInfinitely();
 };
 
 namespace {
@@ -635,6 +637,60 @@ void TestFlowGraphAnalyzer::testValidateCandidateDetectsMissingModulesAndDuplica
     QVERIFY(!candidateValid(modules, cycle, &plan, &error));
     QVERIFY(!error.isEmpty());
     QVERIFY(!plan.valid);
+}
+
+void TestFlowGraphAnalyzer::testValidateCandidateAcceptsHeightMapToImage2DAndRejectsTable() {
+    auto typedPort = [](const QString& id, DataType type) {
+        PortSpec p;
+        p.id = id;
+        p.displayName = id;
+        p.type = type;
+        return p;
+    };
+    FlowGraphModule pre = mod("Pre3D");
+    pre.outputPorts = {typedPort("image", DataType::HeightMap2D), typedPort("crop_images", DataType::Table)};
+    FlowGraphModule fit = mod("FitPlane");
+    fit.inputPorts = {typedPort("image", DataType::Image2D)};
+
+    FlowOrderPlan plan;
+    QString error;
+
+    FlowGraphCandidate validCandidate;
+    validCandidate.orderedIds = QStringList{"Pre3D", "FitPlane"};
+    validCandidate.connections = {edge("Pre3D", "FitPlane", "image", "image")};
+    QVERIFY2(candidateValid({pre, fit}, validCandidate, &plan, &error), qPrintable(error));
+    QVERIFY(plan.valid);
+
+    error.clear();
+    FlowGraphCandidate invalidCandidate;
+    invalidCandidate.orderedIds = QStringList{"Pre3D", "FitPlane"};
+    invalidCandidate.connections = {edge("Pre3D", "FitPlane", "crop_images", "image")};
+    QVERIFY(!candidateValid({pre, fit}, invalidCandidate, &plan, &error));
+    QVERIFY(!error.isEmpty());
+}
+
+void TestFlowGraphAnalyzer::testNestedLoopBackEdgeDoesNotRecurseInfinitely() {
+    // 嵌套循环：外层 loopA.body -> loopB，内层 loopB.done 回连 loopA（循环回边），
+    // 且 loopB.body -> bodyWork -> loopB（内层回边）。不得在 regionOf 中无限递归栈溢出。
+    FlowGraphModule loopA = controlModule("loopA", ControlFlowType::Loop, {"body", "done"});
+    FlowGraphModule loopB = controlModule("loopB", ControlFlowType::Loop, {"body", "done"});
+    FlowGraphModule bodyWork = mod("bodyWork");
+    FlowGraphModule after = mod("after");
+
+    const QList<FlowGraphModule> modules{loopA, loopB, bodyWork, after};
+    const QList<ModuleConnection> edges{
+        edge("loopA", "loopB", "body", "control", "control"),
+        edge("loopB", "bodyWork", "body", "control", "control"),
+        edge("bodyWork", "loopB", "next", "control", "control"),
+        edge("loopB", "loopA", "done", "control", "control"),
+        edge("loopA", "after", "done", "control", "control"),
+    };
+
+    const FlowOrderPlan plan = planFor(modules, edges, {"loopA", "loopB", "bodyWork", "after"});
+    QVERIFY2(plan.valid, qPrintable(plan.error));
+    QVERIFY(plan.loopBackEdges.contains(edgeKey(edge("bodyWork", "loopB", "next", "control", "control"))));
+    QVERIFY(plan.loopBackEdges.contains(edgeKey(edge("loopB", "loopA", "done", "control", "control"))));
+    QCOMPARE(plan.displayOrder.size(), 4);
 }
 
 QTEST_MAIN(TestFlowGraphAnalyzer)

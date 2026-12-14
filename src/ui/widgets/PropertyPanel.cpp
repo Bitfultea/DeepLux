@@ -636,11 +636,15 @@ QWidget* PropertyPanel::createTextWidget(const QString& key, const QJsonObject& 
             commitParam(key, path);
         };
         auto browseFile = [this, guardedEdit, info, commitPath]() {
+            const QPointer<IModule> targetModule = m_currentModule;
+            const QString targetModuleId = m_currentModuleId;
             const QString title = info.value("dialogTitle").toString(tr("选择路径"));
             const QString path =
                 QFileDialog::getOpenFileName(this, title, guardedEdit ? guardedEdit->text() : QString(),
                                              info.value("filter").toString(tr("所有文件 (*.*)")));
-            if (!path.isEmpty()) {
+            // 仅在仍选中同一模块实例时提交：允许同模块 refreshFromModule 重建控件，但阻止跨模块误写。
+            if (!path.isEmpty() && targetModule && m_currentModule == targetModule &&
+                m_currentModuleId == targetModuleId) {
                 if (guardedEdit) {
                     guardedEdit->setText(path);
                 }
@@ -648,10 +652,13 @@ QWidget* PropertyPanel::createTextWidget(const QString& key, const QJsonObject& 
             }
         };
         auto browseFolder = [this, guardedEdit, info, commitPath]() {
+            const QPointer<IModule> targetModule = m_currentModule;
+            const QString targetModuleId = m_currentModuleId;
             const QString title = info.value("folderDialogTitle").toString(tr("选择文件夹"));
             const QString path =
                 QFileDialog::getExistingDirectory(this, title, guardedEdit ? guardedEdit->text() : QString());
-            if (!path.isEmpty()) {
+            if (!path.isEmpty() && targetModule && m_currentModule == targetModule &&
+                m_currentModuleId == targetModuleId) {
                 if (guardedEdit) {
                     guardedEdit->setText(path);
                 }
@@ -670,10 +677,13 @@ QWidget* PropertyPanel::createTextWidget(const QString& key, const QJsonObject& 
         } else {
             browseAction->setToolTip(tr("选择图像文件或文件夹"));
             connect(browseAction, &QAction::triggered, this, [this, guardedEdit, info, commitPath]() {
+                const QPointer<IModule> targetModule = m_currentModule;
+                const QString targetModuleId = m_currentModuleId;
                 const QString path = ConfigWidgetHelper::selectExistingFileOrDirectory(
                     this, info.value("dialogTitle").toString(tr("选择图像路径")),
                     guardedEdit ? guardedEdit->text() : QString(), info.value("filter").toString(tr("所有文件 (*.*)")));
-                if (!path.isEmpty()) {
+                if (!path.isEmpty() && targetModule && m_currentModule == targetModule &&
+                    m_currentModuleId == targetModuleId) {
                     if (guardedEdit) {
                         guardedEdit->setText(path);
                     }

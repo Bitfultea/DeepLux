@@ -285,11 +285,12 @@ private:
     // 栅格框选与区域叠加
     bool m_regionSelectMode = false;
     QList<QPolygonF> m_regionPolygons;
-    // 折线签名：区域多边形与点云数据都没变时不重复做贴表面采样
+    // 用单调递增的点云世代号作缓存键，避免裸指针地址 ABA 复用导致的脏缓存命中。
+    quint64 m_cloudGeneration = 0;
     QList<QPolygonF> m_regionPolylinesSignature;
-    const void* m_regionPolylinesCloud = nullptr;
+    quint64 m_regionPolylinesGeneration = 0;
     mutable std::optional<MeasurementData::RasterGridFit> m_cachedRasterGrid;
-    mutable const void* m_cachedRasterGridCloud = nullptr;
+    mutable quint64 m_cachedRasterGridGeneration = 0;
 };
 
 } // namespace DeepLux

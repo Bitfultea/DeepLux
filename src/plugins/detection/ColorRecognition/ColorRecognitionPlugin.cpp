@@ -66,9 +66,28 @@ bool ColorRecognitionPlugin::process(const ImageData& input, ImageData& output) 
                                            {"橙色", cv::Scalar(10, 100, 100), cv::Scalar(25, 255, 255)},
                                            {"紫色", cv::Scalar(130, 100, 100), cv::Scalar(170, 255, 255)}};
 
-    // 转换为HSV颜色空间
+    // 统一转为 8-bit 3 通道 BGR 再转 HSV，避免 1/4 通道或非 8U 输入抛 cv::Exception。
+    cv::Mat bgr;
+    {
+        cv::Mat img8;
+        if (image.depth() == CV_8U) {
+            img8 = image;
+        } else {
+            cv::normalize(image, img8, 0, 255, cv::NORM_MINMAX, CV_8UC(image.channels()));
+        }
+        if (img8.channels() == 3) {
+            bgr = img8;
+        } else if (img8.channels() == 4) {
+            cv::cvtColor(img8, bgr, cv::COLOR_BGRA2BGR);
+        } else if (img8.channels() == 1) {
+            cv::cvtColor(img8, bgr, cv::COLOR_GRAY2BGR);
+        } else {
+            emit errorOccurred(tr("不支持的图像通道数：%1").arg(img8.channels()));
+            return false;
+        }
+    }
     cv::Mat hsv;
-    cvtColor(image, hsv, cv::COLOR_BGR2HSV);
+    cvtColor(bgr, hsv, cv::COLOR_BGR2HSV);
 
     // 收集目标颜色对应的全部 HSV 区间（红色为两段）。阶段 2：未知颜色失败关闭，
     // 不再静默回退到默认红色。
@@ -91,9 +110,9 @@ bool ColorRecognitionPlugin::process(const ImageData& input, ImageData& output) 
         return false;
     }
 
-    // 在原图上绘制结果
-    m_resultMat = image.clone();
-    cv::bitwise_and(image, image, m_resultMat, m_mask);
+    // 仅保留命中掩码区域：先零初始化目标图，避免未命中像素残留原图。
+    m_resultMat = cv::Mat::zeros(bgr.size(), bgr.type());
+    cv::bitwise_and(bgr, bgr, m_resultMat, m_mask);
 
     // 找轮廓
     std::vector<std::vector<cv::Point>> contours;

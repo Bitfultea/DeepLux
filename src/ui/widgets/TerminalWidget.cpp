@@ -22,7 +22,13 @@ TerminalWidget::TerminalWidget(QWidget* parent) : QWidget(parent) {
     setupUI();
 }
 
-TerminalWidget::~TerminalWidget() = default;
+TerminalWidget::~TerminalWidget() {
+    // 显式先析构引用 m_screen 裸指针的子对象，避免成员 m_screen 先于 ~QWidget() 子对象释放导致悬空访问。
+    delete m_renderer;
+    m_renderer = nullptr;
+    delete m_parser;
+    m_parser = nullptr;
+}
 
 void TerminalWidget::setupUI() {
     QVBoxLayout* mainLayout = new QVBoxLayout(this);
@@ -38,7 +44,6 @@ void TerminalWidget::setupUI() {
     // 渲染器
     m_renderer = new TerminalRenderer(m_screen.get(), this);
     connect(m_renderer, &TerminalRenderer::sizeChanged, this, &TerminalWidget::onRendererSizeChanged);
-    mainLayout->addWidget(m_renderer, 1);
 
     // 滚动条
     m_scrollBar = new QScrollBar(Qt::Vertical, this);

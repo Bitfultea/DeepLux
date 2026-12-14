@@ -147,11 +147,17 @@ void GlobalVarView::setupUI() {
     mainLayout->addLayout(bottomLayout);
 
     // Connections
+    auto addWithType = [this](VarDataType type) {
+        const int idx = m_addTypeCombo->findData(static_cast<int>(type));
+        if (idx >= 0)
+            m_addTypeCombo->setCurrentIndex(idx);
+        onAddClicked();
+    };
     connect(m_addBtn, &QPushButton::clicked, this, &GlobalVarView::onAddClicked);
-    connect(addIntBtn, &QPushButton::clicked, [this]() { onAddClicked(); });
-    connect(addDoubleBtn, &QPushButton::clicked, [this]() { onAddClicked(); });
-    connect(addStringBtn, &QPushButton::clicked, [this]() { onAddClicked(); });
-    connect(addBoolBtn, &QPushButton::clicked, [this]() { onAddClicked(); });
+    connect(addIntBtn, &QPushButton::clicked, this, [addWithType]() { addWithType(VarDataType::Int); });
+    connect(addDoubleBtn, &QPushButton::clicked, this, [addWithType]() { addWithType(VarDataType::Double); });
+    connect(addStringBtn, &QPushButton::clicked, this, [addWithType]() { addWithType(VarDataType::String); });
+    connect(addBoolBtn, &QPushButton::clicked, this, [addWithType]() { addWithType(VarDataType::Bool); });
     connect(m_deleteBtn, &QPushButton::clicked, this, &GlobalVarView::onDeleteClicked);
     connect(m_moveUpBtn, &QPushButton::clicked, this, &GlobalVarView::onMoveUpClicked);
     connect(m_moveDownBtn, &QPushButton::clicked, this, &GlobalVarView::onMoveDownClicked);

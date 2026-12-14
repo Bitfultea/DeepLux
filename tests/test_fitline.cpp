@@ -121,6 +121,21 @@ private slots:
                  "RANSAC should fit the inlier line instead of the outliers");
     }
 
+    void testLineErrorIsZeroForExactPointsWithPositiveRho() {
+        FitLinePlugin plugin;
+        QVERIFY(plugin.initialize());
+        plugin.setParams(QJsonObject{{"fitMethod", "LS"}, {"threshold", 1.0}, {"iterations", 50}});
+
+        // 垂直线 x = 10：旧实现 fabs(ry * p.x() - rx * p.y() + fabs(rho)) 会把线上点误算成 2*rho=20。
+        QVector<QPointF> points{QPointF(10.0, 0.0), QPointF(10.0, 50.0), QPointF(10.0, 100.0)};
+        ImageData input;
+        input.setData("fit_points", QVariant::fromValue(points));
+        ImageData output;
+        QVERIFY(plugin.execute(input, output));
+        QVERIFY2(output.data("line_error").toDouble() < 1e-4,
+                 qPrintable(QString("Expected ~0 line_error, got %1").arg(output.data("line_error").toDouble())));
+    }
+
     void testPluginInfo() {
         FitLinePlugin plugin;
 

@@ -150,16 +150,19 @@ ImageData::ImageData(const cv::Mat& mat) : m_impl(std::make_unique<Impl>()) {
 #endif
 
 ImageData::ImageData(int width, int height, int channels) : m_impl(std::make_unique<Impl>()) {
+    const int safeChannels = (channels == 3 || channels == 4) ? channels : 1;
 #ifdef DEEPLUX_HAS_OPENCV
-    Q_UNUSED(channels);
     if (width > 0 && height > 0) {
-        m_impl->mat = cv::Mat(height, width, CV_8UC1, cv::Scalar(0));
+        const int cvType = (safeChannels == 4) ? CV_8UC4 : (safeChannels == 3 ? CV_8UC3 : CV_8UC1);
+        m_impl->mat = cv::Mat(height, width, cvType, cv::Scalar::all(0));
         m_impl->valid = true;
     }
 #else
-    Q_UNUSED(channels);
     if (width > 0 && height > 0) {
-        m_impl->qImage = QImage(width, height, QImage::Format_Grayscale8);
+        const QImage::Format fmt = (safeChannels == 4)
+                                       ? QImage::Format_RGBA8888
+                                       : (safeChannels == 3 ? QImage::Format_RGB888 : QImage::Format_Grayscale8);
+        m_impl->qImage = QImage(width, height, fmt);
         m_impl->qImage.fill(Qt::black);
         m_impl->valid = true;
     }
@@ -167,11 +170,12 @@ ImageData::ImageData(int width, int height, int channels) : m_impl(std::make_uni
     establishCoordinateSource();
 }
 
-ImageData::ImageData(const ImageData& other) : m_impl(std::make_unique<Impl>(*other.m_impl)) {}
+ImageData::ImageData(const ImageData& other)
+    : m_impl(other.m_impl ? std::make_unique<Impl>(*other.m_impl) : std::make_unique<Impl>()) {}
 
 ImageData& ImageData::operator=(const ImageData& other) {
     if (this != &other) {
-        m_impl = std::make_unique<Impl>(*other.m_impl);
+        m_impl = other.m_impl ? std::make_unique<Impl>(*other.m_impl) : std::make_unique<Impl>();
     }
     return *this;
 }
@@ -186,15 +190,15 @@ ImageData& ImageData::operator=(ImageData&& other) noexcept {
 }
 
 bool ImageData::isValid() const {
-    return m_impl->valid;
+    return m_impl && m_impl->valid;
 }
 
 bool ImageData::isEmpty() const {
-    return !m_impl->valid;
+    return !m_impl || !m_impl->valid;
 }
 
 int ImageData::width() const {
-    if (!m_impl->valid)
+    if (!m_impl || !m_impl->valid)
         return 0;
 
 #ifdef DEEPLUX_HAS_OPENCV
@@ -211,7 +215,7 @@ int ImageData::width() const {
 }
 
 int ImageData::height() const {
-    if (!m_impl->valid)
+    if (!m_impl || !m_impl->valid)
         return 0;
 
 #ifdef DEEPLUX_HAS_OPENCV
@@ -228,7 +232,7 @@ int ImageData::height() const {
 }
 
 int ImageData::channels() const {
-    if (!m_impl->valid)
+    if (!m_impl || !m_impl->valid)
         return 0;
 
 #ifdef DEEPLUX_HAS_OPENCV
@@ -256,7 +260,7 @@ int ImageData::channels() const {
 }
 
 QString ImageData::format() const {
-    if (!m_impl->valid)
+    if (!m_impl || !m_impl->valid)
         return QString();
 
 #ifdef DEEPLUX_HAS_OPENCV
@@ -286,6 +290,9 @@ QString ImageData::format() const {
 }
 
 QImage ImageData::toQImage() const {
+    if (!m_impl)
+        return QImage();
+
     if (!m_impl->qImage.isNull()) {
         return m_impl->qImage;
     }
@@ -296,41 +303,56 @@ QImage ImageData::toQImage() const {
 
 #ifdef DEEPLUX_HAS_OPENCV
     if (!m_impl->mat.empty()) {
-        cv::Mat rgbMat;
-        int depth = m_impl->mat.depth();
-
-        // 处理 32 位浮点灰度图像 - 先转换为 8 位
-        if (m_impl->mat.channels() == 1) {
-            if (depth == CV_32F || depth == CV_64F) {
-                // 归一化 32 位浮点到 0-255 范围
-                cv::Mat normalized;
-                cv::normalize(m_impl->mat, normalized, 0, 255, cv::NORM_MINMAX, CV_8UC1);
-                cvtColor(normalized, rgbMat, cv::COLOR_GRAY2RGB);
-            } else {
-                cvtColor(m_impl->mat, rgbMat, cv::COLOR_GRAY2RGB);
-            }
-        } else if (m_impl->mat.channels() == 3) {
-            if (depth == CV_32F || depth == CV_64F) {
-                // 归一化并转换
-                cv::Mat normalized;
-                cv::normalize(m_impl->mat, normalized, 0, 255, cv::NORM_MINMAX, CV_8UC3);
-                cvtColor(normalized, rgbMat, cv::COLOR_BGR2RGB);
-            } else {
-                cvtColor(m_impl->mat, rgbMat, cv::COLOR_BGR2RGB);
-            }
-        } else if (m_impl->mat.channels() == 4) {
-            if (depth == CV_32F || depth == CV_64F) {
-                cv::Mat normalized;
-                cv::normalize(m_impl->mat, normalized, 0, 255, cv::NORM_MINMAX, CV_8UC4);
-                cvtColor(normalized, rgbMat, cv::COLOR_BGRA2RGB);
-            } else {
-                cvtColor(m_impl->mat, rgbMat, cv::COLOR_BGRA2RGB);
-            }
-        } else {
+        const int ch = m_impl->mat.channels();
+        if (ch != 1 && ch != 3 && ch != 4)
             return QImage();
+
+        // 统一转为 8-bit 无符号图（安全处理 CV_16U/CV_16S/CV_32S/CV_8S 以及含 NaN/Inf 的浮点图）。
+        cv::Mat mat8u;
+        const int depth = m_impl->mat.depth();
+        if (depth == CV_8U) {
+            mat8u = m_impl->mat;
+        } else {
+            cv::Mat work;
+            m_impl->mat.convertTo(work, CV_64FC(ch));
+            // 仅基于有限像素求 min/max，并将非有限值清零，避免 NaN/Inf 破坏归一化。
+            double minVal = std::numeric_limits<double>::infinity();
+            double maxVal = -std::numeric_limits<double>::infinity();
+            const int totalElems = work.rows * work.cols * ch;
+            cv::Mat workContig = work.isContinuous() ? work : work.clone();
+            double* ptr = workContig.ptr<double>();
+            for (int i = 0; i < totalElems; ++i) {
+                const double v = ptr[i];
+                if (std::isfinite(v)) {
+                    if (v < minVal)
+                        minVal = v;
+                    if (v > maxVal)
+                        maxVal = v;
+                } else {
+                    ptr[i] = 0.0;
+                }
+            }
+            if (!std::isfinite(minVal) || !std::isfinite(maxVal)) {
+                mat8u = cv::Mat::zeros(m_impl->mat.rows, m_impl->mat.cols, CV_8UC(ch));
+            } else if (maxVal > minVal) {
+                const double scale = 255.0 / (maxVal - minVal);
+                workContig.convertTo(mat8u, CV_8UC(ch), scale, -minVal * scale);
+            } else {
+                const double clamped = std::clamp(minVal, 0.0, 255.0);
+                mat8u = cv::Mat(m_impl->mat.rows, m_impl->mat.cols, CV_8UC(ch), cv::Scalar::all(clamped));
+            }
         }
 
-        QImage::Format format = (rgbMat.channels() == 1) ? QImage::Format_Grayscale8 : QImage::Format_RGB888;
+        cv::Mat rgbMat;
+        if (ch == 1) {
+            cvtColor(mat8u, rgbMat, cv::COLOR_GRAY2RGB);
+        } else if (ch == 3) {
+            cvtColor(mat8u, rgbMat, cv::COLOR_BGR2RGB);
+        } else {
+            cvtColor(mat8u, rgbMat, cv::COLOR_BGRA2RGB);
+        }
+
+        const QImage::Format format = (rgbMat.channels() == 1) ? QImage::Format_Grayscale8 : QImage::Format_RGB888;
         return QImage(rgbMat.data, rgbMat.cols, rgbMat.rows, rgbMat.step, format).copy();
     }
 #endif
@@ -340,11 +362,11 @@ QImage ImageData::toQImage() const {
 
 #ifdef DEEPLUX_HAS_OPENCV
 const cv::Mat& ImageData::toMat() const {
-    if (m_impl->valid && !m_impl->mat.empty()) {
+    if (m_impl && m_impl->valid && !m_impl->mat.empty()) {
         return m_impl->mat;
     }
 
-    if (!m_impl->qImage.isNull()) {
+    if (m_impl && !m_impl->qImage.isNull()) {
         // Lazily convert and cache the result
         m_impl->mat = qImageToMat(m_impl->qImage);
         return m_impl->mat;
@@ -355,10 +377,12 @@ const cv::Mat& ImageData::toMat() const {
 }
 
 bool ImageData::hasMat() const {
-    return m_impl->valid && !m_impl->mat.empty();
+    return m_impl && m_impl->valid && !m_impl->mat.empty();
 }
 
 void ImageData::setMat(const cv::Mat& mat) {
+    if (!m_impl)
+        m_impl = std::make_unique<Impl>();
     m_impl->mat = mat;
     m_impl->valid = !mat.empty();
     m_impl->qImage = QImage();
@@ -366,10 +390,15 @@ void ImageData::setMat(const cv::Mat& mat) {
 #endif
 
 void ImageData::setQImage(const QImage& image) {
+    if (!m_impl)
+        m_impl = std::make_unique<Impl>();
     m_impl->qImage = image;
 
     if (image.isNull()) {
         m_impl->valid = false;
+#ifdef DEEPLUX_HAS_OPENCV
+        m_impl->mat = cv::Mat();
+#endif
         return;
     }
 
@@ -416,27 +445,31 @@ cv::Mat qImageToMat(const QImage& image) {
 #endif
 
 void ImageData::setData(const QString& key, const QVariant& value) {
+    if (!m_impl)
+        m_impl = std::make_unique<Impl>();
     m_impl->metadata[key] = value;
 }
 
 QVariant ImageData::data(const QString& key) const {
-    return m_impl->metadata.value(key);
+    return m_impl ? m_impl->metadata.value(key) : QVariant();
 }
 
 bool ImageData::hasData(const QString& key) const {
-    return m_impl->metadata.contains(key);
+    return m_impl && m_impl->metadata.contains(key);
 }
 
 void ImageData::removeData(const QString& key) {
-    m_impl->metadata.remove(key);
+    if (m_impl)
+        m_impl->metadata.remove(key);
 }
 
 QMap<QString, QVariant> ImageData::allData() const {
-    return m_impl->metadata;
+    return m_impl ? m_impl->metadata : QMap<QString, QVariant>();
 }
 
 void ImageData::clearData() {
-    m_impl->metadata.clear();
+    if (m_impl)
+        m_impl->metadata.clear();
 }
 
 void ImageData::establishCoordinateSource(const QString& sourceImageId) {
@@ -454,6 +487,8 @@ void ImageData::establishCoordinateSource(const QString& sourceImageId) {
 }
 
 void ImageData::setCoordinateProvenance(const ImageCoordinateProvenance& provenance) {
+    if (!m_impl)
+        m_impl = std::make_unique<Impl>();
     m_impl->coordinateProvenance = provenance.isValid() ? provenance : ImageCoordinateProvenance();
 }
 
@@ -465,23 +500,26 @@ void ImageData::offsetCoordinateOrigin(int x, int y) {
 }
 
 void ImageData::invalidateCoordinateProvenance() {
-    m_impl->coordinateProvenance = ImageCoordinateProvenance();
+    if (m_impl)
+        m_impl->coordinateProvenance = ImageCoordinateProvenance();
 }
 
 bool ImageData::hasCoordinateProvenance() const {
-    return m_impl->coordinateProvenance.isValid();
+    return m_impl && m_impl->coordinateProvenance.isValid();
 }
 
 ImageCoordinateProvenance ImageData::coordinateProvenance() const {
-    return m_impl->coordinateProvenance;
+    return m_impl ? m_impl->coordinateProvenance : ImageCoordinateProvenance();
 }
 
 void ImageData::setTimestamp(qint64 timestamp) {
+    if (!m_impl)
+        m_impl = std::make_unique<Impl>();
     m_impl->timestamp = timestamp;
 }
 
 qint64 ImageData::timestamp() const {
-    return m_impl->timestamp;
+    return m_impl ? m_impl->timestamp : 0;
 }
 
 QByteArray ImageData::toByteArray() const {

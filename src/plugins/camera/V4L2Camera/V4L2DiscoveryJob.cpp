@@ -157,12 +157,18 @@ V4L2DiscoveryJob::~V4L2DiscoveryJob() {
         m_cancelRequested->store(true, std::memory_order_relaxed);
         m_thread->quit();
         m_thread->wait();
+    } else if (!m_threadStarted && m_worker) {
+        // 线程尚未启动时 finished 不会触发，显式释放无父对象的 worker 防止泄漏。
+        delete m_worker;
+        m_worker = nullptr;
     }
 }
 
 void V4L2DiscoveryJob::startWorker() {
-    if (!m_thread->isRunning())
+    if (!m_thread->isRunning()) {
+        m_threadStarted = true;
         m_thread->start();
+    }
 }
 
 void V4L2DiscoveryJob::onWorkerResult(const QByteArray& payload) {

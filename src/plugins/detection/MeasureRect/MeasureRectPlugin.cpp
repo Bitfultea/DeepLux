@@ -98,9 +98,11 @@ bool MeasureRectPlugin::process(const ImageData& input, ImageData& output) {
         cv::Point2f corners[4];
         rect.points(corners);
 
-        // 计算矩形度 (面积 / 最小外接矩形面积)
-        double rectArea = rect.size.width * rect.size.height;
-        double rectangularity = area / rectArea;
+        // 计算矩形度 (面积 / 最小外接矩形面积)，防退化轮廓除零
+        const double rectArea = rect.size.width * rect.size.height;
+        if (rectArea <= 1e-9)
+            continue;
+        const double rectangularity = area / rectArea;
 
         if (rectangularity > 0.8 && area > bestRectArea) {
             bestRectArea = area;

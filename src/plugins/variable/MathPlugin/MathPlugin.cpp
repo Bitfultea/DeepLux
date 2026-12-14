@@ -40,7 +40,7 @@ bool MathPlugin::initialize() {
     return true;
 }
 
-double MathPlugin::calculate(const QString& op, double a, double b) {
+double MathPlugin::calculate(const QString& op, double a, double b) const {
     if (op == "Add")
         return a + b;
     if (op == "Subtract")
@@ -63,57 +63,58 @@ double MathPlugin::calculate(const QString& op, double a, double b) {
 bool MathPlugin::process(const ImageData& input, ImageData& output) {
     output = input;
 
-    QJsonObject params = currentParams();
-    m_operation = params["operation"].toString("Add");
-    m_operandA = params["operandA"].toString();
-    m_operandB = params["operandB"].toString();
-    m_outputVar = params["outputVar"].toString("math_result");
+    // threadSafe=true：所有执行态变量保持在栈上，避免同实例并发执行产生成员数据竞争。
+    const QJsonObject params = currentParams();
+    const QString operation = params["operation"].toString("Add");
+    const QString operandA = params["operandA"].toString();
+    const QString operandB = params["operandB"].toString();
+    const QString outputVar = params["outputVar"].toString("math_result");
 
     double a = 0, b = 0;
 
-    if (!m_operandA.isEmpty()) {
-        if (input.hasData(m_operandA)) {
-            if (!toFiniteDouble(input.data(m_operandA), a)) {
+    if (!operandA.isEmpty()) {
+        if (input.hasData(operandA)) {
+            if (!toFiniteDouble(input.data(operandA), a)) {
                 emit errorOccurred(tr("操作数A不是有效数字"));
                 return false;
             }
         } else {
-            if (!toFiniteDouble(m_operandA, a)) {
+            if (!toFiniteDouble(operandA, a)) {
                 emit errorOccurred(tr("操作数A不是有效数字"));
                 return false;
             }
         }
     }
 
-    if (!m_operandB.isEmpty()) {
-        if (input.hasData(m_operandB)) {
-            if (!toFiniteDouble(input.data(m_operandB), b)) {
+    if (!operandB.isEmpty()) {
+        if (input.hasData(operandB)) {
+            if (!toFiniteDouble(input.data(operandB), b)) {
                 emit errorOccurred(tr("操作数B不是有效数字"));
                 return false;
             }
         } else {
-            if (!toFiniteDouble(m_operandB, b)) {
+            if (!toFiniteDouble(operandB, b)) {
                 emit errorOccurred(tr("操作数B不是有效数字"));
                 return false;
             }
         }
     }
 
-    if ((m_operation == "Divide" || m_operation == "Modulo") && b == 0.0) {
+    if ((operation == "Divide" || operation == "Modulo") && b == 0.0) {
         emit errorOccurred(tr("除数不能为0"));
         return false;
     }
 
-    double result = calculate(m_operation, a, b);
+    double result = calculate(operation, a, b);
     if (!std::isfinite(result)) {
         emit errorOccurred(tr("计算结果不是有效数字"));
         return false;
     }
 
-    output.setData(m_outputVar, result);
-    output.setData(m_outputVar + "_string", QString::number(result));
+    output.setData(outputVar, result);
+    output.setData(outputVar + "_string", QString::number(result));
 
-    Logger::instance().info(QString("Math: %1 %2 %3 = %4").arg(a).arg(m_operation).arg(b).arg(result), "Variable");
+    Logger::instance().info(QString("Math: %1 %2 %3 = %4").arg(a).arg(operation).arg(b).arg(result), "Variable");
 
     return true;
 }
@@ -149,13 +150,14 @@ QWidget* MathPlugin::createConfigWidget() {
     opCombo->addItem(tr("幂运算"), "Power");
     opCombo->addItem(tr("最小值"), "Min");
     opCombo->addItem(tr("最大值"), "Max");
-    int idx = opCombo->findData(m_params["operation"].toString("Add"));
+    const QJsonObject params = currentParams();
+    int idx = opCombo->findData(params["operation"].toString("Add"));
     if (idx >= 0)
         opCombo->setCurrentIndex(idx);
 
-    QLineEdit* operandAEdit = new QLineEdit(m_params["operandA"].toString());
-    QLineEdit* operandBEdit = new QLineEdit(m_params["operandB"].toString());
-    QLineEdit* outputEdit = new QLineEdit(m_params["outputVar"].toString("math_result"));
+    QLineEdit* operandAEdit = new QLineEdit(params["operandA"].toString());
+    QLineEdit* operandBEdit = new QLineEdit(params["operandB"].toString());
+    QLineEdit* outputEdit = new QLineEdit(params["outputVar"].toString("math_result"));
 
     formLayout->addRow(tr("运算:"), opCombo);
     formLayout->addRow(tr("操作数A:"), operandAEdit);

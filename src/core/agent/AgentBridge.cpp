@@ -133,6 +133,8 @@ bool AgentBridge::start() {
 #endif
 
     m_server = new QLocalServer(this);
+    // 限制本地 IPC 套接字仅当前用户可访问，防止同机其他用户接入。
+    m_server->setSocketOptions(QLocalServer::UserAccessOption);
 
     // 设置连接接受信号
     connect(m_server, &QLocalServer::newConnection, this, &AgentBridge::onNewConnection);

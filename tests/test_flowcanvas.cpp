@@ -1,9 +1,12 @@
+#include <QApplication>
 #include <QGraphicsSceneEvent>
 #include <QImage>
+#include <QMenu>
 #include <QPainter>
 #include <QSemaphore>
 #include <QSignalSpy>
 #include <QThread>
+#include <QTimer>
 #include <QToolTip>
 #include <QtTest/QtTest>
 #include <core/base/ModuleBase.h>
@@ -55,7 +58,9 @@ public:
 
 class TestableFlowCanvas : public FlowCanvas {
 public:
+    using FlowCanvas::contextMenuEvent;
     using FlowCanvas::dropEvent;
+    using FlowCanvas::keyPressEvent;
 };
 
 class TestFlowCanvas : public QObject {
@@ -97,6 +102,12 @@ private slots:
     void testNodePositionQuantizationIsFiniteAndInt32Safe();
     void testPluginDropRejectsBusyAndRequestsInsertionAfterStop();
     void testStablePluginDropRequestsInsertion();
+    // 端口类型兼容（Image2D~HeightMap2D）/ 替换环守卫 / 结果分组 / 连线删除
+    void testPortsCompatibleImageHeightMapInterchangeable();
+    void testDataEdgeWouldCreateCycleGuardsReplacement();
+    void testSecondaryOutputsCollapseToggle();
+    void testDeleteKeyDeletesSelectedConnectionsAndRejectsBusy();
+    void testContextMenuDeletesConnectionViaExpandedHitShape();
 };
 
 void TestFlowCanvas::init() {
@@ -1075,6 +1086,278 @@ void TestFlowCanvas::testLayoutInitializedRestoresSavedPositions() {
     QTRY_COMPARE(coordinator2.layoutRunCount(), 1);
     QVERIFY(uninitialized.layoutInitialized());
     QVERIFY(canvas2.nodeItem("u_a")->pos() != canvas2.nodeItem("u_b")->pos());
+}
+
+void TestFlowCanvas::testPortsCompatibleImageHeightMapInterchangeable() {
+    auto spec = [](const QString& id, DataType type, bool control = false) {
+        PortSpec s;
+        s.id = id;
+        s.displayName = id;
+        s.type = type;
+        s.control = control;
+        return s;
+    };
+    // Image2D ↔ HeightMap2D 互为兼容（同为 ImageData 载荷）——item-1 兼容修复的连接级对应。
+    QVERIFY(FlowCanvas::portsCompatible(spec("image", DataType::Image2D), spec("image", DataType::HeightMap2D)));
+    QVERIFY(FlowCanvas::portsCompatible(spec("image", DataType::HeightMap2D), spec("image", DataType::Image2D)));
+    QVERIFY(FlowCanvas::portsCompatible(spec("image", DataType::Image2D), spec("image", DataType::Image2D)));
+    // Any 为通配
+    QVERIFY(FlowCanvas::portsCompatible(spec("x", DataType::Table), spec("x", DataType::Any)));
+    QVERIFY(FlowCanvas::portsCompatible(spec("x", DataType::Any), spec("x", DataType::Number)));
+    // item-1 目标：非图像类型不能接入图像输入——Table/Number → 高度图输入的误连被挡。
+    QVERIFY(!FlowCanvas::portsCompatible(spec("crop_images", DataType::Table), spec("image", DataType::Image2D)));
+    QVERIFY(!FlowCanvas::portsCompatible(spec("crop_count", DataType::Number), spec("image", DataType::Image2D)));
+    QVERIFY(!FlowCanvas::portsCompatible(spec("plane_nx", DataType::Number), spec("image", DataType::Image2D)));
+    // 控制端口与非控制端口不兼容
+    QVERIFY(!FlowCanvas::portsCompatible(spec("c", DataType::Any, true), spec("c", DataType::Any, false)));
+}
+
+void TestFlowCanvas::testDataEdgeWouldCreateCycleGuardsReplacement() {
+    auto dataEdge = [](const QString& from, const QString& to) {
+        ModuleConnection c;
+        c.fromModuleId = from;
+        c.toModuleId = to;
+        c.edgeType = QStringLiteral("data");
+        return c;
+    };
+    const QList<ModuleConnection> conns{dataEdge("a", "b"), dataEdge("b", "c")};
+    // a→b→c 已在；再加 c→a 会闭合环 → 必须拒绝（Must-2：避免先删旧有效边再加非法新边）。
+    QVERIFY(FlowCanvas::dataEdgeWouldCreateCycle(conns, "c", "a"));
+    // d 孤立，加 d→a 不成环
+    QVERIFY(!FlowCanvas::dataEdgeWouldCreateCycle(conns, "d", "a"));
+    // 前向 c→d 不成环
+    QVERIFY(!FlowCanvas::dataEdgeWouldCreateCycle(conns, "c", "d"));
+    // 自环
+    QVERIFY(FlowCanvas::dataEdgeWouldCreateCycle(conns, "a", "a"));
+    const QList<ModuleConnection> empty;
+    QVERIFY(!FlowCanvas::dataEdgeWouldCreateCycle(empty, "a", "b"));
+    // 控制边（含合法循环回边）不参与数据环判定，不误拒
+    ModuleConnection ctrl;
+    ctrl.fromModuleId = "x";
+    ctrl.toModuleId = "y";
+    ctrl.edgeType = QStringLiteral("control");
+    QVERIFY(!FlowCanvas::dataEdgeWouldCreateCycle(QList<ModuleConnection>{ctrl}, "y", "x"));
+}
+
+void TestFlowCanvas::testSecondaryOutputsCollapseToggle() {
+    FlowCanvas canvas;
+    const QString srcId = canvas.addNode("mod.fit", "FitPlane", QPointF(40, 40), "n1");
+    const QString dst1Id = canvas.addNode("mod.sink1", "Sink1", QPointF(40, 320), "dst1");
+    const QString dst2Id = canvas.addNode("mod.sink2", "Sink2", QPointF(320, 320), "dst2");
+    FlowNodeItem* node = canvas.nodeItem(srcId);
+    FlowNodeItem* dst1 = canvas.nodeItem(dst1Id);
+    FlowNodeItem* dst2 = canvas.nodeItem(dst2Id);
+    QVERIFY(node && dst1 && dst2);
+
+    // 2 主输出 + 9 secondary 结果（模拟 FitPlane 的 11 个输出）
+    QList<PortSpec> outputs;
+    for (int i = 0; i < 2; ++i) {
+        PortSpec s;
+        s.id = QStringLiteral("p%1").arg(i);
+        s.displayName = s.id;
+        s.type = DataType::Plane3D;
+        outputs.append(s);
+    }
+    for (int i = 0; i < 9; ++i) {
+        PortSpec s;
+        s.id = QStringLiteral("s%1").arg(i);
+        s.displayName = s.id;
+        s.type = DataType::Number;
+        s.role = PortRole::Secondary;
+        outputs.append(s);
+    }
+    PortSpec inNum;
+    inNum.id = QStringLiteral("in");
+    inNum.displayName = QStringLiteral("in");
+    inNum.type = DataType::Number;
+    node->setPortSpecs({}, outputs);
+    dst1->setPortSpecs({inNum}, {});
+    dst2->setPortSpecs({inNum}, {});
+
+    // 默认收起：只暴露主输出，入口可命中且与副标题/输出端口均无碰撞。
+    QVERIFY(!node->resultsExpanded());
+    const QRectF collapsedBounds = node->boundingRect();
+    QVERIFY(!node->outputPortAt(node->scenePos() + node->outputPortPos("p0")).isEmpty());
+    const QPointF expanderScenePos =
+        node->scenePos() + QPointF(collapsedBounds.right() - 8 - 30, collapsedBounds.bottom() - 16 - 15);
+    QVERIFY(!node->resultsExpanderAt(expanderScenePos).isEmpty());
+    QVERIFY(node->outputPortAt(expanderScenePos).isEmpty());
+
+    // 通过点击入口展开：宽度和高度同步增长，全部 11 个输出端口均落在 shape() 内且不与入口重叠。
+    QGraphicsSceneMouseEvent clickExpand(QEvent::GraphicsSceneMousePress);
+    clickExpand.setScenePos(expanderScenePos);
+    clickExpand.setButton(Qt::LeftButton);
+    clickExpand.setButtons(Qt::LeftButton);
+    canvas.scene()->sendEvent(node, &clickExpand);
+    QVERIFY(node->resultsExpanded());
+    const QRectF expandedBounds = node->boundingRect();
+    QVERIFY(expandedBounds.height() > collapsedBounds.height());
+    QVERIFY(expandedBounds.width() > collapsedBounds.width());
+    for (const PortSpec& s : outputs) {
+        const QPointF portLocal = node->outputPortPos(s.id);
+        QVERIFY2(node->shape().contains(portLocal), qPrintable(s.id));
+        const QPointF portScene = node->scenePos() + portLocal;
+        QCOMPARE(node->outputPortAt(portScene), s.id);
+        QVERIFY2(node->resultsExpanderAt(portScene).isEmpty(), qPrintable(s.id));
+    }
+
+    // 展开后点击“收起”入口能恢复紧凑。
+    const QPointF collapseScenePos =
+        node->scenePos() + QPointF(expandedBounds.right() - 8 - 30, expandedBounds.bottom() - 16 - 15);
+    QVERIFY(!node->resultsExpanderAt(collapseScenePos).isEmpty());
+    QGraphicsSceneMouseEvent clickCollapse(QEvent::GraphicsSceneMousePress);
+    clickCollapse.setScenePos(collapseScenePos);
+    clickCollapse.setButton(Qt::LeftButton);
+    clickCollapse.setButtons(Qt::LeftButton);
+    canvas.scene()->sendEvent(node, &clickCollapse);
+    QVERIFY(!node->resultsExpanded());
+    QCOMPARE(node->boundingRect(), collapsedBounds);
+
+    // 连接一个 secondary 端口后，即使处于收起态该端口也强制可见并撑高卡片；
+    // 删边 / 删下游节点 / clearConnections 后恢复紧凑。
+    canvas.addConnection(srcId, "s0", dst1Id, "in");
+    QCOMPARE(node->outputPortAt(node->scenePos() + node->outputPortPos("s0")), QStringLiteral("s0"));
+    const QRectF oneConnectedBounds = node->boundingRect();
+    QVERIFY(oneConnectedBounds.height() > collapsedBounds.height());
+
+    canvas.removeConnection(srcId, "s0", dst1Id, "in");
+    QCOMPARE(node->boundingRect(), collapsedBounds);
+
+    canvas.addConnection(srcId, "s0", dst1Id, "in");
+    QCOMPARE(node->boundingRect(), oneConnectedBounds);
+    canvas.removeNode(dst1Id);
+    QCOMPARE(node->boundingRect(), collapsedBounds);
+
+    canvas.addConnection(srcId, "s1", dst2Id, "in");
+    QCOMPARE(node->boundingRect(), oneConnectedBounds);
+    canvas.clearConnections();
+    QCOMPARE(node->boundingRect(), collapsedBounds);
+
+    // 仅含 1 个 secondary 输出且已被连接时，无可展开/可收起项，入口隐藏。
+    PortSpec onlySec;
+    onlySec.id = QStringLiteral("only_sec");
+    onlySec.displayName = QStringLiteral("only_sec");
+    onlySec.type = DataType::Number;
+    onlySec.role = PortRole::Secondary;
+    node->setPortSpecs({}, {onlySec});
+    node->setResultsExpanded(true);
+    const QRectF beforeConnectAll = node->boundingRect();
+    const QPointF allSecExpanderPos =
+        node->scenePos() + QPointF(beforeConnectAll.right() - 8 - 30, beforeConnectAll.bottom() - 16 - 15);
+    QVERIFY(!node->resultsExpanderAt(allSecExpanderPos).isEmpty());
+    canvas.addConnection(srcId, "only_sec", dst2Id, "in");
+    QVERIFY(node->resultsExpanderAt(allSecExpanderPos).isEmpty());
+}
+
+void TestFlowCanvas::testDeleteKeyDeletesSelectedConnectionsAndRejectsBusy() {
+    TestableFlowCanvas canvas;
+    Project* project = ProjectManager::instance().currentProject();
+    QVERIFY(project != nullptr);
+
+    const QString a = canvas.addNode("mod.a", "A", QPointF(40, 40), "del_a");
+    const QString b = canvas.addNode("mod.b", "B", QPointF(40, 220), "del_b");
+    const QString c = canvas.addNode("mod.c", "C", QPointF(320, 220), "del_c");
+    canvas.addConnection(a, "image", b, "image");
+    canvas.addConnection(a, "image", c, "image");
+    QCOMPARE(canvas.m_connections.size(), 2);
+    QCOMPARE(project->connections().size(), 2);
+
+    // 运行中按 Delete 拒绝删除连线并保留原边。
+    QSemaphore entered;
+    QSemaphore release;
+    FlowCanvasBusyProbe probe(&entered, &release);
+    QVERIFY(probe.initialize());
+    RunEngine& engine = RunEngine::instance();
+    engine.clearModules();
+    engine.addModule(&probe);
+    struct ReleaseOnExit {
+        QSemaphore& semaphore;
+        ~ReleaseOnExit() {
+            semaphore.release();
+        }
+    } releaseOnExit{release};
+    QSignalSpy rejectSpy(&canvas, &FlowCanvas::editRejected);
+    canvas.m_connections.first()->setSelected(true);
+
+    QString runId;
+    RunEngineTestAccess(engine).setModuleExecutionAffinityForTest(QStringLiteral("flowcanvas_busy_probe"),
+                                                                  ExecutionAffinity::Worker);
+    QVERIFY(engine.runOnceAsync(&runId));
+    QVERIFY(entered.tryAcquire(1, 2000));
+    QVERIFY(engine.isBusy());
+
+    QKeyEvent delBusy(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
+    canvas.keyPressEvent(&delBusy);
+    QCOMPARE(rejectSpy.count(), 1);
+    QCOMPARE(canvas.m_connections.size(), 2);
+    QCOMPARE(project->connections().size(), 2);
+
+    release.release();
+    QTRY_VERIFY_WITH_TIMEOUT(engine.runObservation(runId).finished, 3000);
+    QTRY_VERIFY(!engine.isBusy());
+    engine.clearModules();
+    probe.shutdown();
+
+    // 停止后多选两条连线并按 Backspace，全部安全删除并同步到 Project。
+    for (FlowConnectionItem* item : canvas.m_connections)
+        item->setSelected(true);
+    QKeyEvent bsEvent(QEvent::KeyPress, Qt::Key_Backspace, Qt::NoModifier);
+    canvas.keyPressEvent(&bsEvent);
+    QVERIFY(bsEvent.isAccepted());
+    QCOMPARE(canvas.m_connections.size(), 0);
+    QCOMPARE(project->connections().size(), 0);
+}
+
+void TestFlowCanvas::testContextMenuDeletesConnectionViaExpandedHitShape() {
+    TestableFlowCanvas canvas;
+    canvas.resize(500, 400);
+    canvas.show();
+    QCoreApplication::processEvents();
+
+    Project* project = ProjectManager::instance().currentProject();
+    QVERIFY(project != nullptr);
+
+    const QString a = canvas.addNode("mod.a", "A", QPointF(60, 40), "ctx_a");
+    const QString b = canvas.addNode("mod.b", "B", QPointF(60, 240), "ctx_b");
+    canvas.addConnection(a, "image", b, "image");
+    QCOMPARE(canvas.m_connections.size(), 1);
+
+    FlowConnectionItem* conn = canvas.m_connections.first();
+    // 命中点选在连线包围盒中心偏离中心线 4px 处，验证 12px shape() 命中区生效。
+    const QPointF hitScene = conn->boundingRect().center() + QPointF(4.0, 0.0);
+    QVERIFY(conn->shape().contains(hitScene));
+    const QPoint hitView = canvas.mapFromScene(hitScene);
+    QCOMPARE(dynamic_cast<FlowConnectionItem*>(canvas.itemAt(hitView)), conn);
+
+    // 触发右键菜单并在嵌套事件循环中点击删除菜单项。
+    auto* triggerTimer = new QTimer(&canvas);
+    int attempts = 0;
+    QObject::connect(triggerTimer, &QTimer::timeout, &canvas, [triggerTimer, &attempts]() {
+        if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+            triggerTimer->stop();
+            triggerTimer->deleteLater();
+            for (QAction* action : menu->actions()) {
+                if (action->text().contains(QStringLiteral("删除连线"))) {
+                    action->trigger();
+                    menu->close();
+                    return;
+                }
+            }
+            menu->close();
+            return;
+        }
+        if (++attempts >= 100) {
+            triggerTimer->stop();
+            triggerTimer->deleteLater();
+        }
+    });
+    triggerTimer->start(10);
+
+    QContextMenuEvent menuEvent(QContextMenuEvent::Mouse, hitView, canvas.viewport()->mapToGlobal(hitView));
+    canvas.contextMenuEvent(&menuEvent);
+
+    QCOMPARE(canvas.m_connections.size(), 0);
+    QCOMPARE(project->connections().size(), 0);
 }
 
 QTEST_MAIN(TestFlowCanvas)

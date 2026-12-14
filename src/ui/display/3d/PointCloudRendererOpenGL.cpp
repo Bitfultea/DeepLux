@@ -206,32 +206,29 @@ void PointCloudRendererOpenGL::selectLODLevel(int level) {
 }
 
 void PointCloudRendererOpenGL::render(const QMatrix4x4& viewMatrix, const QMatrix4x4& projectionMatrix) {
-    if (!m_initialized) {
-        initializeGL();
-    }
-    if (!m_initialized || !m_program) {
-        return;
-    }
-
-    if (!isValid()) {
-        return;
-    }
-
     QOpenGLContext* context = QOpenGLContext::currentContext();
     if (!context) {
         return;
     }
     QOpenGLFunctions* f = context->functions();
 
+    if (!m_initialized) {
+        initializeGL();
+    }
+
+    // 无论点云是否为空都先清屏，避免 clearDisplay() 后残影冻结在视口中。
+    f->glClearColor(m_backgroundColor.redF(), m_backgroundColor.greenF(), m_backgroundColor.blueF(), 1.0f);
+    f->glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+    if (!m_initialized || !m_program || !isValid()) {
+        return;
+    }
+
     // 上传缓冲区
     if (m_buffersDirty) {
         uploadBuffers();
         m_buffersDirty = false;
     }
-
-    // 设置 OpenGL 状态
-    f->glClearColor(m_backgroundColor.redF(), m_backgroundColor.greenF(), m_backgroundColor.blueF(), 1.0f);
-    f->glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
     // 启用深度测试
     f->glEnable(GL_DEPTH_TEST);
@@ -271,12 +268,14 @@ void PointCloudRendererOpenGL::render(const QMatrix4x4& viewMatrix, const QMatri
     m_program->setUniformValue("uSpecular", 0.30f);
     m_program->setUniformValue("uShininess", 32.0f);
 
-    // 绑定 VBO 并绘制
+    // 绑定 VBO 并绘制；无对应 VBO 时显式禁用属性数组，防止读入旧/已删 VBO 状态。
     if (m_vboPositions) {
         f->glBindBuffer(GL_ARRAY_BUFFER, m_vboPositions);
         m_program->enableAttributeArray("aPosition");
         m_program->setAttributeBuffer("aPosition", GL_FLOAT, 0, 3, 0);
         f->glBindBuffer(GL_ARRAY_BUFFER, 0);
+    } else {
+        m_program->disableAttributeArray("aPosition");
     }
 
     // 颜色 VBO
@@ -286,6 +285,7 @@ void PointCloudRendererOpenGL::render(const QMatrix4x4& viewMatrix, const QMatri
         m_program->setAttributeBuffer("aColor", GL_FLOAT, 0, 3, 0);
         f->glBindBuffer(GL_ARRAY_BUFFER, 0);
     } else {
+        m_program->disableAttributeArray("aColor");
         m_program->setAttributeValue("aColor",
                                      QVector3D(m_uniformColor.redF(), m_uniformColor.greenF(), m_uniformColor.blueF()));
     }
@@ -297,6 +297,7 @@ void PointCloudRendererOpenGL::render(const QMatrix4x4& viewMatrix, const QMatri
         m_program->setAttributeBuffer("aIntensity", GL_FLOAT, 0, 1, 0);
         f->glBindBuffer(GL_ARRAY_BUFFER, 0);
     } else {
+        m_program->disableAttributeArray("aIntensity");
         m_program->setAttributeValue("aIntensity", 0.5f);
     }
 
@@ -307,13 +308,27 @@ void PointCloudRendererOpenGL::render(const QMatrix4x4& viewMatrix, const QMatri
         m_program->setAttributeBuffer("aNormal", GL_FLOAT, 0, 3, 0);
         f->glBindBuffer(GL_ARRAY_BUFFER, 0);
     } else {
+        m_program->disableAttributeArray("aNormal");
         m_program->setAttributeValue("aNormal", QVector3D(0, 0, 1));
     }
 
     // 绘制点云
-    f->glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(m_pointCount));
+    if (m_vboPositions) {
+        f->glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(m_pointCount));
+    }
 
+    m_program->disableAttributeArray("aPosition");
+    m_program->disableAttributeArray("aColor");
+    m_program->disableAttributeArray("aIntensity");
+    m_program->disableAttributeArray("aNormal");
     m_program->release();
+}
+
+void PointCloudRendererOpenGL::releaseGLResources() {
+    cleanupBuffers();
+    m_program.reset();
+    m_initialized = false;
+    m_buffersDirty = true;
 }
 
 void PointCloudRendererOpenGL::uploadBuffers() {

@@ -132,6 +132,8 @@ bool isSupportedPortType(DataType type) {
 namespace {
 
 bool isNumeric(const QVariant& value) {
+    if (value.userType() == QMetaType::Float)
+        return true;
     switch (value.type()) {
     case QVariant::Int:
     case QVariant::UInt:
@@ -329,8 +331,10 @@ bool portValueMatchesType(const QVariant& value, DataType type) {
     case DataType::Table:
         return value.type() == QVariant::Map || value.type() == QVariant::List;
     case DataType::Circle2D:
-        // 步4: 优先强类型 Circle2D；过渡期接受数值列表 [cx,cy,r]
-        return value.canConvert<Circle2D>() || isNumericList(value, 3);
+        // 步4: 优先强类型 Circle2D（须通过有限值与正半径校验）；过渡期接受数值列表 [cx,cy,r]
+        if (value.userType() == qMetaTypeId<Circle2D>())
+            return value.value<Circle2D>().isValid();
+        return isNumericList(value, 3);
     case DataType::DetectionList:
         // P2-6: 强类型 DetectionList 或逐元素完整 map
         return isDetectionList(value);
@@ -349,6 +353,17 @@ bool portValueMatchesType(const QVariant& value, DataType type) {
     return false;
 }
 
+bool dataTypesCompatible(DataType outType, DataType inType) {
+    if (outType == DataType::Any || inType == DataType::Any)
+        return true;
+    if (outType == inType)
+        return true;
+    // Image2D 与 HeightMap2D 同为 ImageData 载荷（portValueMatchesType 对其等同校验），
+    // 连接级亦互为兼容，与运行期值级校验保持一致——避免「画布/加载拒绝、运行期却接受」的分叉。
+    const auto imageLike = [](DataType t) { return t == DataType::Image2D || t == DataType::HeightMap2D; };
+    return imageLike(outType) && imageLike(inType);
+}
+
 void registerDataContractMetaTypes() {
     static bool registered = false;
     static QMutex mutex;
@@ -359,6 +374,7 @@ void registerDataContractMetaTypes() {
 
     qRegisterMetaType<DataType>("DeepLux::DataType");
     qRegisterMetaType<ControlJoinPolicy>("DeepLux::ControlJoinPolicy");
+    qRegisterMetaType<PortRole>("DeepLux::PortRole");
     qRegisterMetaType<PortSpec>("DeepLux::PortSpec");
     qRegisterMetaType<PortValueMap>("DeepLux::PortValueMap");
     qRegisterMetaType<ExecutionResult>("DeepLux::ExecutionResult");

@@ -45,13 +45,9 @@ cp "${BUILD_DIR}/bin/DeepLux" "${APPDIR}/bin/"
 cp "${BUILD_DIR}/lib/libdeeplux_core.so"* "${APPDIR}/lib/" 2>/dev/null || true
 cp "${BUILD_DIR}/lib/libdeeplux_ui.so"* "${APPDIR}/lib/" 2>/dev/null || true
 
-# Copy plugins
-echo "Copying plugins..."
-mkdir -p "${APPDIR}/plugins"
-for plugin in "${BUILD_DIR}/lib/"*Plugin.so; do
-    [ -f "$plugin" ] || continue
-    cp "$plugin" "${APPDIR}/plugins/"
-done
+# Copy plugins using standard per-plugin subdirectory layout (<PluginName>/metadata.json + .so + icons + manifest)
+echo "Staging plugins..."
+"${SCRIPT_DIR}/sync-plugins.sh" "${BUILD_DIR}" "${PROJECT_DIR}" "${APPDIR}/plugins"
 
 # Run linuxdeployqt to bundle Qt dependencies
 # Note: unset LD_LIBRARY_PATH to avoid picking up wrong Qt

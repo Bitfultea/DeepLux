@@ -47,7 +47,15 @@ void AgentConnection::onReadyRead() {
     if (!m_socket)
         return;
 
-    m_buffer.append(m_socket->readAll());
+    // 限制单次读入量，避免恶意/异常客户端发送超大流在上限校验前耗尽内存。
+    const qint64 remaining = static_cast<qint64>(kMaxBufferBytes) - m_buffer.size() + 1;
+    if (remaining <= 0) {
+        qWarning() << "Agent inbound buffer overflow; dropping connection:" << m_clientId;
+        m_buffer.clear();
+        forceClose();
+        return;
+    }
+    m_buffer.append(m_socket->read(remaining));
     if (m_buffer.size() > kMaxBufferBytes) {
         qWarning() << "Agent inbound buffer overflow; dropping connection:" << m_clientId;
         m_buffer.clear();
@@ -71,8 +79,8 @@ void AgentConnection::onError(QLocalSocket::LocalSocketError socketError) {
 }
 
 void AgentConnection::parseBuffer() {
-    // 按行分割，解析 JSON
-    while (m_buffer.contains('\n')) {
+    // 按行分割，解析 JSON；若某条消息处理中触发了强制断连（如鉴权失败），立即停止解析后续粘包行。
+    while (isConnected() && m_buffer.contains('\n')) {
         int newlineIndex = m_buffer.indexOf('\n');
         if (newlineIndex > kMaxLineBytes) {
             qWarning() << "Agent inbound message exceeds size limit; dropping connection:" << m_clientId;
@@ -91,6 +99,10 @@ void AgentConnection::parseBuffer() {
 
         if (parseError.error == QJsonParseError::NoError) {
             emit messageReceived(m_clientId, doc.object());
+            if (!isConnected()) {
+                m_buffer.clear();
+                return;
+            }
         } else {
             qWarning() << "Failed to parse JSON from agent:" << parseError.errorString();
         }

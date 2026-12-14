@@ -93,10 +93,11 @@ bool FitLinePlugin::process(const ImageData& input, ImageData& output) {
     m_resultRho = fabs(ry * px - rx * py);
     m_resultPhi = atan2(rx, ry) * 180.0 / CV_PI;
 
-    // 计算拟合误差
+    // 计算拟合误差（点到直线的正交距离：|(p - p0) × r| / |r|，避免 fabs(rho) 丢符号导致线上点误差非零）
+    const double dirNorm = sqrt(rx * rx + ry * ry);
     double totalError = 0.0;
     for (const QPointF& p : points) {
-        double dist = fabs(ry * p.x() - rx * p.y() + m_resultRho) / sqrt(rx * rx + ry * ry);
+        const double dist = dirNorm > 1e-12 ? fabs(ry * (p.x() - px) - rx * (p.y() - py)) / dirNorm : 0.0;
         totalError += dist;
     }
     m_resultError = totalError / points.size();
@@ -225,12 +226,14 @@ QWidget* FitLinePlugin::createConfigWidget() {
     QWidget* widget = new QWidget();
     QVBoxLayout* layout = new QVBoxLayout(widget);
 
+    const QJsonObject params = currentParams();
+
     layout->addWidget(new QLabel(tr("拟合方法:")));
     QComboBox* methodCombo = new QComboBox();
     methodCombo->addItem("RANSAC", "RANSAC");
     methodCombo->addItem("最小二乘", "LS");
 
-    QString method = m_params["fitMethod"].toString();
+    const QString method = params["fitMethod"].toString();
     int index = methodCombo->findData(method);
     if (index >= 0)
         methodCombo->setCurrentIndex(index);
@@ -239,26 +242,26 @@ QWidget* FitLinePlugin::createConfigWidget() {
     layout->addWidget(new QLabel(tr("阈值 (像素):")));
     QDoubleSpinBox* thresholdSpin = new QDoubleSpinBox();
     thresholdSpin->setRange(0.1, 100.0);
-    thresholdSpin->setValue(m_params["threshold"].toDouble());
+    thresholdSpin->setValue(params["threshold"].toDouble());
     thresholdSpin->setSingleStep(0.5);
     layout->addWidget(thresholdSpin);
 
     layout->addWidget(new QLabel(tr("迭代次数:")));
     QSpinBox* iterSpin = new QSpinBox();
     iterSpin->setRange(10, 1000);
-    iterSpin->setValue(m_params["iterations"].toInt());
+    iterSpin->setValue(params["iterations"].toInt());
     layout->addWidget(iterSpin);
 
     layout->addStretch();
 
-    connect(methodCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            [this, methodCombo](int) { m_params["fitMethod"] = methodCombo->currentData().toString(); });
+    connect(methodCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this, methodCombo](int) { setParam("fitMethod", methodCombo->currentData().toString()); });
 
     connect(thresholdSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-            [this](double value) { m_params["threshold"] = value; });
+            [this](double value) { setParam("threshold", value); });
 
     connect(iterSpin, QOverload<int>::of(&QSpinBox::valueChanged), this,
-            [this](int value) { m_params["iterations"] = value; });
+            [this](int value) { setParam("iterations", value); });
 
     return widget;
 }

@@ -77,6 +77,10 @@ public:
      * 必须在有效的 OpenGL 上下文中调用
      */
     void initializeGL();
+    /**
+     * @brief 释放当前上下文的 OpenGL 资源并重置初始化状态，供上下文重建前调用
+     */
+    void releaseGLResources();
 
 private:
     struct VboSet {

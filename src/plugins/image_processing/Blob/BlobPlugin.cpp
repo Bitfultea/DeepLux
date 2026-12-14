@@ -187,7 +187,8 @@ void BlobPlugin::applyThreshold(const cv::Mat& gray, cv::Mat& mask) {
     m_adaptiveBlockSize = params["adaptiveBlockSize"].toInt(11);
     m_adaptiveC = params["adaptiveC"].toInt(2);
 
-    // 确保block size是奇数
+    // 确保 block size 为 >= 3 的奇数（OpenCV adaptiveThreshold 要求 blockSize > 1 且为奇数）
+    m_adaptiveBlockSize = qMax(3, m_adaptiveBlockSize);
     if (m_adaptiveBlockSize % 2 == 0)
         m_adaptiveBlockSize++;
 
@@ -216,6 +217,11 @@ bool BlobPlugin::doValidateParams(const QJsonObject& params, QString& error) con
 
     if (maxArea <= minArea) {
         error = tr("最大面积必须大于最小面积");
+        return false;
+    }
+
+    if (params["thresholdType"].toString() == QLatin1String("Adaptive") && params["adaptiveBlockSize"].toInt(11) < 3) {
+        error = tr("自适应阈值块大小必须大于等于 3");
         return false;
     }
 

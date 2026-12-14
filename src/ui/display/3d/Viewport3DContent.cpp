@@ -46,6 +46,19 @@ void Viewport3DContent::initializeGL() {
     if (!m_renderer) {
         m_renderer = std::make_unique<PointCloudRendererOpenGL>();
     }
+    // 监听 OpenGL 上下文销毁（例如 dock 浮动/重新挂接导致重建），提前释放旧 VBO/Shader 并重置状态。
+    if (QOpenGLContext* ctx = context()) {
+        connect(
+            ctx, &QOpenGLContext::aboutToBeDestroyed, this,
+            [this]() {
+                if (!m_renderer)
+                    return;
+                makeCurrent();
+                m_renderer->releaseGLResources();
+                doneCurrent();
+            },
+            Qt::UniqueConnection);
+    }
     m_renderer->setPointSize(m_pointSize * static_cast<float>(devicePixelRatioF()));
     m_renderer->setUniformColor(Qt::white);
     m_renderer->initializeGL();
@@ -177,7 +190,13 @@ void Viewport3DContent::clearDisplay() {
     m_hasBbox = false;
     m_gpuBuffer.clear();
     if (m_renderer) {
-        m_renderer->clear();
+        if (context()) {
+            makeCurrent();
+            m_renderer->clear();
+            doneCurrent();
+        } else {
+            m_renderer->clear();
+        }
     }
     clearMeasurementOverlay();
     m_needsUpdate = true;

@@ -38,7 +38,10 @@ BashProcess::BashProcess(QObject* parent)
 
 BashProcess::~BashProcess() {
     if (m_impl) {
-        m_impl->deleteLater();
+        m_impl->disconnect(this);
+        m_impl->kill();
+        delete m_impl;
+        m_impl = nullptr;
     }
 }
 

@@ -4,11 +4,17 @@
 #include <QDebug>
 #include <QFileInfo>
 #include <QSocketNotifier>
+#include <cerrno>
+#include <cstring>
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/ioctl.h>
+#include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
+#include <vector>
+
+extern char** environ;
 
 #if defined(Q_OS_LINUX)
 #include <pty.h>
@@ -54,6 +60,45 @@ public:
             return false;
         }
 
+        // 在 fork() 之前完成全部堆分配、路径/环境变量构建与 ptsname 查询，确保子进程内仅调用 async-signal-safe API。
+        const char* rawSlaveName = ptsname(m_masterFd);
+        if (!rawSlaveName) {
+            emit errorOccurred("Failed to resolve PTY slave name");
+            ::close(m_masterFd);
+            m_masterFd = -1;
+            return false;
+        }
+        const QByteArray slaveNameBuf(rawSlaveName);
+        const QByteArray shellUtf8 = shell.toUtf8();
+        const QByteArray wrapperUtf8 = wrapperPath.toUtf8();
+
+        std::vector<QByteArray> envStorage;
+        bool hasTerm = false;
+        if (environ) {
+            for (char** ep = environ; *ep != nullptr; ++ep) {
+                if (std::strncmp(*ep, "TERM=", 5) == 0) {
+                    envStorage.emplace_back("TERM=xterm-256color");
+                    hasTerm = true;
+                } else {
+                    envStorage.emplace_back(*ep);
+                }
+            }
+        }
+        if (!hasTerm) {
+            envStorage.emplace_back("TERM=xterm-256color");
+        }
+        std::vector<char*> envp;
+        envp.reserve(envStorage.size() + 1);
+        for (QByteArray& entry : envStorage) {
+            envp.push_back(entry.data());
+        }
+        envp.push_back(nullptr);
+
+        long maxFd = sysconf(_SC_OPEN_MAX);
+        if (maxFd < 0 || maxFd > 65536) {
+            maxFd = 4096;
+        }
+
         // Fork
         pid_t pid = fork();
         if (pid < 0) {
@@ -64,13 +109,9 @@ public:
         }
 
         if (pid == 0) {
-            // 子进程 - 注意：m_masterFd 在 fork 后是有效的
-            // 但我们需要在关闭 master 之前获取 slave 路径
-            const char* slaveName = ptsname(m_masterFd);
-
             ::close(m_masterFd);
 
-            int slaveFd = ::open(slaveName, O_RDWR);
+            int slaveFd = ::open(slaveNameBuf.constData(), O_RDWR);
             if (slaveFd < 0) {
                 _exit(1);
             }
@@ -90,19 +131,15 @@ public:
                 ::close(slaveFd);
             }
 
-            // 设置 TERM，确保 readline / curses 等能正确处理键盘输入
-            ::setenv("TERM", "xterm-256color", 1);
-
             // 关闭所有继承的文件描述符（保留 stdin/stdout/stderr）
-            int maxFd = sysconf(_SC_OPEN_MAX);
-            for (int fd = 3; fd < maxFd; ++fd) {
+            for (int fd = 3; fd < static_cast<int>(maxFd); ++fd) {
                 ::close(fd);
             }
 
-            // 执行 shell with CLI wrapper
-            QByteArray shellUtf8 = shell.toUtf8();
-            QByteArray wrapperUtf8 = wrapperPath.toUtf8();
-            execl(shellUtf8.constData(), "bash", "--rcfile", wrapperUtf8.constData(), "-i", nullptr);
+            // 执行 shell with CLI wrapper（不触发子进程内堆分配）
+            char* const childArgv[] = {const_cast<char*>("bash"), const_cast<char*>("--rcfile"),
+                                       const_cast<char*>(wrapperUtf8.constData()), const_cast<char*>("-i"), nullptr};
+            ::execve(shellUtf8.constData(), childArgv, envp.data());
             _exit(1);
         }
 
@@ -110,13 +147,13 @@ public:
         m_pid = pid;
         m_shell = shell;
 
-        // 设置 socketNotifier 监听输出
-        m_notifier = new QSocketNotifier(m_masterFd, QSocketNotifier::Read, this);
-        connect(m_notifier, &QSocketNotifier::activated, this, &LinuxPtyImpl::onReadyRead);
-
         // 设置非阻塞
         int flags = fcntl(m_masterFd, F_GETFL, 0);
         fcntl(m_masterFd, F_SETFL, flags | O_NONBLOCK);
+
+        // 设置 socketNotifier 监听输出
+        m_notifier = new QSocketNotifier(m_masterFd, QSocketNotifier::Read, this);
+        connect(m_notifier, &QSocketNotifier::activated, this, &LinuxPtyImpl::onReadyRead);
 
         return true;
     }
@@ -131,9 +168,9 @@ public:
         QByteArray buffer;
         if (m_masterFd >= 0) {
             char buf[4096];
-            int n = ::read(m_masterFd, buf, sizeof(buf));
+            ssize_t n = ::read(m_masterFd, buf, sizeof(buf));
             if (n > 0) {
-                buffer.append(buf, n);
+                buffer.append(buf, static_cast<int>(n));
             }
         }
         return buffer;
@@ -149,13 +186,20 @@ public:
     }
 
     void kill() override {
-        if (m_pid > 0) {
-            ::kill(m_pid, SIGTERM);
-            m_pid = -1;
+        if (m_notifier) {
+            m_notifier->setEnabled(false);
+            delete m_notifier;
+            m_notifier = nullptr;
         }
         if (m_masterFd >= 0) {
             ::close(m_masterFd);
             m_masterFd = -1;
+        }
+        if (m_pid > 0) {
+            ::kill(m_pid, SIGTERM);
+            int status = 0;
+            ::waitpid(m_pid, &status, WNOHANG);
+            m_pid = -1;
         }
     }
 
@@ -167,10 +211,39 @@ public:
 
 private slots:
     void onReadyRead() {
-        QByteArray data = read();
-        if (!data.isEmpty()) {
-            emit outputReady(data);
+        if (m_masterFd < 0)
+            return;
+        char buf[4096];
+        const ssize_t n = ::read(m_masterFd, buf, sizeof(buf));
+        if (n > 0) {
+            emit outputReady(QByteArray(buf, static_cast<int>(n)));
+            return;
         }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+            return;
+        }
+        // EOF 或 EIO（子进程退出关闭 PTY slave）：立即停用监听并回收子进程，避免 GUI 线程 100% 空转与僵尸进程。
+        // onReadyRead 由 m_notifier 的信号触发，必须用 deleteLater() 避免在发送者信号回调内同步 delete。
+        if (m_notifier) {
+            m_notifier->setEnabled(false);
+            m_notifier->deleteLater();
+            m_notifier = nullptr;
+        }
+        ::close(m_masterFd);
+        m_masterFd = -1;
+        int exitCode = 0;
+        if (m_pid > 0) {
+            int status = 0;
+            const pid_t reaped = ::waitpid(m_pid, &status, WNOHANG);
+            if (reaped > 0) {
+                if (WIFEXITED(status))
+                    exitCode = WEXITSTATUS(status);
+                else if (WIFSIGNALED(status))
+                    exitCode = 128 + WTERMSIG(status);
+            }
+            m_pid = -1;
+        }
+        emit finished(exitCode);
     }
 
 private:

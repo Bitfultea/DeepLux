@@ -937,6 +937,10 @@ void FlowExecutionService::workerLoop(JobType* faultyJob) {
             job = m_pendingJob;
             request = m_pendingRequest;
             m_pendingJob = JobType::None;
+            // 出队持锁期间即对外置位 m_job 与 m_activeRequest，消除「出队已清 pending、runJob 尚未置 m_job」
+            // 的 TOCTOU 窗口，保证 isActive()/stop()/shutdown()/enqueue() 不会误判为空闲。
+            m_job.store(static_cast<int>(job), std::memory_order_release);
+            m_activeRequest = request;
             // 新 job 的清零：停止/暂停/继续标志属于上一次 job 的窗口语义。
             m_stopRequested = false;
             m_pauseRequested = false;
@@ -1016,6 +1020,10 @@ void FlowExecutionService::runJob(JobType job, const JobRequest& request) {
             rejected = true;
             m_job.store(static_cast<int>(JobType::None), std::memory_order_release);
             m_failedJobSerial.store(jobSerial, std::memory_order_release);
+            {
+                QMutexLocker locker(&m_mutex);
+                m_activeRequest = JobRequest{};
+            }
             error = reason.isEmpty() ? QStringLiteral("engine_busy") : reason;
             Logger::instance().warning(QString("Flow job rejected: %1").arg(error), "Service");
             settleStart(false); // 启动握手：让 startX() 立即返回 false
@@ -1378,11 +1386,15 @@ void FlowExecutionService::runCycleJob(const RunEngine::JobToken& token, const J
         ++completedCycles;
         if (request.maxCycles > 0 && completedCycles >= request.maxCycles)
             return;
-        // 循环节拍：上一轮结束立即下一轮，仅让出 CPU（设计 §5.3 #1）。
-        if (request.intervalMs > 0)
-            QThread::msleep(static_cast<unsigned long>(request.intervalMs));
-        else
+        // 循环节拍：有间隔时用条件变量等待，确保 stop()/shutdown() 立即唤醒而无需干等完整 intervalMs。
+        if (request.intervalMs > 0) {
+            QMutexLocker locker(&m_mutex);
+            if (!m_stopRequested && !m_quitRequested) {
+                m_wake.wait(&m_mutex, static_cast<unsigned long>(request.intervalMs));
+            }
+        } else {
             QThread::yieldCurrentThread();
+        }
     }
 }
 

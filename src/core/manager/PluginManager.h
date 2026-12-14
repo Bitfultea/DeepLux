@@ -125,40 +125,12 @@ signals:
     void pluginLoadFailed(const QString& name, const QString& error);     // 加载失败
     void errorOccurred(const QString& error);
 
-private slots:
-    void onLoadTimer();
-
 private:
     PluginManager();
     ~PluginManager();
 
     bool validateLoadedPlugin(const PluginInfo& candidate, QPluginLoader* loader, QString* error) const;
     void markPluginLoaded(const QString& name, QPluginLoader* loader, QLibrary* abiLibrary);
-    void loadNextPluginAsync();
-
-    // 自定义事件，用于线程安全地传递插件加载结果
-    class PluginLoadEvent : public QEvent {
-    public:
-        QString name;
-        bool success;
-        QString error;
-        QPluginLoader* loader;
-        QLibrary* abiLibrary;
-        PluginLoadEvent(const QString& n, bool s, const QString& e, QPluginLoader* l, QLibrary* a)
-            : QEvent(QEvent::User), name(n), success(s), error(e), loader(l), abiLibrary(a) {}
-    };
-    bool event(QEvent* event) override;
-
-    // 插件加载任务
-    class PluginLoadRunnable : public QRunnable {
-    public:
-        PluginLoadRunnable(const QString& name, const QString& path);
-        void run() override;
-
-    private:
-        QString m_name;
-        QString m_path;
-    };
 
     mutable QRecursiveMutex m_mutex;
     QMutex m_loadMutex;
@@ -196,11 +168,9 @@ private:
     IModule* createFreshModule(const QString& name);
     bool m_initialized = false;
     // 异步加载相关
-    QTimer* m_loadTimer = nullptr;
     QStringList m_pendingPlugins;
     int m_loadingTotal = 0;
     int m_loadingCurrent = 0;
-    QThreadPool* m_threadPool = nullptr;
 };
 
 } // namespace DeepLux

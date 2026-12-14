@@ -1,10 +1,10 @@
 #include <QtTest/QtTest>
 #include <core/model/ImageData.h>
+#include <limits>
 
 using namespace DeepLux;
 
-class TestImageData : public QObject
-{
+class TestImageData : public QObject {
     Q_OBJECT
 
 private slots:
@@ -24,28 +24,27 @@ private slots:
     void testToQImage();
     void testIsValid();
     void testIsEmpty();
+    void testMovedFromAndClearSafe();
 
 #ifdef DEEPLUX_HAS_OPENCV
     void testMatConstructor();
     void testToMat();
     void testHasMat();
+    void testToQImageHandles16BitSignedAndNonFinite();
 #endif
 
 private:
 };
 
-void TestImageData::initTestCase()
-{
+void TestImageData::initTestCase() {
     qDebug() << "=== TestImageData Start ===";
 }
 
-void TestImageData::cleanupTestCase()
-{
+void TestImageData::cleanupTestCase() {
     qDebug() << "=== TestImageData End ===";
 }
 
-void TestImageData::testDefaultConstructor()
-{
+void TestImageData::testDefaultConstructor() {
     ImageData img;
     QVERIFY(!img.isValid());
     QVERIFY(img.isEmpty());
@@ -53,8 +52,7 @@ void TestImageData::testDefaultConstructor()
     QVERIFY(img.height() == 0);
 }
 
-void TestImageData::testQImageConstructor()
-{
+void TestImageData::testQImageConstructor() {
     QImage img(100, 200, QImage::Format_Grayscale8);
     img.fill(Qt::black);
 
@@ -66,8 +64,7 @@ void TestImageData::testQImageConstructor()
     QVERIFY(imageData.height() == 200);
 }
 
-void TestImageData::testCopyConstructor()
-{
+void TestImageData::testCopyConstructor() {
     QImage img(50, 50, QImage::Format_Grayscale8);
     img.fill(Qt::white);
 
@@ -84,8 +81,7 @@ void TestImageData::testCopyConstructor()
     QVERIFY(copy.timestamp() == 12345);
 }
 
-void TestImageData::testMoveConstructor()
-{
+void TestImageData::testMoveConstructor() {
     QImage img(50, 50, QImage::Format_Grayscale8);
     img.fill(Qt::red);
 
@@ -97,10 +93,31 @@ void TestImageData::testMoveConstructor()
     QVERIFY(moved.isValid());
     QVERIFY(moved.width() == 50);
     QVERIFY(moved.data("key").toString() == "value");
+
+    // 移动后的源对象仍可安全查询、拷贝与复用（不得空解引用 m_impl）。
+    QVERIFY(!original.isValid());
+    QVERIFY(original.isEmpty());
+    QCOMPARE(original.width(), 0);
+    QVERIFY(original.toQImage().isNull());
+    ImageData copyFromMoved(original);
+    QVERIFY(!copyFromMoved.isValid());
+    original.setData("reused", 7);
+    QCOMPARE(original.data("reused").toInt(), 7);
 }
 
-void TestImageData::testCopyAssignment()
-{
+void TestImageData::testMovedFromAndClearSafe() {
+    ImageData rgb(16, 12, 3);
+    QVERIFY(rgb.isValid());
+    QCOMPARE(rgb.channels(), 3);
+    rgb.setQImage(QImage());
+    QVERIFY(!rgb.isValid());
+#ifdef DEEPLUX_HAS_OPENCV
+    QVERIFY(!rgb.hasMat());
+    QVERIFY(rgb.toMat().empty());
+#endif
+}
+
+void TestImageData::testCopyAssignment() {
     QImage img(75, 75, QImage::Format_Grayscale8);
     img.fill(Qt::blue);
 
@@ -116,8 +133,7 @@ void TestImageData::testCopyAssignment()
     QVERIFY(copy.data("testKey").toString() == "testValue");
 }
 
-void TestImageData::testMoveAssignment()
-{
+void TestImageData::testMoveAssignment() {
     QImage img(80, 80, QImage::Format_Grayscale8);
     img.fill(Qt::green);
 
@@ -132,8 +148,7 @@ void TestImageData::testMoveAssignment()
     QVERIFY(moved.data("moveKey").toString() == "moveValue");
 }
 
-void TestImageData::testImageDimensions()
-{
+void TestImageData::testImageDimensions() {
     QImage img(320, 240, QImage::Format_RGB32);
     ImageData imageData(img);
 
@@ -141,8 +156,7 @@ void TestImageData::testImageDimensions()
     QVERIFY(imageData.height() == 240);
 }
 
-void TestImageData::testMetadata()
-{
+void TestImageData::testMetadata() {
     ImageData img;
 
     // Test setData and data
@@ -172,8 +186,7 @@ void TestImageData::testMetadata()
     QVERIFY(img.allData().isEmpty());
 }
 
-void TestImageData::testTimestamp()
-{
+void TestImageData::testTimestamp() {
     ImageData img;
 
     qint64 testTimestamp = 1234567890;
@@ -182,8 +195,7 @@ void TestImageData::testTimestamp()
     QVERIFY(img.timestamp() == testTimestamp);
 }
 
-void TestImageData::testSerialization()
-{
+void TestImageData::testSerialization() {
     QImage img(100, 100, QImage::Format_Grayscale8);
     img.fill(Qt::white);
 
@@ -199,8 +211,7 @@ void TestImageData::testSerialization()
     QVERIFY(restored.height() == original.height());
 }
 
-void TestImageData::testToQImage()
-{
+void TestImageData::testToQImage() {
     QImage img(150, 150, QImage::Format_Grayscale8);
     img.fill(Qt::gray);
 
@@ -212,8 +223,7 @@ void TestImageData::testToQImage()
     QVERIFY(converted.height() == 150);
 }
 
-void TestImageData::testIsValid()
-{
+void TestImageData::testIsValid() {
     ImageData emptyImg;
     QVERIFY(!emptyImg.isValid());
 
@@ -222,8 +232,7 @@ void TestImageData::testIsValid()
     QVERIFY(validImageData.isValid());
 }
 
-void TestImageData::testIsEmpty()
-{
+void TestImageData::testIsEmpty() {
     ImageData emptyImg;
     QVERIFY(emptyImg.isEmpty());
 
@@ -233,8 +242,7 @@ void TestImageData::testIsEmpty()
 }
 
 #ifdef DEEPLUX_HAS_OPENCV
-void TestImageData::testMatConstructor()
-{
+void TestImageData::testMatConstructor() {
     cv::Mat mat(100, 200, CV_8UC1, cv::Scalar(128));
 
     ImageData imageData(mat);
@@ -244,8 +252,7 @@ void TestImageData::testMatConstructor()
     QVERIFY(imageData.height() == 100);
 }
 
-void TestImageData::testToMat()
-{
+void TestImageData::testToMat() {
     QImage img(100, 100, QImage::Format_Grayscale8);
     img.fill(Qt::white);
 
@@ -257,14 +264,34 @@ void TestImageData::testToMat()
     QVERIFY(mat.rows == 100);
 }
 
-void TestImageData::testHasMat()
-{
+void TestImageData::testHasMat() {
     ImageData emptyImg;
     QVERIFY(!emptyImg.hasMat());
 
     QImage img(50, 50, QImage::Format_Grayscale8);
     ImageData imageData(img);
     QVERIFY(imageData.hasMat());
+}
+
+void TestImageData::testToQImageHandles16BitSignedAndNonFinite() {
+    cv::Mat u16(4, 4, CV_16UC1, cv::Scalar(1000));
+    u16.at<quint16>(0, 0) = 60000;
+    const QImage q16 = ImageData(u16).toQImage();
+    QVERIFY(!q16.isNull());
+    QCOMPARE(q16.width(), 4);
+    QCOMPARE(q16.height(), 4);
+
+    cv::Mat s16(4, 4, CV_16SC1, cv::Scalar(-200));
+    s16.at<qint16>(1, 1) = 400;
+    const QImage qs16 = ImageData(s16).toQImage();
+    QVERIFY(!qs16.isNull());
+
+    cv::Mat f32(4, 4, CV_32FC1, cv::Scalar(10.0f));
+    f32.at<float>(0, 0) = std::numeric_limits<float>::quiet_NaN();
+    f32.at<float>(0, 1) = std::numeric_limits<float>::infinity();
+    f32.at<float>(1, 1) = 20.0f;
+    const QImage qf32 = ImageData(f32).toQImage();
+    QVERIFY(!qf32.isNull());
 }
 #endif
 

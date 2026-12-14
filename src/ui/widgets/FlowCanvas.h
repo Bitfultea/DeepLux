@@ -4,9 +4,11 @@
 #include "core/manager/PluginManager.h"
 #include "deeplux/DataContract.h"
 
+#include <QContextMenuEvent>
 #include <QGraphicsItem>
 #include <QGraphicsScene>
 #include <QGraphicsView>
+#include <QKeyEvent>
 #include <QMap>
 #include <QMutex>
 #include <QObject>
@@ -81,6 +83,10 @@ public:
 
     // 端口兼容性检查
     static bool portsCompatible(const PortSpec& fromPort, const PortSpec& toPort);
+    /// 判断新增 from→to 数据边是否会形成数据环（to 已能经由数据边到达 from）。
+    /// 替换连线前用它守卫，避免先删旧有效边再加非法新边把工程拖入无效状态。
+    static bool dataEdgeWouldCreateCycle(const QList<ModuleConnection>& connections, const QString& fromId,
+                                         const QString& toId);
     static bool quantizeNodePosition(const QPointF& position, QPoint* quantized);
 
 signals:
@@ -102,6 +108,9 @@ protected:
     void dragMoveEvent(QDragMoveEvent* event) override;
     void dropEvent(QDropEvent* event) override;
     void drawBackground(QPainter* painter, const QRectF& rect) override;
+    // 连线选中后按 Delete/Backspace 删除；右键连线弹删除菜单。
+    void keyPressEvent(QKeyEvent* event) override;
+    void contextMenuEvent(QContextMenuEvent* event) override;
 
 private:
     friend class FlowNodeItem;
@@ -187,6 +196,16 @@ public:
     QString inputPortAt(const QPointF& pos) const;
     QString outputPortAt(const QPointF& pos) const;
 
+    // 结果分组：secondary 输出端口默认收起进「+N ▸」入口，点击可展开/收起。
+    void setResultsExpanded(bool expanded);
+    bool resultsExpanded() const {
+        return m_resultsExpanded;
+    }
+    /// 命中「+N ▸ / 收起」入口时返回非空标识（供 mousePress 区分端口拖拽与展开切换）
+    QString resultsExpanderAt(const QPointF& pos) const;
+    /// 连线增删后按当前连通性重算卡片尺寸与几何（已连接的 secondary 强制可见会改变可见端口数）。
+    void refreshAfterConnectionChange();
+
     // 视觉状态
     void setDisabledVisual(bool disabled) {
         m_disabledVisual = disabled;
@@ -243,6 +262,16 @@ private:
     QList<PortSpec> m_inputPortSpecs;
     QList<PortSpec> m_outputPortSpecs;
 
+    // 结果分组状态与辅助（secondary 输出默认收起，已有连接的强制可见）
+    bool m_resultsExpanded = false;
+    QList<PortSpec> visibleOutputSpecs() const; // 展开=全部；收起=primary/control + 已连接的 secondary
+    int unconnectedSecondaryCount() const;      // 未连接的 secondary 数量（决定是否有可展开/收起项）
+    int collapsedSecondaryCount() const;        // 当前被收起的 secondary 数量（"+N ▸"的 N）
+    bool hasResultsExpander() const;            // 是否应显示「+N ▸ / 收起」入口
+    void recalcGeometry();                      // 按可见端口数重算 m_width / m_height
+    QRectF resultsExpanderRect() const;         // 「+N ▸ / 收起」入口命中矩形（节点本地坐标）
+    bool isOutputPortConnected(const QString& portId) const; // 该输出端口是否有活跃连线
+
     QString m_status;
     QString m_timeText;
     QString m_branchLabel; // B5.1：控制分支标签（空 = 主链/普通数据节点）
@@ -261,7 +290,7 @@ private:
     QPointF m_movePressVisualPos;
     QString m_dragFromPortId;
     QPointF m_dragCurrentPos;
-    FlowNodeItem* m_highlightedTarget = nullptr; // P2-fix: 追踪当前高亮节点
+    QString m_highlightedTargetId; // 用节点 ID 追踪高亮目标，避免拖拽期间目标被删导致悬空指针
 };
 
 /**
@@ -298,6 +327,8 @@ public:
     static QString loopBackMarkerText();
 
     QRectF boundingRect() const override;
+    /// 沿连线路径加粗的命中区域，比细线本身更易点中选中/删除。
+    QPainterPath shape() const override;
     void paint(QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget = nullptr) override;
 
     void updatePath();

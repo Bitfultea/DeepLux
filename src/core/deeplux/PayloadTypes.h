@@ -22,7 +22,8 @@ struct Circle2D {
     double score = 0.0; // 拟合/检测置信度（可选）
 
     bool isValid() const {
-        return radius > 0.0;
+        return std::isfinite(centerX) && std::isfinite(centerY) && std::isfinite(radius) && std::isfinite(score) &&
+               radius > 0.0;
     }
 };
 

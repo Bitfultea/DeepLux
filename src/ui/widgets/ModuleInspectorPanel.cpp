@@ -7,6 +7,7 @@
 
 #include <QBrush>
 #include <QCheckBox>
+#include <QEvent>
 #include <QFont>
 #include <QFrame>
 #include <QGridLayout>
@@ -15,23 +16,22 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
-#include <QEvent>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QList>
 #include <QMenu>
-#include <QPair>
 #include <QPainter>
 #include <QPainterPath>
-#include <QScrollArea>
+#include <QPair>
 #include <QScopedValueRollback>
+#include <QScrollArea>
+#include <QSet>
 #include <QStyle>
 #include <QStyleOption>
-#include <QSet>
 #include <QTextLayout>
 #include <QTextOption>
-#include <QtMath>
 #include <QVBoxLayout>
+#include <QtMath>
 
 namespace DeepLux {
 
@@ -584,8 +584,7 @@ void ModuleInspectorPanel::updateHeaderLayout() {
     int minimumWithIcon = m_headerFrame->layout()->minimumSize().width();
     if (m_iconLabel->isHidden())
         minimumWithIcon += m_iconLabel->width() + m_headerFrame->layout()->spacing();
-    const int readableName =
-        m_nameLabel->fontMetrics().horizontalAdvance(QStringLiteral("零零零") + QChar(0x2026));
+    const int readableName = m_nameLabel->fontMetrics().horizontalAdvance(QStringLiteral("零零零") + QChar(0x2026));
     m_iconLabel->setVisible(!m_collapsed && m_headerFrame->width() >= minimumWithIcon + readableName);
 }
 
@@ -709,9 +708,8 @@ void ModuleInspectorPanel::updateBottomIcons() {
     if (m_breakpointBtn) {
         m_breakpointBtn->setIcon(AppIconProvider::icon(AppIconProvider::Icon::Breakpoint, 16,
                                                        m_breakpointBtn->isChecked() ? tokens.red : tokens.text3));
-        m_breakpointBtn->setToolTip(m_breakpointBtn->isChecked()
-                                        ? tr("断点已设置：运行到该模块时暂停")
-                                        : tr("断点：运行到该模块时暂停"));
+        m_breakpointBtn->setToolTip(m_breakpointBtn->isChecked() ? tr("断点已设置：运行到该模块时暂停")
+                                                                 : tr("断点：运行到该模块时暂停"));
     }
     if (m_noteBtn) {
         const bool hasNote = !m_noteEdit->text().isEmpty();
@@ -901,8 +899,8 @@ void ModuleInspectorPanel::setLayoutMode(LayoutMode mode) {
         }
         setWindowFlags(Qt::Widget);
         setMaximumWidth(metrics.inspectorMaxWidth);
+        setMinimumHeight(0);
         setMinimumWidth(metrics.inspectorMinWidth);
-        setMinimumSize(0, 0);
         onCollapseToggled(false);
         updateCollapsedState();
         show();

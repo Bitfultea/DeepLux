@@ -4,6 +4,7 @@
 
 #include <QSaveFile>
 #include <QTextStream>
+#include <cmath>
 
 namespace DeepLux {
 
@@ -58,19 +59,28 @@ QString YoloSegExporter::toJsonString(const AnnotationSession& session, const QS
     const double h = session.imageHeight;
 
     for (const AnnotationObject& obj : session.annotations) {
+        if (obj.polygon.size() < 3)
+            continue;
         int classId = classLabels.indexOf(obj.label);
         if (classId < 0)
             classId = 0;
 
-        out << classId;
+        QString line = QString::number(classId);
+        bool validPolygon = true;
         for (const QPointF& p : obj.polygon) {
+            if (!std::isfinite(p.x()) || !std::isfinite(p.y())) {
+                validPolygon = false;
+                break;
+            }
             double nx = (w > 0) ? p.x() / w : 0.0;
             double ny = (h > 0) ? p.y() / h : 0.0;
             nx = qBound(0.0, nx, 1.0);
             ny = qBound(0.0, ny, 1.0);
-            out << ' ' << nx << ' ' << ny;
+            line += QLatin1Char(' ') + QString::number(nx) + QLatin1Char(' ') + QString::number(ny);
         }
-        out << '\n';
+        if (validPolygon) {
+            out << line << '\n';
+        }
     }
 
     return text;

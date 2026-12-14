@@ -42,10 +42,8 @@ bool isOpenerType(ControlFlowType type) {
            type == ControlFlowType::Parallel;
 }
 
-// 数据端口类型兼容规则与 RunEngine / FlowCanvas 保持一致：相同类型或任一端为 Any。
-bool dataTypesCompatible(DataType from, DataType to) {
-    return from == to || from == DataType::Any || to == DataType::Any;
-}
+// 数据端口类型兼容规则统一由 DataContract::dataTypesCompatible 提供（引擎/Agent/画布共用，
+// 含 Image2D~HeightMap2D 互兼容——两者同为 ImageData 载荷，值级校验本就等同）。
 
 // 结构前置校验：orderedIds 必须是给定模块 ID 集合的完整排列。
 bool isCompletePermutation(const QStringList& orderedIds, const QSet<QString>& existingIds, QString* error) {
@@ -509,6 +507,9 @@ FlowOrderPlan FlowGraphAnalyzer::analyze(const FlowGraphCatalog& catalog,
     QHash<QString, int> branchOrder;
     QHash<QString, int> parallelBranchCounter;
     for (const ModuleConnection& connection : plan.controlEdges) {
+        // 循环回边指向外层/当前循环头，不得作为控制区域父子边，避免嵌套循环在 regionOf 中成环递归。
+        if (plan.loopBackEdges.contains(connectionKey(connection)))
+            continue;
         const ControlFlowType sourceType = flowTypes.value(connection.fromModuleId, ControlFlowType::Sequential);
         if (!isOpenerType(sourceType) || !isBranchPort(sourceType, connection.fromPort))
             continue;
@@ -524,12 +525,16 @@ FlowOrderPlan FlowGraphAnalyzer::analyze(const FlowGraphCatalog& catalog,
 
     QHash<QString, int> displayIndexById;
     QHash<QString, QString> regionCache;
+    QSet<QString> visitingRegions;
     // 控制区域路径：分支目标取“父 opener 区域 + 自身分支键”；
     // 普通节点继承前驱中字典序最小的非空区域，使嵌套 opener 的子分支仍位于父区域之下。
     std::function<QString(const QString&)> regionOf = [&](const QString& id) -> QString {
         const auto cached = regionCache.constFind(id);
         if (cached != regionCache.constEnd())
             return cached.value();
+        if (visitingRegions.contains(id))
+            return QString();
+        visitingRegions.insert(id);
         QString region;
         if (branchLabel.contains(id)) {
             const QString opener = controlParent.value(id);
@@ -541,6 +546,7 @@ FlowOrderPlan FlowGraphAnalyzer::analyze(const FlowGraphCatalog& catalog,
                     region = predecessorRegion;
             }
         }
+        visitingRegions.remove(id);
         regionCache.insert(id, region);
         return region;
     };

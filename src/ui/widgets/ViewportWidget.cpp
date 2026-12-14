@@ -529,6 +529,7 @@ void ViewportWidget::advanceContentGeneration() {
 void ViewportWidget::displayData(const DisplayData& data, bool preserveView) {
     if (data.pointCloudData() && !data.pointCloudData()->isEmpty()) {
         advanceContentGeneration();
+        ++m_cloudGeneration;
         m_cachedImage = QImage();
         m_hasCachedImage = false;
         m_imageCoordinateProvenance = ImageCoordinateProvenance();
@@ -539,12 +540,14 @@ void ViewportWidget::displayData(const DisplayData& data, bool preserveView) {
             m_3dContent->displayData(data);
         }
         m_contentInfoLabel->setText(tr("%1 点").arg(data.pointCloudData()->size()));
+        updateFrameRate();
         QString dsName = data.metadata().value("dataSourceName").toString();
         if (!dsName.isEmpty()) {
             setTitle(dsName);
         }
     } else if (data.imageData()) {
         advanceContentGeneration();
+        ++m_cloudGeneration;
         m_cachedCloudData = DisplayData();
         m_hasCachedCloud = false;
         m_cachedImage = data.imageData()->toQImage();
@@ -553,6 +556,7 @@ void ViewportWidget::displayData(const DisplayData& data, bool preserveView) {
         switchTo2D();
         setImageWidgetImage(m_cachedImage, preserveView);
         m_contentInfoLabel->setText(tr("%1 × %2").arg(m_cachedImage.width()).arg(m_cachedImage.height()));
+        updateFrameRate();
         emit imageDisplayed();
         QString dsName = data.metadata().value("dataSourceName").toString();
         if (!dsName.isEmpty()) {
@@ -571,6 +575,7 @@ QImage ViewportWidget::currentImage() const {
 
 void ViewportWidget::displayImage(const QImage& image, bool preserveView) {
     advanceContentGeneration();
+    ++m_cloudGeneration;
     m_cachedCloudData = DisplayData();
     m_hasCachedCloud = false;
     m_cachedImage = image;
@@ -579,6 +584,7 @@ void ViewportWidget::displayImage(const QImage& image, bool preserveView) {
     switchTo2D();
     setImageWidgetImage(image, preserveView);
     m_contentInfoLabel->setText(tr("%1 × %2").arg(image.width()).arg(image.height()));
+    updateFrameRate();
     emit imageDisplayed();
     onRegionContentReplaced();
     updateToggleAction();
@@ -587,6 +593,7 @@ void ViewportWidget::displayImage(const QImage& image, bool preserveView) {
 void ViewportWidget::setDualData(const QImage& image, const DisplayData& cloudData, DisplayMode initialMode,
                                  bool preserveView) {
     advanceContentGeneration();
+    ++m_cloudGeneration;
     m_cachedImage = image;
     m_hasCachedImage = true;
     m_imageCoordinateProvenance = newImageCoordinateSource(image.size());
@@ -596,6 +603,7 @@ void ViewportWidget::setDualData(const QImage& image, const DisplayData& cloudDa
         switchTo2D();
         setImageWidgetImage(image, preserveView);
         m_contentInfoLabel->setText(tr("%1 × %2").arg(image.width()).arg(image.height()));
+        updateFrameRate();
         emit imageDisplayed();
     } else {
         switchTo3D();
@@ -605,6 +613,7 @@ void ViewportWidget::setDualData(const QImage& image, const DisplayData& cloudDa
         if (cloudData.pointCloudData()) {
             m_contentInfoLabel->setText(tr("%1 点").arg(cloudData.pointCloudData()->size()));
         }
+        updateFrameRate();
     }
     QString dsName = cloudData.metadata().value("dataSourceName").toString();
     if (!dsName.isEmpty()) {
@@ -659,6 +668,7 @@ void ViewportWidget::updateToggleAction() {
 
 void ViewportWidget::clearDisplay() {
     advanceContentGeneration();
+    ++m_cloudGeneration;
     if (m_3dContent) {
         m_3dContent->clearDisplay();
     }
@@ -1015,16 +1025,15 @@ std::optional<MeasurementData::RasterGridFit> ViewportWidget::cachedRasterGrid()
     const PointCloudData* cloud = m_hasCachedCloud ? m_cachedCloudData.pointCloudData() : nullptr;
     if (!cloud || !m_hasCachedImage || m_cachedImage.isNull()) {
         m_cachedRasterGrid.reset();
-        m_cachedRasterGridCloud = nullptr;
+        m_cachedRasterGridGeneration = 0;
         return std::nullopt;
     }
-    const void* cloudData = cloud->points.empty() ? nullptr : cloud->points.data();
-    // 同一份点云数据只求解一次（求解要对全部点排序）
-    if (m_cachedRasterGrid && m_cachedRasterGridCloud == cloudData) {
+    // 同一代点云数据只求解一次（求解要对全部点排序），用单调世代号避免地址复用 ABA。
+    if (m_cachedRasterGrid && m_cachedRasterGridGeneration == m_cloudGeneration && m_cloudGeneration != 0) {
         return m_cachedRasterGrid;
     }
     m_cachedRasterGrid = MeasurementData::fitRasterGrid(*cloud, m_cachedImage.size());
-    m_cachedRasterGridCloud = cloudData;
+    m_cachedRasterGridGeneration = m_cloudGeneration;
     return m_cachedRasterGrid;
 }
 
@@ -1075,7 +1084,7 @@ void ViewportWidget::onRegionContentReplaced() {
     if (!m_regionPolygons.isEmpty()) {
         m_regionPolygons.clear();
         m_regionPolylinesSignature.clear();
-        m_regionPolylinesCloud = nullptr;
+        m_regionPolylinesGeneration = 0;
         m_imageWidget->setRegionPolygons({});
         if (m_3dContent) {
             m_3dContent->setRegionPolylines({});
@@ -1097,13 +1106,13 @@ void ViewportWidget::refreshRegionOverlay() {
     const std::optional<MeasurementData::RasterGridFit> grid = cachedRasterGrid();
     if (m_regionPolygons.isEmpty() || !cloud || !grid) {
         m_regionPolylinesSignature.clear();
-        m_regionPolylinesCloud = nullptr;
+        m_regionPolylinesGeneration = 0;
         m_3dContent->setRegionPolylines({});
         return;
     }
-    // 多边形与点云都没变就不重复采样（周期运行时每帧都会走到这里）
-    const void* cloudData = cloud->points.data();
-    if (m_regionPolylinesSignature == m_regionPolygons && m_regionPolylinesCloud == cloudData) {
+    // 多边形与点云世代都没变就不重复采样（周期运行时每帧都会走到这里）
+    if (m_regionPolylinesSignature == m_regionPolygons && m_regionPolylinesGeneration == m_cloudGeneration &&
+        m_cloudGeneration != 0) {
         return;
     }
     QList<std::vector<Eigen::Vector3d>> polylines;
@@ -1121,7 +1130,7 @@ void ViewportWidget::refreshRegionOverlay() {
     }
     m_3dContent->setRegionPolylines(polylines);
     m_regionPolylinesSignature = m_regionPolygons;
-    m_regionPolylinesCloud = cloudData;
+    m_regionPolylinesGeneration = m_cloudGeneration;
 }
 
 void ViewportWidget::setRegionPolygons(const QList<QPolygonF>& polygons) {

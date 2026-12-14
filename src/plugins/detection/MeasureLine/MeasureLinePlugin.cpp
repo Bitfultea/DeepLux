@@ -139,8 +139,8 @@ bool MeasureLinePlugin::detectLines(const cv::Mat& gray, std::vector<cv::Vec4i>&
 #ifdef DEEPLUX_HAS_OPENCV
     std::vector<cv::Vec4i> allLines;
     // 阶段 3: 使用局部参数，maxLength 不再被误当作 Hough maxLineGap
-    // HoughLinesP 的 maxLineGap 使用固定值 10
-    cv::HoughLinesP(gray, allLines, 1, CV_PI / 180, static_cast<int>(threshold), minLength, 10);
+    // HoughLinesP 要求 threshold >= 1，maxLineGap 使用固定值 10
+    cv::HoughLinesP(gray, allLines, 1, CV_PI / 180, qMax(1, static_cast<int>(threshold)), minLength, 10);
 
     // 过滤角度和长度
     for (const cv::Vec4i& l : allLines) {

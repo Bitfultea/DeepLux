@@ -155,7 +155,7 @@ QWidget* QRCodePlugin::createConfigWidget() {
     QComboBox* typeCombo = new QComboBox();
     typeCombo->addItem(tr("二维码"), "QR_Code");
 
-    QString currentType = m_params["codeType"].toString();
+    const QString currentType = currentParams()["codeType"].toString();
     int index = typeCombo->findData(currentType);
     if (index >= 0)
         typeCombo->setCurrentIndex(index);
@@ -163,7 +163,7 @@ QWidget* QRCodePlugin::createConfigWidget() {
 
     layout->addStretch();
 
-    connect(typeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+    connect(typeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this, typeCombo](int index) { setParam("codeType", typeCombo->itemData(index).toString()); });
 
     return widget;

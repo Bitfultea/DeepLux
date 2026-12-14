@@ -97,6 +97,7 @@ private slots:
     void testConcurrentModuleDestructionAndUnload();
     void testLegacyDirectDeletePinsPlugin();
     void testExecutionMetadataValidation();
+    void testPortRoleMetadataValidation();
     void testBlockingMetadataParsedAndInjected();
     void testAvailabilityItemUsesMetadataSnapshotAndLoadedPriority();
     void testAvailabilityDetectsMacOSPluginBinary();
@@ -564,6 +565,62 @@ void TestPluginManager::testExecutionMetadataValidation() {
     QCOMPARE(valid.inputPorts.first().joinPolicy, ControlJoinPolicy::All);
 
     QVERIFY(manager.pluginInfo(QStringLiteral("MetadataInvalid")).name.isEmpty());
+}
+
+void TestPluginManager::testPortRoleMetadataValidation() {
+    QTemporaryDir root;
+    QVERIFY(root.isValid());
+
+    const auto writeMetadata = [&root](const QString& directory, const QString& name, const QByteArray& portsJson) {
+        const QString pluginDir = root.filePath(directory);
+        if (!QDir().mkpath(pluginDir))
+            return false;
+        QFile file(QDir(pluginDir).filePath(QStringLiteral("metadata.json")));
+        if (!file.open(QIODevice::WriteOnly))
+            return false;
+        const QByteArray json = QByteArray(R"({
+            "id":"com.deeplux.test.role.)") +
+                                directory.toUtf8() + QByteArray(R"(",
+            "name":")") + name.toUtf8() +
+                                QByteArray(R"(",
+            "category":"test",
+            "ports":)") + portsJson +
+                                QByteArray("\n}\n");
+        return file.write(json) == json.size() && file.flush();
+    };
+
+    QVERIFY(writeMetadata(QStringLiteral("valid_role"), QStringLiteral("RoleValid"),
+                          R"({"inputs":[{"id":"image","displayName":"img","type":"Image2D"}],
+                              "outputs":[
+                                {"id":"image","displayName":"out","type":"Image2D"},
+                                {"id":"score","displayName":"score","type":"Number","role":"secondary"}
+                              ]})"));
+    QVERIFY(writeMetadata(QStringLiteral("bad_unknown"), QStringLiteral("RoleUnknown"),
+                          R"({"inputs":[],
+                              "outputs":[{"id":"s","displayName":"s","type":"Number","role":"tertiary"}]})"));
+    QVERIFY(writeMetadata(QStringLiteral("bad_type"), QStringLiteral("RoleNonString"),
+                          R"({"inputs":[],
+                              "outputs":[{"id":"s","displayName":"s","type":"Number","role":123}]})"));
+    QVERIFY(writeMetadata(QStringLiteral("bad_input"), QStringLiteral("RoleOnInput"),
+                          R"({"inputs":[{"id":"in","displayName":"in","type":"Number","role":"secondary"}],
+                              "outputs":[]})"));
+    QVERIFY(writeMetadata(QStringLiteral("bad_control"), QStringLiteral("RoleOnControl"),
+                          R"({"inputs":[],
+            "outputs":[{"id":"next","displayName":"next","type":"Boolean","control":true,"role":"secondary"}]})"));
+
+    PluginManager& manager = PluginManager::instance();
+    manager.addPluginPath(root.path());
+    manager.scanPlugins();
+
+    const PluginInfo valid = manager.pluginInfo(QStringLiteral("RoleValid"));
+    QCOMPARE(valid.outputPorts.size(), 2);
+    QCOMPARE(valid.outputPorts.at(0).role, PortRole::Primary);
+    QCOMPARE(valid.outputPorts.at(1).role, PortRole::Secondary);
+
+    QVERIFY(manager.pluginInfo(QStringLiteral("RoleUnknown")).name.isEmpty());
+    QVERIFY(manager.pluginInfo(QStringLiteral("RoleNonString")).name.isEmpty());
+    QVERIFY(manager.pluginInfo(QStringLiteral("RoleOnInput")).name.isEmpty());
+    QVERIFY(manager.pluginInfo(QStringLiteral("RoleOnControl")).name.isEmpty());
 }
 
 void TestPluginManager::testBlockingMetadataParsedAndInjected() {

@@ -41,12 +41,7 @@ protected:
     IModule* cloneImpl() const override;
 
 private:
-    double calculate(const QString& op, double a, double b);
-
-    QString m_operation;
-    QString m_operandA;
-    QString m_operandB;
-    QString m_outputVar;
+    double calculate(const QString& op, double a, double b) const;
 };
 
 } // namespace DeepLux

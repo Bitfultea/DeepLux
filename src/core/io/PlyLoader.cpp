@@ -332,6 +332,10 @@ bool PlyLoader::parseHeader(QTextStream& stream, QList<Element>& elements, bool&
 bool PlyLoader::parseAscii(QTextStream& stream, const QList<Element>& elements, PointCloudData& out,
                            QString& errorMsg) {
     for (const Element& element : elements) {
+        // 非顶点元素若声明 0 个属性，每条记录占 0 字节，直接跳过避免畸形大 count 造成 CPU 空转。
+        if (element.name != QLatin1String("vertex") && element.properties.isEmpty()) {
+            continue;
+        }
         for (int i = 0; i < element.count; ++i) {
             QString line;
             do {
@@ -388,6 +392,10 @@ bool PlyLoader::parseBinary(QFile& file, qint64 dataStart, const QList<Element>&
     stream.setByteOrder(QDataStream::LittleEndian);
 
     for (const Element& element : elements) {
+        // 非顶点元素若声明 0 个属性，每条记录占 0 字节，直接跳过避免畸形大 count 造成 CPU 空转。
+        if (element.name != QLatin1String("vertex") && element.properties.isEmpty()) {
+            continue;
+        }
         for (int i = 0; i < element.count; ++i) {
             if (element.name != QLatin1String("vertex")) {
                 if (!readBinaryOtherRecord(stream, file, element.properties)) {

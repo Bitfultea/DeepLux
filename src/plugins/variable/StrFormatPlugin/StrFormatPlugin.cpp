@@ -104,8 +104,10 @@ QString StrFormatPlugin::performFormat(const QString& format, const QStringList&
                     // After replace, adjust index since string length changed
                     i += values[valueIndex - 1].length() - 1;
                 } else {
-                    // No more values, replace with empty
+                    // No more values, replace with empty and step back so consecutive placeholders (%s%s) aren't
+                    // skipped
                     result.replace(i, 2, QString());
+                    --i;
                 }
             }
         }

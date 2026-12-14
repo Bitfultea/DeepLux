@@ -191,12 +191,12 @@ void HImageWidget::setZoom(double factor) {
 }
 
 void HImageWidget::fitToWindow() {
-    if (!m_hasImage)
+    if (!m_hasImage || m_imageWidth <= 0 || m_imageHeight <= 0 || width() <= 0 || height() <= 0)
         return;
 
     double scaleX = (double) width() / m_imageWidth;
     double scaleY = (double) height() / m_imageHeight;
-    m_zoom = qMin(scaleX, scaleY) * 0.95;
+    m_zoom = qBound(0.05, qMin(scaleX, scaleY) * 0.95, 20.0);
 
     // 居中
     double imgW = m_imageWidth * m_zoom;
@@ -487,8 +487,12 @@ void HImageWidget::mouseMoveEvent(QMouseEvent* event) {
         } else {
             QPointF delta = widgetToImage(event->pos()) - m_regionEditStart;
             const QRectF bounds = m_regionEditOriginal.boundingRect();
-            delta.setX(qBound(-bounds.left(), delta.x(), m_imageWidth - bounds.right()));
-            delta.setY(qBound(-bounds.top(), delta.y(), m_imageHeight - bounds.bottom()));
+            const qreal minDx = -bounds.left();
+            const qreal maxDx = m_imageWidth - bounds.right();
+            const qreal minDy = -bounds.top();
+            const qreal maxDy = m_imageHeight - bounds.bottom();
+            delta.setX(minDx <= maxDx ? qBound(minDx, delta.x(), maxDx) : 0.0);
+            delta.setY(minDy <= maxDy ? qBound(minDy, delta.y(), maxDy) : 0.0);
             edited = m_regionEditOriginal.translated(delta);
         }
         m_regionPolygons[m_regionEditIndex] = edited;

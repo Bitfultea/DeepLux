@@ -477,6 +477,8 @@ void ProcessTreeController::onContextMenu(const QPoint& pos) {
     if (!item || item->data(0, Qt::UserRole).toString() != "flow_item") {
         return;
     }
+    // 在进入 menu.exec() 嵌套事件循环前提取实例名，避免菜单期间工程清空/切工程导致 item 悬空。
+    const QString instanceName = item->data(0, Qt::UserRole + 1).toString();
 
     QMenu menu(m_tree);
     QAction* deleteAction = menu.addAction(QObject::tr("删除"));
@@ -484,7 +486,6 @@ void ProcessTreeController::onContextMenu(const QPoint& pos) {
 
     QAction* selectedAction = menu.exec(m_tree->mapToGlobal(pos));
     if (selectedAction == deleteAction) {
-        QString instanceName = item->data(0, Qt::UserRole + 1).toString();
         removeFlowModule(instanceName);
     }
 }

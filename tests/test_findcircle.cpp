@@ -126,6 +126,32 @@ private slots:
 #endif
     }
 
+    void testGrayscaleInputNotMutatedAndSmallImageSafe() {
+#ifdef DEEPLUX_HAS_OPENCV
+        FindCirclePlugin plugin;
+        QVERIFY(plugin.initialize());
+
+        // 单通道输入不得被原地 GaussianBlur 篡改。
+        cv::Mat gray(32, 32, CV_8UC1, cv::Scalar(0));
+        gray.at<uchar>(16, 16) = 255;
+        cv::Mat snapshot = gray.clone();
+        ImageData input;
+        input.setMat(gray);
+        ImageData output;
+        plugin.execute(input, output);
+        QCOMPARE(cv::countNonZero(gray != snapshot), 0);
+
+        // 小图 rows < 8 不得在 HoughCircles(minDist <= 0) 处抛异常。
+        cv::Mat tiny(4, 4, CV_8UC1, cv::Scalar(128));
+        ImageData tinyIn;
+        tinyIn.setMat(tiny);
+        ImageData tinyOut;
+        QVERIFY(!plugin.execute(tinyIn, tinyOut));
+#else
+        QSKIP("OpenCV not available");
+#endif
+    }
+
     void cleanupTestCase() {
         qDebug() << "=== TestFindCircle End ===";
     }

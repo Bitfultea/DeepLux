@@ -80,11 +80,24 @@ QJsonObject CocoExporter::toJson(const AnnotationSession& session, const QString
         // COCO category_id 从 1 起：空 label 无法映射类别，失败关闭不伪造
         if (obj.label.isEmpty())
             return fail(QStringLiteral("annotations[%1]（id=%2）label 为空，无法映射 COCO 类别").arg(i).arg(obj.id));
+        // 有限值校验：拒绝含 NaN/Inf 的多边形或 bbox，避免序列化出非法 JSON null。
+        for (const QPointF& p : obj.polygon) {
+            if (!std::isfinite(p.x()) || !std::isfinite(p.y())) {
+                return fail(QStringLiteral("annotations[%1]（id=%2）包含非有限坐标，无法导出 COCO").arg(i).arg(obj.id));
+            }
+        }
         QRectF bbox = obj.bbox;
-        if (!bbox.isValid())
+        const bool objBboxFinite = std::isfinite(bbox.x()) && std::isfinite(bbox.y()) && std::isfinite(bbox.width()) &&
+                                   std::isfinite(bbox.height());
+        if (!bbox.isValid() || !objBboxFinite)
             bbox = bboxFromPolygon(obj.polygon); // 无效 bbox 由 polygon 推导
         if (!bbox.isValid() && obj.polygon.size() < 3)
             return fail(QStringLiteral("annotations[%1]（id=%2）缺少 polygon/bbox，无法导出 COCO").arg(i).arg(obj.id));
+        if (!std::isfinite(bbox.x()) || !std::isfinite(bbox.y()) || !std::isfinite(bbox.width()) ||
+            !std::isfinite(bbox.height())) {
+            return fail(
+                QStringLiteral("annotations[%1]（id=%2）外接矩形包含非有限值，无法导出 COCO").arg(i).arg(obj.id));
+        }
 
         // area 口径链：RLE 像素数（精确）→ polygon shoelace → bbox 面积
         double area = -1.0;

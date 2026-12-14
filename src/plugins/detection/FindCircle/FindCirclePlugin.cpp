@@ -59,11 +59,22 @@ bool FindCirclePlugin::process(const ImageData& input, ImageData& output) {
     m_param1 = params.value("param1").toDouble(m_param1);
     m_param2 = params.value("param2").toDouble(m_param2);
 
-    // 转换为灰度图
-    if (mat.channels() == 3) {
-        cvtColor(mat, m_gray, cv::COLOR_BGR2GRAY);
+    // 转换为 8-bit 灰度图（单通道先 clone，避免原地 GaussianBlur 篡改调用方共享像素缓冲）
+    cv::Mat mat8;
+    if (mat.depth() == CV_8U) {
+        mat8 = mat;
     } else {
-        m_gray = mat;
+        cv::normalize(mat, mat8, 0, 255, cv::NORM_MINMAX, CV_8UC(mat.channels()));
+    }
+    if (mat8.channels() == 3) {
+        cvtColor(mat8, m_gray, cv::COLOR_BGR2GRAY);
+    } else if (mat8.channels() == 4) {
+        cvtColor(mat8, m_gray, cv::COLOR_BGRA2GRAY);
+    } else if (mat8.channels() == 1) {
+        m_gray = mat8.clone();
+    } else {
+        emit errorOccurred(tr("不支持的图像通道数：%1").arg(mat8.channels()));
+        return false;
     }
 
     // 应用高斯模糊减少噪声
@@ -122,9 +133,9 @@ bool FindCirclePlugin::findCircleHough(const cv::Mat& gray, double& centerX, dou
 #ifdef DEEPLUX_HAS_OPENCV
     std::vector<cv::Vec3f> circles;
 
-    // Hough圆变换
-    cv::HoughCircles(gray, circles, cv::HOUGH_GRADIENT, 1,
-                     gray.rows / 8,                  // 圆心之间的最小距离
+    // Hough圆变换（minDist 至少为 1.0，避免小图 rows < 8 触发 OpenCV 异常）
+    const double minDist = qMax(1.0, static_cast<double>(gray.rows) / 8.0);
+    cv::HoughCircles(gray, circles, cv::HOUGH_GRADIENT, 1, minDist,
                      m_param1,                       // Canny高阈值
                      m_param2,                       // 累加器阈值
                      static_cast<int>(m_minRadius),  // 最小半径

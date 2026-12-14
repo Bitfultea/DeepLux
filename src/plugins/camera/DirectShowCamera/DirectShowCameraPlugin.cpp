@@ -35,12 +35,20 @@ QList<CameraInfo> DirectShowCameraPlugin::discoverCameras() {
     QList<CameraInfo> cameras;
 
 #ifdef _WIN32
-    // 初始化 COM
+    // 初始化 COM（仅在本次调用成功初始化时配对调用 CoUninitialize，避免破坏调用方已有 COM 套间）
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) {
         Logger::instance().warning("Failed to initialize COM", "Camera");
         return cameras;
     }
+    const bool comInitialized = SUCCEEDED(hr);
+    struct ComUninitGuard {
+        bool shouldUninit = false;
+        ~ComUninitGuard() {
+            if (shouldUninit)
+                CoUninitialize();
+        }
+    } comGuard{comInitialized};
 
     // 创建设备枚举器
     ICreateDevEnum* pDevEnum = nullptr;
@@ -48,7 +56,6 @@ QList<CameraInfo> DirectShowCameraPlugin::discoverCameras() {
         CoCreateInstance(CLSID_SystemDeviceEnum, nullptr, CLSCTX_INPROC_SERVER, IID_ICreateDevEnum, (void**) &pDevEnum);
     if (FAILED(hr)) {
         Logger::instance().warning("Failed to create device enumerator", "Camera");
-        CoUninitialize();
         return cameras;
     }
 
@@ -59,7 +66,6 @@ QList<CameraInfo> DirectShowCameraPlugin::discoverCameras() {
 
     if (hr != S_OK) {
         Logger::instance().info("No DirectShow video devices found", "Camera");
-        CoUninitialize();
         return cameras;
     }
 
@@ -107,7 +113,6 @@ QList<CameraInfo> DirectShowCameraPlugin::discoverCameras() {
     }
 
     pEnum->Release();
-    CoUninitialize();
 #else
     Logger::instance().warning("DirectShow 仅在 Windows 上支持", "Camera");
 #endif
@@ -132,12 +137,19 @@ QString DirectShowCameraPlugin::getDeviceName(int index) const {
     if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) {
         return name;
     }
+    const bool comInitialized = SUCCEEDED(hr);
+    struct ComUninitGuard {
+        bool shouldUninit = false;
+        ~ComUninitGuard() {
+            if (shouldUninit)
+                CoUninitialize();
+        }
+    } comGuard{comInitialized};
 
     ICreateDevEnum* pDevEnum = nullptr;
     hr =
         CoCreateInstance(CLSID_SystemDeviceEnum, nullptr, CLSCTX_INPROC_SERVER, IID_ICreateDevEnum, (void**) &pDevEnum);
     if (FAILED(hr)) {
-        CoUninitialize();
         return name;
     }
 
@@ -146,7 +158,6 @@ QString DirectShowCameraPlugin::getDeviceName(int index) const {
     pDevEnum->Release();
 
     if (hr != S_OK) {
-        CoUninitialize();
         return name;
     }
 
@@ -176,7 +187,6 @@ QString DirectShowCameraPlugin::getDeviceName(int index) const {
     }
 
     pEnum->Release();
-    CoUninitialize();
     return name;
 #else
     return QString("DirectShow Camera %1").arg(index);

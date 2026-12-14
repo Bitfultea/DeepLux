@@ -2,26 +2,36 @@
 
 #include "model/Annotation.h"
 
-#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSaveFile>
 
 namespace DeepLux {
 
 bool LabelMeExporter::exportToFile(const AnnotationSession& session, const QString& outputPath, QString* error) {
-    QString json = toJsonString(session);
+    const QByteArray bytes = toJsonString(session).toUtf8();
 
-    QFile file(outputPath);
+    QSaveFile file(outputPath);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
         if (error)
-            *error = QStringLiteral("Cannot create file: %1").arg(outputPath);
+            *error = QStringLiteral("Cannot create file: %1 (%2)").arg(outputPath, file.errorString());
         return false;
     }
 
-    file.write(json.toUtf8());
-    file.close();
+    if (file.write(bytes) != bytes.size()) {
+        file.cancelWriting();
+        if (error)
+            *error = QStringLiteral("Failed to write file: %1 (%2)").arg(outputPath, file.errorString());
+        return false;
+    }
+
+    if (!file.commit()) {
+        if (error)
+            *error = QStringLiteral("Failed to commit file: %1 (%2)").arg(outputPath, file.errorString());
+        return false;
+    }
     return true;
 }
 
