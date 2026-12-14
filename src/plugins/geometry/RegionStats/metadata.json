@@ -48,49 +48,56 @@
                 "displayName": "外接矩形X",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "bbox_y",
                 "displayName": "外接矩形Y",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "bbox_w",
                 "displayName": "外接矩形宽",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "bbox_h",
                 "displayName": "外接矩形高",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "point_count",
                 "displayName": "多边形点数",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "centroid_x",
                 "displayName": "质心X",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "centroid_y",
                 "displayName": "质心Y",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "centroid",
@@ -104,14 +111,16 @@
                 "displayName": "置信度",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "label",
                 "displayName": "类别标签",
                 "type": "String",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             }
         ]
     }

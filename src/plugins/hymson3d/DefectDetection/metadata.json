@@ -106,7 +106,8 @@
                 "displayName": "缺陷点数量",
                 "type": "Integer",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             }
         ]
     }

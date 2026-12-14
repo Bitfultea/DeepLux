@@ -49,35 +49,40 @@
                 "displayName": "间隙距离",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "gap_delta_x",
                 "displayName": "X 差值",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "gap_delta_y",
                 "displayName": "Y 差值",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "gap_delta_z",
                 "displayName": "Z 差值",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "measurement_dimension",
                 "displayName": "测量维度",
                 "type": "String",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             }
         ]
     }

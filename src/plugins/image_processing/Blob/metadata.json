@@ -97,7 +97,8 @@
                 "displayName": "斑点数",
                 "type": "Integer",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "largest_blob",
@@ -111,7 +112,8 @@
                 "displayName": "最大斑点质心",
                 "type": "Point2D",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             }
         ]
     }

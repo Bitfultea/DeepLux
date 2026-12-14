@@ -72,14 +72,16 @@
                 "displayName": "有效裁剪数",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "crop_images",
                 "displayName": "裁剪图组",
                 "type": "Table",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             }
         ]
     }

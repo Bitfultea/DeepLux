@@ -90,7 +90,7 @@
             {
                 "id": "image",
                 "displayName": "高度图",
-                "type": "Any",
+                "type": "Image2D",
                 "required": true,
                 "multiple": false
             }
@@ -115,63 +115,72 @@
                 "displayName": "法向量X",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "plane_ny",
                 "displayName": "法向量Y",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "plane_nz",
                 "displayName": "法向量Z",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "plane_d",
                 "displayName": "平面距离",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "flatness",
                 "displayName": "平面度",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "max_deviation",
                 "displayName": "最大偏差",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "min_deviation",
                 "displayName": "最小偏差",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "rms",
                 "displayName": "RMS 偏差",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "valid_pixel_count",
                 "displayName": "有效像素数",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             }
         ]
     }

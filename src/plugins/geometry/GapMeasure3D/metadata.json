@@ -158,7 +158,7 @@
             {
                 "id": "image",
                 "displayName": "高度图",
-                "type": "Any",
+                "type": "Image2D",
                 "required": true,
                 "multiple": false
             }
@@ -183,28 +183,32 @@
                 "displayName": "偏移后宽度(mm)",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "corner_dx_mm",
                 "displayName": "拐角水平距离(mm)",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "corner_dz_mm",
                 "displayName": "拐角垂直距离",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "corner_dist_mm",
                 "displayName": "拐角欧氏距离（数值）",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "is_pass",
@@ -218,14 +222,16 @@
                 "displayName": "是否检出间隙",
                 "type": "Boolean",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "gap_algorithm",
                 "displayName": "算法名称",
                 "type": "String",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             }
         ]
     }

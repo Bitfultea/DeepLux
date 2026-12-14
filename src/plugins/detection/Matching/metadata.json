@@ -23,10 +23,30 @@
             }
         },
         "results": {
-            "match_x": {"label": "匹配X", "unit": "px", "precision": 3, "order": 10},
-            "match_y": {"label": "匹配Y", "unit": "px", "precision": 3, "order": 20},
-            "match_width": {"label": "匹配宽", "unit": "px", "precision": 3, "order": 30},
-            "match_height": {"label": "匹配高", "unit": "px", "precision": 3, "order": 40}
+            "match_x": {
+                "label": "匹配X",
+                "unit": "px",
+                "precision": 3,
+                "order": 10
+            },
+            "match_y": {
+                "label": "匹配Y",
+                "unit": "px",
+                "precision": 3,
+                "order": 20
+            },
+            "match_width": {
+                "label": "匹配宽",
+                "unit": "px",
+                "precision": 3,
+                "order": 30
+            },
+            "match_height": {
+                "label": "匹配高",
+                "unit": "px",
+                "precision": 3,
+                "order": 40
+            }
         }
     },
     "execution": {
@@ -57,49 +77,56 @@
                 "displayName": "匹配数量",
                 "type": "Integer",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "match_threshold",
                 "displayName": "匹配阈值",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "match_x",
                 "displayName": "匹配X",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "match_y",
                 "displayName": "匹配Y",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "match_width",
                 "displayName": "匹配宽",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "match_height",
                 "displayName": "匹配高",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "match_score",
                 "displayName": "匹配分数",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "detections",

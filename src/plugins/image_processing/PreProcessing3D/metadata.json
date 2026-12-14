@@ -110,7 +110,7 @@
             {
                 "id": "image",
                 "displayName": "深度/高度图",
-                "type": "Any",
+                "type": "Image2D",
                 "required": true,
                 "multiple": false
             }
@@ -128,35 +128,40 @@
                 "displayName": "有效像素数",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "filtered_pixel_count",
                 "displayName": "被填充像素数",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "min_height",
                 "displayName": "存活最小高度",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "max_height",
                 "displayName": "存活最大高度",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             },
             {
                 "id": "height_invalid_value",
                 "displayName": "无效高度值契约",
                 "type": "Number",
                 "required": false,
-                "multiple": false
+                "multiple": false,
+                "role": "secondary"
             }
         ]
     }
