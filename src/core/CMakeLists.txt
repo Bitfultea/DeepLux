@@ -31,6 +31,9 @@ set(CORE_SOURCES
     common/CancellationToken.cpp
     common/CLIHandler.cpp
     engine/RunEngine.cpp
+    engine/RunEngineModules.cpp
+    engine/RunEngineExecution.cpp
+    engine/RunEngineTopology.cpp
     engine/FlowGraphAnalyzer.cpp
     engine/FlowExecutionService.cpp
     device/CameraManager.cpp
@@ -57,8 +60,17 @@ set(CORE_SOURCES
     agent/AnnotationSessionTransform.cpp
     agent/AgentConnection.cpp
     agent/AgentController.cpp
+    agent/AgentControllerSnapshot.cpp
+    agent/AgentControllerLoop.cpp
+    agent/AgentControllerContext.cpp
+    agent/AgentControllerConfirmation.cpp
     agent/AgentObserver.cpp
     agent/AgentActor.cpp
+    agent/AgentActorHelpers.cpp
+    agent/AgentActorWorkflow.cpp
+    agent/AgentActorDevices.cpp
+    agent/AgentActorOutputs.cpp
+    agent/AgentActorKnowledgeAndSam.cpp
     agent/AgentRunWaiter.cpp
     agent/AgentToolImage.cpp
     agent/ToolSchema.cpp

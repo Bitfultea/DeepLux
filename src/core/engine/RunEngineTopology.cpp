@@ -1,0 +1,846 @@
+#include "FlowGraphAnalyzer.h"
+#include "RunEngine.h"
+#include "RunEngineInternal.h"
+#include "base/ModuleBase.h"
+#include "common/CancellationToken.h"
+#include "common/Logger.h"
+#include "display/DisplayData.h"
+#include "display/IDisplayPort.h"
+#include "interface/IModule.h"
+#include "manager/GlobalVarManager.h"
+#include "manager/PluginManager.h"
+#include "model/Project.h"
+
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDebug>
+#include <QElapsedTimer>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QMutexLocker>
+#include <QRandomGenerator>
+#include <QSemaphore>
+#include <QSet>
+#include <QSharedPointer>
+#include <QThread>
+#include <QWaitCondition>
+#include <algorithm>
+#include <exception>
+#include <functional>
+#include <limits>
+
+namespace DeepLux {
+
+using namespace RunEngineDetail;
+
+QList<RunEngine::FlowIssue> RunEngine::validateFlowIssues() const {
+    QList<FlowIssue> issues;
+    QReadLocker locker(&m_moduleLock);
+    for (ModuleBase* module : m_modules) {
+        const QString id = runtimeModuleName(module);
+        const QList<PortSpec> inPorts = module->inputPorts();
+        const QList<PortSpec> outPorts = module->outputPorts();
+        for (const PortSpec& in : inPorts) {
+            if (!in.required || in.id == QLatin1String("image"))
+                continue;
+            bool supplied = false;
+            for (const ModuleConnection& conn : m_connections) {
+                if (conn.toModuleId != id || conn.toPort != in.id)
+                    continue;
+                supplied = true;
+                break;
+            }
+            if (!supplied) {
+                FlowIssue issue;
+                issue.code = QStringLiteral("missing_required_input");
+                issue.node = id;
+                issue.port = in.id;
+                issue.message = tr("节点 %1 的必需输入端口 %2 无上游连接").arg(id, in.id);
+                issues.append(issue);
+            }
+        }
+
+        // 阶段 B 复核: 禁用节点无法旁路的输出端口若被下游依赖，运行前报错（含类型校验）
+        if (m_disabledModules.contains(id)) {
+            const QSet<QString> bypassable = bypassableOutputPorts(inPorts, outPorts);
+            for (const ModuleConnection& conn : m_connections) {
+                if (conn.fromModuleId != id || conn.edgeType == QLatin1String("control"))
+                    continue;
+                if (!bypassable.contains(conn.fromPort)) {
+                    FlowIssue issue;
+                    issue.code = QStringLiteral("disabled_output_bypass_conflict");
+                    issue.node = id;
+                    issue.port = conn.fromPort;
+                    issue.message = tr("禁用节点 %1 无法旁路输出端口 %2，但被下游依赖").arg(id, conn.fromPort);
+                    issues.append(issue);
+                }
+            }
+        }
+    }
+    return issues;
+}
+
+QStringList RunEngine::validateFlow(QString* failedModule, QString* failedPort) const {
+    if (failedModule)
+        failedModule->clear();
+    if (failedPort)
+        failedPort->clear();
+    QStringList errors;
+    for (const FlowIssue& issue : validateFlowIssues()) {
+        errors.append(issue.message);
+        if (failedModule && failedModule->isEmpty()) {
+            *failedModule = issue.node;
+            if (failedPort)
+                *failedPort = issue.port;
+        }
+    }
+    return errors;
+}
+
+QStringList RunEngine::validateProjectFlow(const Project* project) {
+    if (!project)
+        return {tr("No project opened")};
+    if (!tryAcquireMaintenance())
+        return {tr("Flow is running; validation is unavailable")};
+
+    QStringList errors;
+    {
+        QList<ModuleBase*> runtimeModules;
+        {
+            QReadLocker locker(&m_moduleLock);
+            runtimeModules = m_modules;
+        }
+        const QList<ModuleInstance> projectModules = project->modules();
+        bool runtimeMatchesProject = runtimeModules.size() == projectModules.size();
+        for (int i = 0; runtimeMatchesProject && i < projectModules.size(); ++i) {
+            runtimeMatchesProject = runtimeModules[i] && runtimeModuleName(runtimeModules[i]) == projectModules[i].id &&
+                                    runtimePluginId(runtimeModules[i]) == projectModules[i].moduleId;
+        }
+        if (!runtimeMatchesProject) {
+            errors.append(
+                tr("Runtime modules are out of sync with the current project; synchronize before validation"));
+        } else if (runtimeModules.isEmpty()) {
+            errors.append(tr("Flow contains no modules"));
+        } else {
+            // buildExecutionOrder mutates several caches. Keep that mutation isolated in a scratch engine while
+            // reusing the already initialized runtime modules; it does not initialize plugins or execute modules.
+            RunEngine validator;
+            for (int i = 0; i < runtimeModules.size(); ++i) {
+                ModuleBase* module = runtimeModules[i];
+                validator.addModule(module);
+                if (!projectModules[i].enabled)
+                    validator.setModuleDisabled(projectModules[i].id, true);
+            }
+
+            QString graphError;
+            if (!validator.buildExecutionOrder(project, graphError) && !graphError.isEmpty())
+                errors.append(graphError);
+            errors.append(validator.validateFlow());
+        }
+    }
+    releaseMaintenance();
+    return errors;
+}
+
+bool RunEngine::synchronizeProjectModules(Project* project, const QList<ModuleBase*>& modules, QString& error) {
+    error.clear();
+    if (!project) {
+        error = tr("No project opened");
+        return false;
+    }
+    if (!tryAcquireMaintenance()) {
+        error = tr("Cannot synchronize modules while the flow is running");
+        return false;
+    }
+
+    const QList<ModuleInstance> projectModules = project->modules();
+    QSet<QString> instanceIds;
+    QSet<ModuleBase*> modulePointers;
+    bool validInput = modules.size() == projectModules.size();
+    for (int i = 0; validInput && i < modules.size(); ++i) {
+        ModuleBase* module = modules[i];
+        const ModuleInstance& instance = projectModules[i];
+        validInput = module && module->isInitialized() && module->instanceName() == instance.id &&
+                     runtimePluginId(module) == instance.moduleId && !instanceIds.contains(instance.id) &&
+                     !modulePointers.contains(module) && !m_ownedModules.contains(module);
+        if (validInput) {
+            instanceIds.insert(instance.id);
+            modulePointers.insert(module);
+        }
+    }
+    if (!validInput) {
+        error = tr("GUI modules do not match the current project");
+        releaseMaintenance();
+        return false;
+    }
+
+    clearModulesLocked();
+    for (int i = 0; i < modules.size(); ++i) {
+        ModuleBase* module = modules[i];
+        const ModuleInstance& instance = projectModules[i];
+        addModuleLocked(module);
+        if (!instance.enabled)
+            m_disabledModules.insert(instance.id);
+        if (instance.breakpoint) {
+            QMutexLocker breakpointLocker(&m_breakpointMutex);
+            m_breakpoints.insert(instance.id);
+        }
+    }
+
+    if (!buildExecutionOrder(project, error)) {
+        clearModulesLocked();
+        releaseMaintenance();
+        return false;
+    }
+    {
+        QMutexLocker observationLocker(&m_runObservationMutex);
+        m_loadedProject = project;
+        m_loadedProjectFingerprint = projectDigest(project);
+    }
+    releaseMaintenance();
+    return true;
+}
+
+void RunEngine::recordModuleRuntime(const QString& moduleName, const ModuleRuntimeInfo& info) {
+    QMutexLocker locker(&m_runtimeInfoMutex);
+    m_moduleRuntimeInfo.insert(moduleName, info);
+}
+
+QMap<QString, RunEngine::ModuleRuntimeInfo> RunEngine::moduleRuntimeSnapshot() const {
+    if (isBusy()) {
+        qWarning() << "[RunEngine] moduleRuntimeSnapshot called while the engine is busy; returning empty snapshot";
+        return QMap<QString, ModuleRuntimeInfo>();
+    }
+    QMutexLocker locker(&m_runtimeInfoMutex);
+    return m_moduleRuntimeInfo;
+}
+
+#ifdef DEEPLUX_BUILD_TESTS
+void RunEngine::setNodePortOutputsForTest(const QString& moduleName, const PortValueMap& outputs) {
+    QMutexLocker locker(&m_lifecycleMutex);
+    m_nodeOutputs[moduleName] = outputs;
+}
+#endif
+
+PortValueMap RunEngine::nodePortOutputs(const QString& moduleName) const {
+    if (isBusy()) {
+        qWarning() << "[RunEngine] nodePortOutputs called while the engine is busy; returning empty map";
+        return PortValueMap();
+    }
+    QMutexLocker locker(&m_lifecycleMutex);
+    return m_nodeOutputs.value(moduleName);
+}
+
+qint64 RunEngine::lastFrameId() const {
+    if (isBusy()) {
+        qWarning() << "[RunEngine] lastFrameId called while the engine is busy; returning 0";
+        return 0;
+    }
+    QMutexLocker locker(&m_lifecycleMutex);
+    return m_frameId.load(std::memory_order_acquire);
+}
+
+// ---------------------------------------------------------------------------
+// 后台执行（设计 §7.1/§7.3/§7.5）：执行线程显示帧快照与每视口最新帧槽位
+// ---------------------------------------------------------------------------
+
+void RunEngine::setDisplayCaptureEnabled(bool enabled) {
+    m_displayCaptureEnabled.store(enabled, std::memory_order_release);
+}
+
+void RunEngine::setDisplayJobId(quint64 jobId) {
+    m_displayJobId.store(jobId, std::memory_order_release);
+    // 新 job：清空旧帧槽位，旧 job 的迟到通知不会再从槽位取到可渲染帧。
+    clearLatestDisplayFrames();
+}
+
+void RunEngine::clearDisplayJobId() {
+    m_displayJobId.store(0, std::memory_order_release);
+}
+
+DisplayFrame RunEngine::latestDisplayFrame(const QString& viewportId) const {
+    QMutexLocker locker(&m_displayFrameMutex);
+    return m_latestDisplayFrames.value(viewportId);
+}
+
+void RunEngine::clearLatestDisplayFrames() {
+    QMutexLocker locker(&m_displayFrameMutex);
+    m_latestDisplayFrames.clear();
+}
+
+QMap<QString, QVariantMap> RunEngine::displayModuleDataSnapshot() const {
+    // 设计 §7.1：run 结束时一次性抓取各模块 allData() 的不可变副本（不含大图）。
+    QMap<QString, QVariantMap> snapshot;
+    QMutexLocker locker(&m_lastOutputMutex);
+    for (auto it = m_moduleOutputs.constBegin(); it != m_moduleOutputs.constEnd(); ++it) {
+        const QVariantMap data = it.value().allData();
+        if (!data.isEmpty()) {
+            snapshot.insert(it.key(), data);
+        }
+    }
+    return snapshot;
+}
+
+void RunEngine::publishDisplayFrame(const QString& moduleId, const ImageData& image, quint64 frameId,
+                                    const QString& runId, int delayMs) {
+    if (!m_displayCaptureEnabled.load(std::memory_order_acquire)) {
+        return;
+    }
+    QImage frameImage = image.toQImage();
+    if (frameImage.isNull()) {
+        return;
+    }
+    // 设计 §7.1：在执行线程内完成深拷贝，帧脱离 ImageData/cv::Mat 的共享缓冲。
+    frameImage = frameImage.copy();
+
+    DisplayFrame frame;
+    frame.jobId = m_displayJobId.load(std::memory_order_acquire);
+    frame.runId = runId; // T2.9：用调用线程快照，不再读 m_runId
+    frame.frameId = frameId;
+    frame.moduleId = moduleId;
+    frame.viewportId = QStringLiteral("main"); // 本轮仅覆盖主视口（viewportId 作为键保留）
+    frame.image = frameImage;
+    frame.delayMs = qMax(0, delayMs);
+    frame.coordinateProvenance = image.coordinateProvenance();
+    {
+        QMutexLocker locker(&m_displayFrameMutex);
+        m_latestDisplayFrames.insert(frame.viewportId, frame);
+    }
+    emit displayFrameReady(frame.viewportId, frame.jobId, frame.runId);
+}
+
+std::optional<DisplayFrame> RunEngine::snapshotFinalDisplayFrame(const QString& runId) const {
+    if (!m_displayCaptureEnabled.load(std::memory_order_acquire)) {
+        return std::nullopt;
+    }
+
+    DisplayFrame frame;
+    frame.jobId = m_displayJobId.load(std::memory_order_acquire);
+    frame.runId = runId;
+    frame.viewportId = QStringLiteral("main");
+    frame.moduleDataSnapshot = displayModuleDataSnapshot();
+    {
+        QMutexLocker locker(&m_displayFrameMutex);
+        const auto it = m_latestDisplayFrames.constFind(frame.viewportId);
+        if (it != m_latestDisplayFrames.constEnd() && it.value().runId == frame.runId &&
+            it.value().jobId == frame.jobId) {
+            // 沿用本轮最后一帧的图像与身份；只补充 run 级结果快照。
+            frame.frameId = it.value().frameId;
+            frame.moduleId = it.value().moduleId;
+            frame.image = it.value().image;
+            frame.delayMs = it.value().delayMs;
+            frame.coordinateProvenance = it.value().coordinateProvenance;
+        }
+    }
+    return frame;
+}
+
+void RunEngine::publishFinalDisplayFrame(std::optional<DisplayFrame> frame) {
+#ifdef DEEPLUX_BUILD_TESTS
+    invokeBeforeFinalDisplayFrameHookForTest();
+#endif
+    if (!frame || !m_displayCaptureEnabled.load(std::memory_order_acquire)) {
+        return;
+    }
+    {
+        QMutexLocker lifecycleLocker(&m_lifecycleMutex);
+        if (m_runId != frame->runId || m_displayJobId.load(std::memory_order_acquire) != frame->jobId) {
+            return;
+        }
+        QMutexLocker frameLocker(&m_displayFrameMutex);
+        m_latestDisplayFrames.insert(frame->viewportId, *frame);
+    }
+    // 即使本轮没有 2D 图像，也发布带身份的快照帧：UI 据此只更新/清除叠加，不改变画面。
+    emit displayFrameReady(frame->viewportId, frame->jobId, frame->runId);
+}
+
+QString RunEngine::getNextModule(const QString& currentModule, bool lastResult) {
+    ModuleBase* current = getModule(currentModule);
+    if (!current)
+        return QString();
+
+    ControlFlowType flowType = current->flowControlType();
+
+    switch (flowType) {
+    case ControlFlowType::Conditional:
+        if (!lastResult) {
+            const QString elseModule = findSiblingByFlowType(currentModule, ControlFlowType::ConditionalElse);
+            if (!elseModule.isEmpty()) {
+                return elseModule;
+            }
+            const QString endModule = findSiblingByFlowType(currentModule, ControlFlowType::ConditionalEnd);
+            if (!endModule.isEmpty()) {
+                return getNextSequentialModule(endModule);
+            }
+            const QString bodyModule = getNextSequentialModule(currentModule);
+            return bodyModule.isEmpty() ? QString() : getNextSequentialModule(bodyModule);
+        }
+        break;
+
+    case ControlFlowType::ConditionalElse:
+        if (!lastResult) {
+            const QString elseModule = findSiblingByFlowType(currentModule, ControlFlowType::ConditionalElse);
+            if (!elseModule.isEmpty()) {
+                return elseModule;
+            }
+            const QString endModule = findSiblingByFlowType(currentModule, ControlFlowType::ConditionalEnd);
+            return endModule.isEmpty() ? QString() : getNextSequentialModule(endModule);
+        }
+        break;
+
+    case ControlFlowType::ConditionalEnd:
+        // 条件分支结束，返回父级流程
+        if (m_nodeStack.isEmpty()) {
+            return getNextSequentialModule(currentModule);
+        }
+        break;
+
+    case ControlFlowType::Loop: {
+        int loopCount = current->currentParams().value("loopCount").toInt(10);
+        if (lastResult && m_loopIndices[currentModule] < loopCount) {
+            return getNextSequentialModule(currentModule);
+        }
+        m_loopIndices.remove(currentModule);
+        const QString endModule = findSiblingByFlowType(currentModule, ControlFlowType::LoopEnd);
+        if (!endModule.isEmpty()) {
+            return getNextSequentialModule(endModule);
+        }
+        const QString bodyModule = getNextSequentialModule(currentModule);
+        return bodyModule.isEmpty() ? QString() : getNextSequentialModule(bodyModule);
+    }
+
+    case ControlFlowType::LoopEnd:
+        // 循环结束，跳回对应的 Loop 入口
+        return findPreviousByFlowType(currentModule, ControlFlowType::Loop);
+
+    case ControlFlowType::StopLoop: {
+        if (lastResult) {
+            QString endModule = findSiblingByFlowType(currentModule, ControlFlowType::LoopEnd);
+            const QString whileEnd = findSiblingByFlowType(currentModule, ControlFlowType::WhileEnd);
+            const auto executionIndex = [this](const QString& name) {
+                return m_executionOrder.isEmpty() ? getModuleIndex(name) : m_executionOrder.indexOf(name);
+            };
+            if (endModule.isEmpty() || (!whileEnd.isEmpty() && executionIndex(whileEnd) < executionIndex(endModule))) {
+                endModule = whileEnd;
+            }
+            return endModule.isEmpty() ? QString() : getNextSequentialModule(endModule);
+        }
+        break;
+    }
+
+    case ControlFlowType::While: {
+        int maxIter = current->currentParams().value("maxIterations").toInt(100);
+        if (lastResult && m_loopIndices[currentModule] < maxIter) {
+            return getNextSequentialModule(currentModule);
+        }
+        m_loopIndices.remove(currentModule);
+        const QString endModule = findSiblingByFlowType(currentModule, ControlFlowType::WhileEnd);
+        if (!endModule.isEmpty()) {
+            return getNextSequentialModule(endModule);
+        }
+        const QString bodyModule = getNextSequentialModule(currentModule);
+        return bodyModule.isEmpty() ? QString() : getNextSequentialModule(bodyModule);
+    }
+
+    case ControlFlowType::WhileEnd:
+        // While 循环结束，跳回对应的 While 入口
+        return findPreviousByFlowType(currentModule, ControlFlowType::While);
+
+    case ControlFlowType::Sequential:
+        for (auto it = m_loopIndices.constBegin(); it != m_loopIndices.constEnd(); ++it) {
+            ModuleBase* loop = getModule(it.key());
+            if (!loop || getNextSequentialModule(it.key()) != currentModule) {
+                continue;
+            }
+            const ControlFlowType loopType = loop->flowControlType();
+            const ControlFlowType endType =
+                loopType == ControlFlowType::Loop ? ControlFlowType::LoopEnd : ControlFlowType::WhileEnd;
+            if ((loopType == ControlFlowType::Loop || loopType == ControlFlowType::While) &&
+                findSiblingByFlowType(it.key(), endType).isEmpty()) {
+                return it.key();
+            }
+        }
+        break;
+    default:
+        break;
+    }
+
+    return getNextSequentialModule(currentModule);
+}
+
+QString RunEngine::getNextSequentialModule(const QString& currentModule) {
+    if (!m_executionOrder.isEmpty()) {
+        int index = m_executionOrder.indexOf(currentModule);
+        if (index >= 0 && index < m_executionOrder.size() - 1) {
+            return m_executionOrder[index + 1];
+        }
+        return QString();
+    }
+
+    int index = getModuleIndex(currentModule);
+    if (index >= 0 && index < m_modules.size() - 1) {
+        return runtimeModuleName(m_modules[index + 1]);
+    }
+    return QString();
+}
+
+QString RunEngine::inferEdgeType(const ModuleConnection& connection, const QList<PortSpec>& sourceOutputs,
+                                 const QList<PortSpec>& targetInputs) {
+    const QString sourcePortId = connection.fromPort.isEmpty() ? QStringLiteral("image") : connection.fromPort;
+    const QString targetPortId = connection.toPort.isEmpty() ? QStringLiteral("image") : connection.toPort;
+    const PortSpec* output = findPort(sourceOutputs, sourcePortId);
+    const PortSpec* input = findPort(targetInputs, targetPortId);
+    const bool sourceIsControl = sourcePortId == QLatin1String("next") || (output && output->control);
+    const bool targetIsControl = targetPortId == QLatin1String("control") || (input && input->control);
+    return sourceIsControl || targetIsControl ? QStringLiteral("control") : QStringLiteral("data");
+}
+
+bool RunEngine::buildExecutionOrder(const Project* project, QString& error) {
+    m_executionOrder.clear();
+    m_controlEdges.clear();
+    m_loopBackEdges.clear();
+    m_reentrantModules.clear();
+    m_loopRegions.clear();
+    m_connections = project ? project->connections() : QList<ModuleConnection>{};
+    if (!project || project->connections().isEmpty()) {
+        return true;
+    }
+
+    QStringList moduleIds;
+    QList<FlowGraphModule> catalogModules;
+    QMap<QString, ModuleBase*> modulesById;
+    for (ModuleBase* module : m_modules) {
+        const QString id = runtimeModuleName(module);
+        moduleIds.append(id);
+        modulesById.insert(id, module);
+        FlowGraphModule graphModule;
+        graphModule.instanceId = id;
+        graphModule.flowType = module->flowControlType();
+        graphModule.inputPorts = module->inputPorts();
+        graphModule.outputPorts = module->outputPorts();
+        catalogModules.append(graphModule);
+    }
+    const FlowGraphCatalog catalog{catalogModules};
+
+    QString normalizeError;
+    m_connections = FlowGraphAnalyzer::normalizeConnections(catalog, project->connections(), &normalizeError);
+    if (!normalizeError.isEmpty()) {
+        error = normalizeError;
+        return false;
+    }
+
+    QMap<QString, int> inputCounts;
+    QSet<QString> uniqueEdges;
+
+    for (const ModuleConnection& conn : m_connections) {
+        ModuleBase* source = modulesById.value(conn.fromModuleId);
+        ModuleBase* target = modulesById.value(conn.toModuleId);
+        if (!source || !target) {
+            error = tr("Connection references an unavailable runtime module");
+            return false;
+        }
+
+        const QList<PortSpec> sourcePorts = source->outputPorts();
+        const QList<PortSpec> targetPorts = target->inputPorts();
+        const PortSpec* output = findPort(sourcePorts, conn.fromPort);
+        const PortSpec* input = findPort(targetPorts, conn.toPort);
+        // 隐式控制端口：next（所有节点的隐式控制输出）和 control（隐式控制输入）
+        const bool fromIsImplicitControl = (conn.fromPort == QLatin1String("next"));
+        const bool toIsImplicitControl = (conn.toPort == QLatin1String("control"));
+        const bool fromIsControl = FlowGraphAnalyzer::isControlPort(sourcePorts, true, conn.fromPort);
+        const bool toIsControl = FlowGraphAnalyzer::isControlPort(targetPorts, false, conn.toPort);
+        const QString edgeType =
+            conn.edgeType.isEmpty() ? inferEdgeType(conn, sourcePorts, targetPorts) : conn.edgeType;
+
+        if (edgeType == QLatin1String("data")) {
+            // 数据边：两端必须是非控制端口
+            if (fromIsControl) {
+                error = tr("Data edge %1.%2 targets a control port").arg(conn.fromModuleId, conn.fromPort);
+                return false;
+            }
+            if (toIsControl) {
+                error = tr("Data edge targets control port %1.%2").arg(conn.toModuleId, conn.toPort);
+                return false;
+            }
+        } else {
+            // 控制边：源必须是控制输出，目标必须是控制输入
+            if (!fromIsControl) {
+                error = tr("Control edge source %1.%2 is not a control port").arg(conn.fromModuleId, conn.fromPort);
+                return false;
+            }
+            if (!toIsControl) {
+                error = tr("Control edge target %1.%2 is not a control port").arg(conn.toModuleId, conn.toPort);
+                return false;
+            }
+        }
+
+        // 端口存在性校验（隐式端口跳过）
+        if (!fromIsImplicitControl && !sourcePorts.isEmpty() && !output) {
+            error = tr("Node %1 has no output port %2").arg(conn.fromModuleId, conn.fromPort);
+            return false;
+        }
+        if (!toIsImplicitControl && !targetPorts.isEmpty() && !input) {
+            error = tr("Node %1 has no input port %2").arg(conn.toModuleId, conn.toPort);
+            return false;
+        }
+        // 数据边类型兼容（控制边不做数据类型校验）
+        if (edgeType == QLatin1String("data") && output && input && !portTypesCompatible(output->type, input->type)) {
+            error = tr("Connection %1.%2 (%3) is incompatible with %4.%5 (%6)")
+                        .arg(conn.fromModuleId, conn.fromPort, dataTypeName(output->type), conn.toModuleId, conn.toPort,
+                             dataTypeName(input->type));
+            return false;
+        }
+
+        const QString edgeKey = connectionKey(conn);
+        if (uniqueEdges.contains(edgeKey)) {
+            error = tr("Duplicate connection %1.%2 -> %3.%4")
+                        .arg(conn.fromModuleId, conn.fromPort, conn.toModuleId, conn.toPort);
+            return false;
+        }
+        uniqueEdges.insert(edgeKey);
+
+        if (edgeType == QLatin1String("control")) {
+            continue;
+        }
+
+        // 数据边：参与拓扑排序
+        const QString inputKey = conn.toModuleId + QLatin1Char('\x1f') + conn.toPort;
+        if (++inputCounts[inputKey] > 1 && input && !input->multiple) {
+            error =
+                tr("Input port %1.%2 does not accept multiple upstream connections").arg(conn.toModuleId, conn.toPort);
+            return false;
+        }
+    }
+
+    const FlowOrderPlan plan = FlowGraphAnalyzer::analyze(catalog, m_connections, moduleIds);
+    if (!plan.valid) {
+        error = plan.error;
+        return false;
+    }
+    m_executionOrder = plan.dataOrder;
+    m_controlEdges = plan.controlEdges;
+    m_loopBackEdges = plan.loopBackEdges;
+    m_reentrantModules = plan.reentrantModules;
+    m_loopRegions = plan.loopRegions;
+    return true;
+}
+
+#ifdef DEEPLUX_BUILD_TESTS
+QStringList RunEngine::executionOrderForTest() const {
+    return m_executionOrder;
+}
+
+QList<ModuleConnection> RunEngine::controlEdgesForTest() const {
+    return m_controlEdges;
+}
+
+QVariantMap RunEngine::loopMetadataForTest() const {
+    QStringList backEdges = m_loopBackEdges.values();
+    backEdges.sort();
+    QStringList reentrant = m_reentrantModules.values();
+    reentrant.sort();
+    QVariantMap regions;
+    for (auto it = m_loopRegions.constBegin(); it != m_loopRegions.constEnd(); ++it) {
+        QStringList members = it.value().values();
+        members.sort();
+        regions.insert(it.key(), members);
+    }
+    QVariantMap metadata;
+    metadata.insert(QStringLiteral("loopBackEdges"), backEdges);
+    metadata.insert(QStringLiteral("reentrantModules"), reentrant);
+    metadata.insert(QStringLiteral("loopRegions"), regions);
+    return metadata;
+}
+#endif
+
+QString RunEngine::findSiblingByFlowType(const QString& currentModule, ControlFlowType targetType) {
+    QStringList order = m_executionOrder;
+    if (order.isEmpty()) {
+        QReadLocker locker(&m_moduleLock);
+        for (ModuleBase* module : m_modules) {
+            order.append(runtimeModuleName(module));
+        }
+    }
+
+    const int currentIndex = order.indexOf(currentModule);
+    if (currentIndex < 0)
+        return QString();
+
+    ModuleBase* current = getModule(currentModule);
+    if (!current)
+        return QString();
+    const ControlFlowType opener = current->flowControlType();
+    const ControlFlowType matchingEnd = opener == ControlFlowType::Conditional ? ControlFlowType::ConditionalEnd
+                                        : opener == ControlFlowType::Loop      ? ControlFlowType::LoopEnd
+                                        : opener == ControlFlowType::While     ? ControlFlowType::WhileEnd
+                                                                               : ControlFlowType::Sequential;
+    int depth = 0;
+    for (int i = currentIndex + 1; i < order.size(); ++i) {
+        ModuleBase* candidate = getModule(order[i]);
+        if (!candidate)
+            continue;
+        const ControlFlowType type = candidate->flowControlType();
+        if (matchingEnd != ControlFlowType::Sequential && type == opener) {
+            ++depth;
+            continue;
+        }
+        if (matchingEnd != ControlFlowType::Sequential && type == matchingEnd) {
+            if (depth == 0) {
+                return type == targetType ? order[i] : QString();
+            }
+            --depth;
+            continue;
+        }
+        if (depth == 0 && type == targetType) {
+            return order[i];
+        }
+    }
+    return QString();
+}
+
+QString RunEngine::findPreviousByFlowType(const QString& currentModule, ControlFlowType targetType) {
+    QStringList order = m_executionOrder;
+    if (order.isEmpty()) {
+        QReadLocker locker(&m_moduleLock);
+        for (ModuleBase* module : m_modules) {
+            order.append(runtimeModuleName(module));
+        }
+    }
+
+    const int currentIndex = order.indexOf(currentModule);
+    if (currentIndex < 0)
+        return QString();
+
+    ModuleBase* current = getModule(currentModule);
+    if (!current)
+        return QString();
+    const ControlFlowType closer = current->flowControlType();
+    int depth = 0;
+    for (int i = currentIndex - 1; i >= 0; --i) {
+        ModuleBase* candidate = getModule(order[i]);
+        if (!candidate)
+            continue;
+        const ControlFlowType type = candidate->flowControlType();
+        if (type == closer) {
+            ++depth;
+        } else if (type == targetType) {
+            if (depth == 0) {
+                return order[i];
+            }
+            --depth;
+        }
+    }
+    return QString();
+}
+
+void RunEngine::buildModuleTree() {
+    clearModuleTree();
+    m_rootNode = new ModuleTreeNode("Root");
+
+    for (ModuleBase* module : m_modules) {
+        QString name = runtimeModuleName(module);
+        ModuleTreeNode* node = new ModuleTreeNode(name);
+        m_moduleTreeNodes[name] = node;
+
+        ControlFlowType flowType = module->flowControlType();
+
+        // 流程入口类型：压栈
+        if (flowType == ControlFlowType::Loop || flowType == ControlFlowType::While ||
+            flowType == ControlFlowType::Conditional) {
+            if (!m_nodeStack.isEmpty()) {
+                node->parent = m_nodeStack.top();
+                m_nodeStack.top()->children.append(node);
+            } else {
+                node->parent = m_rootNode;
+                m_rootNode->children.append(node);
+            }
+            m_nodeStack.push(node);
+        }
+        // 流程出口类型：出栈
+        else if (flowType == ControlFlowType::LoopEnd || flowType == ControlFlowType::WhileEnd ||
+                 flowType == ControlFlowType::ConditionalEnd) {
+            if (!m_nodeStack.isEmpty()) {
+                m_nodeStack.pop();
+            }
+            if (!m_nodeStack.isEmpty()) {
+                node->parent = m_nodeStack.top();
+                m_nodeStack.top()->children.append(node);
+            } else {
+                node->parent = m_rootNode;
+                m_rootNode->children.append(node);
+            }
+        } else {
+            if (!m_nodeStack.isEmpty()) {
+                node->parent = m_nodeStack.top();
+                m_nodeStack.top()->children.append(node);
+            } else {
+                node->parent = m_rootNode;
+                m_rootNode->children.append(node);
+            }
+        }
+    }
+}
+
+void RunEngine::clearModuleTree() {
+    qDeleteAll(m_moduleTreeNodes);
+    m_moduleTreeNodes.clear();
+    delete m_rootNode;
+    m_rootNode = nullptr;
+    m_nodeStack.clear();
+    m_loopIndices.clear();
+}
+
+void RunEngine::setBreakpoint(const QString& moduleName, bool enabled) {
+    QMutexLocker locker(&m_breakpointMutex);
+    if (enabled) {
+        m_breakpoints.insert(moduleName);
+    } else {
+        m_breakpoints.remove(moduleName);
+    }
+}
+
+bool RunEngine::hasBreakpoint(const QString& moduleName) const {
+    QMutexLocker locker(&m_breakpointMutex);
+    return m_breakpoints.contains(moduleName);
+}
+
+void RunEngine::setModuleDisabled(const QString& moduleName, bool disabled) {
+    QWriteLocker locker(&m_moduleLock);
+    if (disabled) {
+        m_disabledModules.insert(moduleName);
+    } else {
+        m_disabledModules.remove(moduleName);
+    }
+}
+
+bool RunEngine::isModuleDisabled(const QString& moduleName) const {
+    QReadLocker locker(&m_moduleLock);
+    return m_disabledModules.contains(moduleName);
+}
+
+void RunEngine::updateStatistics(bool success, int elapsedMs) {
+    QMutexLocker locker(&m_statsMutex);
+    m_totalRuns++;
+    m_lastElapsedMs = elapsedMs;
+
+    if (success) {
+        m_successRuns++;
+    } else {
+        m_failedRuns++;
+    }
+}
+
+void RunEngine::reset() {
+    {
+        QMutexLocker locker(&m_statsMutex);
+        m_totalRuns = 0;
+        m_successRuns = 0;
+        m_failedRuns = 0;
+        m_lastElapsedMs = 0;
+    }
+    m_state.store(static_cast<int>(RunState::Idle), std::memory_order_release);
+    clearOutputs();
+    resetStepState();
+}
+
+} // namespace DeepLux

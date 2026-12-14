@@ -244,6 +244,8 @@ protected:
     bool m_isStepMode = false;
     bool m_closeWhenRunFinishes = false;
     bool m_closeAwaitingServiceJob = false;
+    QMetaObject::Connection m_deferredCloseJobFinishedConn;
+    QMetaObject::Connection m_deferredCloseJobFailedConn;
     bool m_closeUnsavedChangesResolved = false;
     bool m_cameraShutdownStarted = false;
     bool m_cameraShutdownReady = false;
@@ -482,6 +484,7 @@ protected:
 
     // 启动画面
     class SplashScreen* m_splashScreen = nullptr;
+    QVector<QMetaObject::Connection> m_splashPluginConnections;
     QStringList m_failedPlugins;
     void showSplashScreen();
     void hideSplashScreen();

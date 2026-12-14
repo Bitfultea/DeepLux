@@ -6,6 +6,10 @@ set(UI_SOURCES
     controllers/ProcessTreeController.cpp
     controllers/FlowLayoutCoordinator.cpp
     views/MainWindow.cpp
+    views/MainWindowDataSources.cpp
+    views/MainWindowModules.cpp
+    views/MainWindowExecution.cpp
+    views/MainWindowStructure.cpp
     views/MainWindowLayout.cpp
     views/MainWindowMeasurement.cpp
     views/MainWindowAgentActions.cpp
@@ -35,7 +39,6 @@ set(UI_SOURCES
     display/DisplayManager.cpp
     display/ImageRefreshCoalescer.cpp
     display/IViewportContent.cpp
-    display/Viewport2DContent.cpp
     display/3d/Viewport3DContent.cpp
     display/3d/FitResultOverlay.cpp
     display/3d/MeasurementOverlayPainter.cpp
@@ -46,10 +49,6 @@ set(UI_SOURCES
     display/3d/PointCloudRendererOpenGL.cpp
     display/3d/LODController.cpp
     display/3d/PointCloudLODBuffer.cpp
-    display/3d/OctreeNode.cpp
-    display/3d/PointCloudOctree.cpp
-    display/3d/OctreeRenderer.cpp
-    dialogs/MessageDialog.cpp
     dialogs/LoginDialog.cpp
     dialogs/AboutDialog.cpp
     dialogs/PluginTestDialog.cpp
@@ -93,7 +92,6 @@ set(UI_HEADERS
     display/DisplayManager.h
     display/ImageRefreshCoalescer.h
     display/IViewportContent.h
-    display/Viewport2DContent.h
     display/3d/Viewport3DContent.h
     display/3d/FitResultOverlay.h
     display/3d/MeasurementOverlayPainter.h
@@ -105,10 +103,6 @@ set(UI_HEADERS
     display/3d/PointCloudRendererOpenGL.h
     display/3d/LODController.h
     display/3d/PointCloudLODBuffer.h
-    display/3d/OctreeNode.h
-    display/3d/PointCloudOctree.h
-    display/3d/OctreeRenderer.h
-    dialogs/MessageDialog.h
     dialogs/LoginDialog.h
     dialogs/AboutDialog.h
     dialogs/PluginTestDialog.h

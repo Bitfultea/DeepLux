@@ -1109,6 +1109,7 @@ private slots:
     void testModuleExecutionLogsElapsedTime();
     void testOutputManagement();
     void testStatistics();
+    void testThrowingModuleFailsCleanlyWithoutDeadlock();
 
 private:
     void resetEngine();
@@ -7300,6 +7301,59 @@ void TestRunEngine::testFinalDisplayFrameKeepsCompletedRunIdWhenNextRunStarts() 
     QCOMPARE(latestFrame.image, expectedSecondFrame.image);
     QCOMPARE(latestFrame.moduleDataSnapshot, expectedSecondFrame.moduleDataSnapshot);
     firstRun.join();
+}
+
+void TestRunEngine::testThrowingModuleFailsCleanlyWithoutDeadlock() {
+    class ThrowingModule final : public ModuleBase {
+    public:
+        explicit ThrowingModule(const QString& id) {
+            m_moduleId = QStringLiteral("com.deeplux.test.throwing");
+            m_name = id;
+            setInstanceName(id);
+        }
+
+        ExecutionResult execute(const PortValueMap&, PortValueMap&, ExecutionContext&) override {
+            throw std::runtime_error("boom from plugin");
+        }
+
+    protected:
+        bool process(const ImageData&, ImageData&) override {
+            return true;
+        }
+        IModule* cloneImpl() const override {
+            return new ThrowingModule(instanceName());
+        }
+        QWidget* createConfigWidget() override {
+            return nullptr;
+        }
+    };
+
+    resetEngine();
+    RunEngine& engine = RunEngine::instance();
+
+    // 1) 串行 executeModule 抛异常应安全返回失败且自动断开 errorOccurred 临时槽（不悬空栈引用）。
+    ThrowingModule serialMod(QStringLiteral("throw_serial"));
+    QVERIFY(serialMod.initialize());
+    engine.addModule(&serialMod);
+    QSignalSpy finishSpy(&engine, &RunEngine::moduleFinished);
+    engine.runOnce();
+    QCOMPARE(finishSpy.count(), 1);
+    QCOMPARE(finishSpy.first().at(1).toBool(), false);
+    // 执行返回后再次触发 errorOccurred，若栈上 lambda 未断开会 UAF。
+    emit serialMod.errorOccurred(QStringLiteral("post-exception error"));
+    engine.clearModules();
+
+    // 2) 并行 executeParallel 抛异常不得死锁或调用 std::terminate。
+    ThrowingModule parMod(QStringLiteral("throw_parallel"));
+    QVERIFY(parMod.initialize());
+    engine.addModule(&parMod);
+    RunEngineTestAccess(engine).setModuleExecutionAffinityForTest(QStringLiteral("throw_parallel"),
+                                                                  ExecutionAffinity::Worker);
+    const ExecutionResult parResult = engine.executeParallel({QStringLiteral("throw_parallel")}, PortValueMap());
+    QVERIFY(!parResult.success);
+    QCOMPARE(parResult.errorCode, ExecError::Processing);
+    QCOMPARE(parResult.diagnostics, QStringLiteral("module_exception"));
+    engine.clearModules();
 }
 
 QTEST_MAIN(TestRunEngine)

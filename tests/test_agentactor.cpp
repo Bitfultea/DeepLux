@@ -490,6 +490,8 @@ private slots:
                               QStringLiteral(TEST_AGENTACTOR_LIB_Parallel)));
         QVERIFY(installPlugin(pluginRoot, QStringLiteral("SamPredict"), QStringLiteral(TEST_AGENTACTOR_META_SamPredict),
                               QStringLiteral(TEST_AGENTACTOR_LIB_SamPredict)));
+        QVERIFY(installPlugin(pluginRoot, QStringLiteral("CropImage"), QStringLiteral(TEST_AGENTACTOR_META_CropImage),
+                              QStringLiteral(TEST_AGENTACTOR_LIB_CropImage)));
         const QString cameraDir = QDir(pluginRoot).filePath(QStringLiteral("LegacyCamera"));
         QVERIFY(QDir().mkpath(cameraDir));
         QFile cameraMetadata(QDir(cameraDir).filePath(QStringLiteral("metadata.json")));
@@ -529,6 +531,7 @@ private slots:
         QVERIFY(PluginManager::instance().loadPlugin(QStringLiteral("条件分支")));
         QVERIFY(PluginManager::instance().loadPlugin(QStringLiteral("Parallel")));
         QVERIFY(PluginManager::instance().loadPlugin(QStringLiteral("SamPredict")));
+        QVERIFY(PluginManager::instance().loadPlugin(QStringLiteral("CropImage")));
     }
 
     void cleanupTestCase() {
@@ -3099,6 +3102,49 @@ private slots:
                      .toObject()
                      .value("initialRadius"),
                  QJsonValue(70));
+    }
+
+    void testAgentPortSchemaSerializesPrimaryAndSecondaryRole() {
+        AgentActor actor;
+        const QJsonObject schema = actor.executeTool("get_module_params_schema", QJsonObject{{"plugin", "CropImage"}});
+        QVERIFY(!schema.contains("error"));
+        QVERIFY(schema.value("loaded").toBool());
+        const QJsonArray outputs = schema.value("ports").toObject().value("outputs").toArray();
+        QVERIFY(outputs.size() >= 3);
+        QJsonObject imagePort;
+        QJsonObject cropCountPort;
+        QJsonObject cropImagesPort;
+        for (const QJsonValue& value : outputs) {
+            const QJsonObject port = value.toObject();
+            const QString id = port.value("id").toString();
+            if (id == QLatin1String("image"))
+                imagePort = port;
+            else if (id == QLatin1String("crop_count"))
+                cropCountPort = port;
+            else if (id == QLatin1String("crop_images"))
+                cropImagesPort = port;
+        }
+        QVERIFY(!imagePort.isEmpty());
+        QVERIFY(!cropCountPort.isEmpty());
+        QVERIFY(!cropImagesPort.isEmpty());
+        // role 必须序列化给 Agent：image 为主端口，crop_count/crop_images 为次级结果。
+        QCOMPARE(imagePort.value("role").toString(), QStringLiteral("primary"));
+        QCOMPARE(cropCountPort.value("role").toString(), QStringLiteral("secondary"));
+        QCOMPARE(cropImagesPort.value("role").toString(), QStringLiteral("secondary"));
+
+        // 同时验证 Table 次级输出（crop_images）不能通过 connect_modules 接入 Image2D 输入。
+        QVERIFY(!actor.executeTool("create_project", QJsonObject{{"name", "RoleTypeGuard"}}).contains("error"));
+        const QJsonObject crop1 = actor.executeTool("add_module", QJsonObject{{"plugin", "CropImage"}});
+        const QJsonObject crop2 = actor.executeTool("add_module", QJsonObject{{"plugin", "CropImage"}});
+        QVERIFY(!crop1.contains("error"));
+        QVERIFY(!crop2.contains("error"));
+        const QJsonObject rejected =
+            actor.executeTool("connect_modules", QJsonObject{{"fromId", crop1.value("instanceId").toString()},
+                                                             {"fromPort", "crop_images"},
+                                                             {"toId", crop2.value("instanceId").toString()},
+                                                             {"toPort", "image"}});
+        QVERIFY(rejected.contains("error"));
+        QCOMPARE(rejected.value("errorCode").toString(), QStringLiteral("VALIDATION_FAILED"));
     }
 
     void testSchemaBeforeInstanceIncludesPluginIdentityAndPorts() {

@@ -1,0 +1,1194 @@
+#include "AgentActor.h"
+#include "AgentController.h"
+#include "AgentRunWaiter.h"
+#include "AgentToolImage.h"
+#include "AnnotationSessionExport.h"
+#include "AnnotationSessionTransform.h"
+#include "SamPredictor.h"
+#include "ToolSchema.h"
+#include "base/ModuleBase.h"
+#include "common/Logger.h"
+#include "common/UserManager.h"
+#include "communication/CommunicationManager.h"
+#include "device/CameraManager.h"
+#include "device/CameraParameterWrite.h"
+#include "display/DisplayData.h"
+#include "engine/FlowExecutionService.h"
+#include "engine/FlowGraphAnalyzer.h"
+#include "engine/RunEngine.h"
+#include "interface/ICamera.h"
+#include "io/LabelMeImporter.h"
+#include "io/PlyLoader.h"
+#include "io/TiffLoader.h"
+#include "manager/GlobalVarManager.h"
+#include "manager/PluginManager.h"
+#include "manager/ProjectManager.h"
+#include "model/Annotation.h"
+#include "model/AnnotationMaskOps.h"
+#include "model/Project.h"
+#include "platform/PathUtils.h"
+
+#include <QBuffer>
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDebug>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
+#include <QHash>
+#include <QImage>
+#include <QImageReader>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QMetaType>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QPointer>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QSet>
+#include <QThread>
+#include <QUndoCommand>
+#include <QUuid>
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <limits>
+#include <map>
+#include <memory>
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#elif defined(Q_OS_WIN)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <io.h>
+#include <windows.h>
+#endif
+
+#include "AgentActorInternal.h"
+
+namespace DeepLux {
+
+using namespace AgentActorDetail;
+
+QString AgentActor::userKnowledgeDir() {
+    const QString dir = PathUtils::appDataPath() + QStringLiteral("/knowledge");
+    PathUtils::ensureDirExists(dir);
+    return dir;
+}
+
+namespace {
+QStringList builtInKnowledgeDocumentPaths() {
+    ensureAgentResources();
+    QStringList paths;
+    const QDir builtin(QStringLiteral(":/agent/knowledge"));
+    const QStringList builtinNames = builtin.entryList({QStringLiteral("*.md")}, QDir::Files, QDir::Name);
+    for (const QString& name : builtinNames)
+        paths.append(builtin.filePath(name));
+    if (paths.isEmpty()) {
+        for (const QString& path :
+             {QDir::currentPath() + QStringLiteral("/src/core/agent/knowledge/DEEPLUX.md"),
+              QCoreApplication::applicationDirPath() + QStringLiteral("/../src/core/agent/knowledge/DEEPLUX.md")}) {
+            if (QFileInfo::exists(path))
+                paths.append(QFileInfo(path).absoluteFilePath());
+        }
+    }
+    return paths;
+}
+} // namespace
+
+QStringList AgentActor::knowledgeDocumentPaths() {
+    QStringList paths = builtInKnowledgeDocumentPaths();
+
+    // 用户知识库目录（Agent 设置 → 知识库 添加的文档）
+    const QDir userDir(userKnowledgeDir());
+    const QStringList userNames = userDir.entryList(
+        {QStringLiteral("*.md"), QStringLiteral("*.markdown"), QStringLiteral("*.txt")}, QDir::Files, QDir::Name);
+    for (const QString& name : userNames) {
+        const QString path = userDir.filePath(name);
+        const QFileInfo info(path);
+        if (info.isFile() && !info.isSymLink())
+            paths.append(path);
+    }
+
+    return paths;
+}
+
+QJsonArray AgentActor::listKnowledgeDocuments() {
+    QJsonArray documents;
+    const QStringList builtinPaths = builtInKnowledgeDocumentPaths();
+    for (const QString& path : knowledgeDocumentPaths()) {
+        const QFileInfo info(path);
+        const bool builtin = builtinPaths.contains(path);
+        const QString name = info.fileName();
+        documents.append(QJsonObject{
+            {QStringLiteral("documentId"),
+             QStringLiteral("%1:%2").arg(builtin ? QStringLiteral("builtin") : QStringLiteral("user"), name)},
+            {QStringLiteral("name"), name},
+            {QStringLiteral("source"), builtin ? QStringLiteral("builtin") : QStringLiteral("user")},
+            {QStringLiteral("sizeBytes"), info.size()},
+            {QStringLiteral("removable"), !builtin}});
+    }
+    return documents;
+}
+
+namespace {
+QString knowledgePathForId(const QString& documentId) {
+    const bool builtin = documentId.startsWith(QStringLiteral("builtin:"));
+    const bool user = documentId.startsWith(QStringLiteral("user:"));
+    if (!builtin && !user)
+        return {};
+    const QString name = documentId.mid(documentId.indexOf(QLatin1Char(':')) + 1);
+    if (name.isEmpty() || name == QStringLiteral(".") || name == QStringLiteral("..") ||
+        name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\')) || QFileInfo(name).fileName() != name)
+        return {};
+    QString path;
+    if (builtin) {
+        for (const QString& candidate : builtInKnowledgeDocumentPaths()) {
+            if (QFileInfo(candidate).fileName() == name) {
+                path = candidate;
+                break;
+            }
+        }
+    } else {
+        path = QDir(AgentActor::userKnowledgeDir()).filePath(name);
+    }
+    if (!AgentActor::knowledgeDocumentPaths().contains(path))
+        return {};
+    return path;
+}
+
+bool isWithinKnowledgeDirectory(const QString& path) {
+    const QString root = QFileInfo(AgentActor::userKnowledgeDir()).canonicalFilePath();
+    const QString resolved = QFileInfo(path).canonicalFilePath();
+    if (root.isEmpty() || resolved.isEmpty() || resolved.size() <= root.size())
+        return false;
+#ifdef Q_OS_WIN
+    constexpr Qt::CaseSensitivity kCase = Qt::CaseInsensitive;
+#else
+    constexpr Qt::CaseSensitivity kCase = Qt::CaseSensitive;
+#endif
+    if (!resolved.startsWith(root, kCase))
+        return false;
+    const QChar boundary = resolved.at(root.size());
+    return boundary == QLatin1Char('/') || boundary == QLatin1Char('\\');
+}
+
+QMutex& knowledgeImportMutex() {
+    static QMutex mutex;
+    return mutex;
+}
+} // namespace
+
+QJsonObject AgentActor::previewKnowledgeDocument(const QString& documentId) {
+    const QString path = knowledgePathForId(documentId);
+    if (path.isEmpty())
+        return makeToolError(QStringLiteral("Knowledge document was not found"),
+                             QStringLiteral("KNOWLEDGE_DOCUMENT_NOT_FOUND"));
+    const QFileInfo info(path);
+    const bool builtin = documentId.startsWith(QStringLiteral("builtin:"));
+    if (!info.isFile() || info.isSymLink() || (!builtin && !isWithinKnowledgeDirectory(path)))
+        return makeToolError(QStringLiteral("Knowledge document is not a regular in-library file"),
+                             QStringLiteral("KNOWLEDGE_DOCUMENT_UNREADABLE"));
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return makeToolError(QStringLiteral("Knowledge document could not be read"),
+                             QStringLiteral("KNOWLEDGE_DOCUMENT_UNREADABLE"));
+    constexpr qint64 previewLimit = 512 * 1024;
+    QByteArray bytes = file.read(previewLimit + 1);
+    if (file.error() != QFileDevice::NoError)
+        return makeToolError(QStringLiteral("Knowledge document could not be read"),
+                             QStringLiteral("KNOWLEDGE_DOCUMENT_UNREADABLE"));
+    const bool truncated = bytes.size() > previewLimit;
+    if (truncated)
+        bytes.resize(previewLimit);
+    return QJsonObject{{QStringLiteral("documentId"), documentId},
+                       {QStringLiteral("name"), info.fileName()},
+                       {QStringLiteral("content"), QString::fromUtf8(bytes)},
+                       {QStringLiteral("truncated"), truncated},
+                       {QStringLiteral("sizeBytes"), info.size()}};
+}
+
+QJsonObject AgentActor::addKnowledgeDocument(const QString& sourcePath) {
+    const QFileInfo sourceInfo(sourcePath);
+    const QString suffix = sourceInfo.suffix().toLower();
+    if (sourcePath.trimmed().isEmpty() || !sourceInfo.isFile() || sourceInfo.isSymLink() || !sourceInfo.isReadable() ||
+        (suffix != QStringLiteral("md") && suffix != QStringLiteral("markdown") && suffix != QStringLiteral("txt")))
+        return makeToolError(QStringLiteral("Source must be a readable regular .md, .markdown, or .txt file"),
+                             QStringLiteral("KNOWLEDGE_DOCUMENT_SOURCE_INVALID"));
+
+    QFile source(sourcePath);
+    if (!source.open(QIODevice::ReadOnly))
+        return makeToolError(QStringLiteral("Knowledge document source could not be read"),
+                             QStringLiteral("KNOWLEDGE_DOCUMENT_SOURCE_INVALID"));
+    const QByteArray bytes = source.readAll();
+    if (source.error() != QFileDevice::NoError)
+        return makeToolError(QStringLiteral("Knowledge document source could not be read"),
+                             QStringLiteral("KNOWLEDGE_DOCUMENT_SOURCE_INVALID"));
+
+    const QString name = sourceInfo.fileName();
+    if (name.isEmpty() || name == QStringLiteral(".") || name == QStringLiteral("..") ||
+        name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\')))
+        return makeToolError(QStringLiteral("Knowledge document filename is invalid"),
+                             QStringLiteral("KNOWLEDGE_DOCUMENT_SOURCE_INVALID"));
+
+    QMutexLocker locker(&knowledgeImportMutex());
+    const QString userDir = userKnowledgeDir();
+    const QString target = QDir(userDir).filePath(name);
+    const QFileInfo targetInfo(target);
+    if (targetInfo.exists() || targetInfo.isSymLink())
+        return makeToolError(QStringLiteral("A knowledge document with this filename already exists"),
+                             QStringLiteral("KNOWLEDGE_DOCUMENT_EXISTS"));
+
+    QSaveFile output(target);
+    output.setDirectWriteFallback(false);
+    if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit()) {
+        output.cancelWriting();
+        return makeToolError(QStringLiteral("Knowledge document could not be imported"),
+                             QStringLiteral("KNOWLEDGE_DOCUMENT_WRITE_FAILED"));
+    }
+    return QJsonObject{{QStringLiteral("status"), QStringLiteral("added")},
+                       {QStringLiteral("documentId"), QStringLiteral("user:%1").arg(name)},
+                       {QStringLiteral("name"), name},
+                       {QStringLiteral("sizeBytes"), bytes.size()}};
+}
+
+QJsonObject AgentActor::removeKnowledgeDocument(const QString& documentId) {
+    if (!documentId.startsWith(QStringLiteral("user:")))
+        return makeToolError(QStringLiteral("Only user knowledge documents can be removed"),
+                             QStringLiteral("KNOWLEDGE_DOCUMENT_READ_ONLY"));
+    const QString path = knowledgePathForId(documentId);
+    if (path.isEmpty())
+        return makeToolError(QStringLiteral("Knowledge document was not found"),
+                             QStringLiteral("KNOWLEDGE_DOCUMENT_NOT_FOUND"));
+    QMutexLocker locker(&knowledgeImportMutex());
+    const QFileInfo info(path);
+    if (!info.isFile() || info.isSymLink() || !isWithinKnowledgeDirectory(path))
+        return makeToolError(QStringLiteral("Knowledge document is not a regular in-library file"),
+                             QStringLiteral("KNOWLEDGE_DOCUMENT_NOT_FOUND"));
+    if (!QFile::remove(path))
+        return makeToolError(QStringLiteral("Knowledge document could not be removed"),
+                             QStringLiteral("KNOWLEDGE_DOCUMENT_REMOVE_FAILED"));
+    return QJsonObject{{QStringLiteral("status"), QStringLiteral("removed")},
+                       {QStringLiteral("documentId"), documentId},
+                       {QStringLiteral("name"), info.fileName()}};
+}
+
+QJsonObject AgentActor::readDocumentation(const QJsonObject& params) {
+    QString topic = params.value("topic").toString().toLower();
+    if (topic.isEmpty()) {
+        return makeToolError("Missing 'topic' parameter", QStringLiteral("MISSING_PARAM"));
+    }
+
+    const auto parseInteger = [&params](const QString& key, int defaultValue, int minimum, int maximum,
+                                        int* value) -> bool {
+        const QJsonValue input = params.value(key);
+        if (input.isUndefined()) {
+            *value = defaultValue;
+            return true;
+        }
+        if (!input.isDouble())
+            return false;
+        const double number = input.toDouble();
+        if (!std::isfinite(number) || std::floor(number) != number || number < minimum || number > maximum)
+            return false;
+        *value = static_cast<int>(number);
+        return true;
+    };
+    int offset = 0;
+    int limit = 10;
+    if (!parseInteger(QStringLiteral("offset"), 0, 0, std::numeric_limits<int>::max(), &offset) ||
+        !parseInteger(QStringLiteral("limit"), 10, 1, 50, &limit))
+        return makeToolError(
+            QStringLiteral("offset must be a non-negative integer and limit must be an integer in [1,50]"),
+            QStringLiteral("INVALID_PARAM"));
+
+    const QStringList knowledgePaths = knowledgeDocumentPaths();
+    if (knowledgePaths.isEmpty()) {
+        // 内嵌摘要作为 fallback
+        return QJsonObject{{"topic", topic},
+                           {"content", "Knowledge base not found. Use get_module_params_schema(instanceId) "
+                                       "to discover parameters for specific modules."},
+                           {"sections", 0},
+                           {"offset", offset},
+                           {"limit", limit},
+                           {"totalSections", 0},
+                           {"hasMore", false}};
+    }
+
+    // 遍历全部知识库文档（内置 + 用户添加），按二、三级标题分节，匹配 topic 关键词。
+    // 插件手册以三级标题组织具体模块；细分后可避免分类长段落截断掉靠后的模块。
+    QStringList relevant;
+    for (const QString& path : knowledgePaths) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            continue;
+        }
+        const QString content = QString::fromUtf8(file.readAll());
+        file.close();
+
+        const QString docName = QFileInfo(path).fileName();
+        QStringList sections;
+        QString currentSection;
+        static const QRegularExpression sectionHeading(QStringLiteral("^#{2,3}\\s+"));
+        for (const QString& line : content.split(QLatin1Char('\n'))) {
+            if (sectionHeading.match(line).hasMatch() && !currentSection.isEmpty()) {
+                sections.append(currentSection);
+                currentSection.clear();
+            }
+            currentSection.append(line);
+            currentSection.append(QLatin1Char('\n'));
+        }
+        if (!currentSection.isEmpty())
+            sections.append(currentSection);
+        for (const QString& sec : sections) {
+            if (sec.toLower().contains(topic) || topic == "all") {
+                // 截断过长段落
+                QString body =
+                    sec.length() > 2000 ? sec.left(2000) + "\n... (truncated, use more specific topic)" : sec.trimmed();
+                relevant.append(QStringLiteral("[来源: %1]\n%2").arg(docName, body));
+            }
+        }
+    }
+
+    const int totalSections = relevant.size();
+    const QStringList page = relevant.mid(offset, limit);
+    if (totalSections == 0) {
+        return QJsonObject{{"topic", topic},
+                           {"content", QString("No documentation found for '%1'. "
+                                               "Try broader topics like 'workflow', 'modules', 'params', "
+                                               "or a module name like 'FindCircle'. Users can add custom "
+                                               "documents via Agent Settings → Knowledge Base.")
+                                           .arg(topic)},
+                           {"sections", 0},
+                           {"offset", offset},
+                           {"limit", limit},
+                           {"totalSections", 0},
+                           {"hasMore", false}};
+    }
+
+    return QJsonObject{{"topic", topic},
+                       {"sections", page.size()},
+                       {"content", page.join("\n\n")},
+                       {"offset", offset},
+                       {"limit", limit},
+                       {"totalSections", totalSections},
+                       {"hasMore", static_cast<qint64>(offset) + page.size() < totalSections}};
+}
+
+// --- SAM 批3：Agent 工具化 SAM（共享 SamPredictor 同步预测核心）---
+
+QJsonObject AgentActor::samPredict(const QJsonObject& params) {
+    const QString serverUrl = params.value("serverUrl").toString(QStringLiteral("http://127.0.0.1:8990"));
+    const int timeoutMs = params.value("timeoutMs").toInt(30000);
+
+    SamPromptItem item;
+    item.label = params.value("label").toString(QStringLiteral("object"));
+    QString perr;
+    if (!parseSamPointsJson(params.value("points"), item.positivePoints, true, perr))
+        return makeToolError(QString("points 非法: %1").arg(perr), QStringLiteral("INVALID_PARAM"));
+    if (!parseSamPointsJson(params.value("negativePoints"), item.negativePoints, true, perr))
+        return makeToolError(QString("negativePoints 非法: %1").arg(perr), QStringLiteral("INVALID_PARAM"));
+    if (!parseSamBoxJson(params.value("box"), item.box, perr))
+        return makeToolError(QString("box 非法: %1").arg(perr), QStringLiteral("INVALID_PARAM"));
+    if (item.positivePoints.isEmpty() && !item.box.isValid())
+        return makeToolError(QString("points 与 box 至少提供一个 prompt"), QStringLiteral("INVALID_PARAM"));
+    // 批4（C）：候选选择（0=最佳；上界越界由 SamPredictor 按实际候选数失败关闭）
+    const QJsonValue candIdx = params.value("candidateIndex");
+    if (!candIdx.isUndefined() && !candIdx.isNull()) {
+        if (!candIdx.isDouble() || candIdx.toDouble() < 0 || candIdx.toDouble() > 7 ||
+            candIdx.toDouble() != double(qRound(candIdx.toDouble())))
+            return makeToolError(QString("candidateIndex 必须为 [0,7] 整数"), QStringLiteral("INVALID_PARAM"));
+        item.candidateIndex = qRound(candIdx.toDouble());
+    }
+
+    // imagePath 存在性/serverUrl/timeoutMs 由 runSamPredictBatch 先行校验（不发网络请求）
+    const SamPredictOutcome outcome =
+        runSamPredictBatch(serverUrl, params.value("imagePath").toString(), {item}, timeoutMs);
+    if (!outcome.ok && !outcome.uncertainStage.isEmpty())
+        return makeSamUncertainToolResult(outcome);
+    if (!outcome.ok)
+        return makeToolError(outcome.error, QStringLiteral("PRECONDITION_FAILED"));
+
+    const Region2D& region = outcome.regions.first();
+    QJsonArray polygon;
+    for (const QPointF& p : region.polygon)
+        polygon.append(QJsonArray{p.x(), p.y()});
+    // 批4（C）：候选摘要回传（score 列表，降序）——LLM 可据此改选 candidateIndex
+    QJsonArray candidateScores;
+    for (const double s : outcome.candidateScores.value(0))
+        candidateScores.append(s);
+    // 不回传 maskRle 本体（可达 MB 级，会撑爆 LLM 上下文），仅给出长度
+    return QJsonObject{
+        {"status", QStringLiteral("predicted")},
+        {"label", region.label},
+        {"score", region.score},
+        {"bbox", QJsonArray{region.bbox.x(), region.bbox.y(), region.bbox.width(), region.bbox.height()}},
+        {"polygon", polygon},
+        {"polygonPoints", region.polygon.size()},
+        {"maskRleLength", region.maskRle.size()},
+        {"modelName", outcome.modelName},
+        {"candidateCount", candidateScores.size()},
+        {"candidateScores", candidateScores},
+        {"candidateIndex", item.candidateIndex}};
+}
+
+QJsonObject AgentActor::samAnnotate(const QJsonObject& params) {
+    const QString imagePath = params.value("imagePath").toString();
+    const QString sessionPath = params.value("sessionPath").toString();
+    const QString serverUrl = params.value("serverUrl").toString(QStringLiteral("http://127.0.0.1:8990"));
+    const int timeoutMs = params.value("timeoutMs").toInt(30000);
+
+    if (sessionPath.trimmed().isEmpty())
+        return makeToolError(QString("sessionPath 不能为空"), QStringLiteral("INVALID_PARAM"));
+    // 批4（B）：prompt 来源二选一——items 或 labelMePath（互斥且必选其一）
+    const QString labelMePath = params.value("labelMePath").toString().trimmed();
+    const QJsonValue itemsValue = params.value("items");
+    const bool hasItems = itemsValue.isArray();
+    if (hasItems == !labelMePath.isEmpty())
+        return makeToolError(QString("items 与 labelMePath 必须恰好提供一个（互斥）"), QStringLiteral("INVALID_PARAM"));
+
+    QList<SamPromptItem> prompts;
+    int importedRectangles = 0;
+    int skippedShapes = 0;
+    if (!labelMePath.isEmpty()) {
+        // LabelMe 矩形框 → box prompt 批量：严格导入失败关闭；非矩形/退化
+        // 形状跳过并计数，结果中显式报告（不静默）
+        QList<LabelMeShape> shapes;
+        QString importError;
+        if (!LabelMeImporter::loadShapes(labelMePath, shapes, &importError))
+            return makeToolError(QString("LabelMe 导入失败：%1").arg(importError), QStringLiteral("INVALID_PARAM"));
+        const QList<LabelMeBox> boxes = LabelMeImporter::rectangleBoxes(shapes, &skippedShapes);
+        if (boxes.isEmpty())
+            return makeToolError(QString("LabelMe 无可用矩形框（跳过非矩形/退化形状 %1 个）").arg(skippedShapes),
+                                 QStringLiteral("INVALID_PARAM"));
+        if (boxes.size() > 16)
+            return makeToolError(QString("LabelMe 矩形数 %1 超出 [1,16]").arg(boxes.size()),
+                                 QStringLiteral("INVALID_PARAM"));
+        for (const LabelMeBox& labelMeBox : boxes) {
+            SamPromptItem item;
+            item.label = labelMeBox.label;
+            item.box = labelMeBox.box;
+            prompts.append(item);
+        }
+        importedRectangles = boxes.size();
+    } else {
+        const QJsonArray items = itemsValue.toArray();
+        if (items.isEmpty() || items.size() > 16)
+            return makeToolError(QString("items 数量必须在 [1,16]"), QStringLiteral("INVALID_PARAM"));
+        for (int i = 0; i < items.size(); ++i) {
+            if (!items[i].isObject())
+                return makeToolError(QString("items[%1] 必须为对象").arg(i), QStringLiteral("INVALID_PARAM"));
+            const QJsonObject itemObj = items[i].toObject();
+            SamPromptItem item;
+            item.label = itemObj.value("label").toString(QStringLiteral("object"));
+            QString perr;
+            if (!parseSamPointsJson(itemObj.value("points"), item.positivePoints, true, perr))
+                return makeToolError(QString("items[%1].points 非法: %2").arg(i).arg(perr),
+                                     QStringLiteral("INVALID_PARAM"));
+            if (!parseSamPointsJson(itemObj.value("negativePoints"), item.negativePoints, true, perr))
+                return makeToolError(QString("items[%1].negativePoints 非法: %2").arg(i).arg(perr),
+                                     QStringLiteral("INVALID_PARAM"));
+            if (!parseSamBoxJson(itemObj.value("box"), item.box, perr))
+                return makeToolError(QString("items[%1].box 非法: %2").arg(i).arg(perr),
+                                     QStringLiteral("INVALID_PARAM"));
+            if (item.positivePoints.isEmpty() && !item.box.isValid())
+                return makeToolError(QString("items[%1]：points 与 box 至少提供一个 prompt").arg(i),
+                                     QStringLiteral("INVALID_PARAM"));
+            // 批4（C）：每项可选 candidateIndex（0=最佳；越界由 SamPredictor 失败关闭）
+            const QJsonValue candIdx = itemObj.value("candidateIndex");
+            if (!candIdx.isUndefined() && !candIdx.isNull()) {
+                if (!candIdx.isDouble() || candIdx.toDouble() < 0 || candIdx.toDouble() > 7 ||
+                    candIdx.toDouble() != double(qRound(candIdx.toDouble())))
+                    return makeToolError(QString("items[%1].candidateIndex 必须为 [0,7] 整数").arg(i),
+                                         QStringLiteral("INVALID_PARAM"));
+                item.candidateIndex = qRound(candIdx.toDouble());
+            }
+            prompts.append(item);
+        }
+    }
+
+    // 图像必须可读：会话需要记录真实宽高（不伪造尺寸）
+    const QImage image(imagePath);
+    if (imagePath.isEmpty() || image.isNull())
+        return makeToolError(QString("无法读取图像：%1").arg(imagePath), QStringLiteral("PRECONDITION_FAILED"));
+
+    // 既有会话：追加语义；加载失败、绑定异图、同路径尺寸不符或内容摘要不符
+    // 均失败关闭（不覆盖用户数据，不把旧坐标系标注追加进新图）
+    AnnotationSession session;
+    const QString digest = AnnotationSession::computeImageDigest(image);
+    if (QFileInfo::exists(sessionPath)) {
+        QString loadError;
+        session = AnnotationSession::load(sessionPath, &loadError);
+        if (!loadError.isEmpty())
+            return makeToolError(QString("标注会话加载失败：%1").arg(loadError), QStringLiteral("PRECONDITION_FAILED"));
+        if (!session.imagePath.isEmpty() && session.imagePath != imagePath)
+            return makeToolError(QString("会话已绑定其他图像（%1），拒绝混图追加").arg(session.imagePath),
+                                 QStringLiteral("PRECONDITION_FAILED"));
+        // 批3 复核二轮（P1-4）：同路径 ≠ 同图——文件被替换后旧标注属于旧坐标系，
+        // 尺寸与像素内容摘要（AnnotationSession::computeImageDigest）双重校验
+        if (session.imageWidth > 0 && session.imageHeight > 0 &&
+            (session.imageWidth != image.width() || session.imageHeight != image.height()))
+            return makeToolError(QString("同路径图像尺寸与既有会话不一致（旧 %1x%2 vs 新 %3x%4），拒绝追加")
+                                     .arg(session.imageWidth)
+                                     .arg(session.imageHeight)
+                                     .arg(image.width())
+                                     .arg(image.height()),
+                                 QStringLiteral("PRECONDITION_FAILED"));
+        // 批3 复核三轮（P1-1）：摘要策略收紧——有摘要必须一致；无摘要且已含
+        // 标注 = 无法证明图像未被替换，拒绝追加（不静默把旧坐标系标注重绑到
+        // 新图）；仅空会话允许补记摘要
+        if (!session.imageDigest.isEmpty()) {
+            if (session.imageDigest != digest)
+                return makeToolError(QString("同路径图像内容已变化（摘要不符），拒绝把旧坐标系标注追加进新图"),
+                                     QStringLiteral("PRECONDITION_FAILED"));
+        } else if (!session.annotations.isEmpty()) {
+            return makeToolError(QString("既有会话缺少图像摘要且已含标注，无法校验图像未被替换，拒绝追加"),
+                                 QStringLiteral("PRECONDITION_FAILED"));
+        }
+    }
+    session.imageDigest = digest; // 仅三种路径到达：新文件 / 摘要一致 / 空会话补记
+
+    // 全有或全无：任一 prompt 预测失败则不写文件
+    const SamPredictOutcome outcome = runSamPredictBatch(serverUrl, imagePath, prompts, timeoutMs);
+    if (!outcome.ok) {
+        if (!outcome.uncertainStage.isEmpty())
+            return makeSamUncertainToolResult(outcome);
+        QJsonObject result = makeToolError(outcome.error, QStringLiteral("PRECONDITION_FAILED"));
+        if (outcome.failedIndex >= 0)
+            result.insert(QStringLiteral("failedItem"), outcome.failedIndex);
+        return result;
+    }
+
+    const QString modelName = outcome.modelName.isEmpty() ? QStringLiteral("sam") : outcome.modelName;
+    QJsonArray objectIds;
+    for (int i = 0; i < outcome.regions.size(); ++i) {
+        const Region2D& region = outcome.regions[i];
+        AnnotationObject obj;
+        obj.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        obj.label = region.label;
+        obj.bbox = region.bbox;
+        obj.polygon = region.polygon;
+        obj.maskRle = region.maskRle;
+        obj.score = region.score;
+        obj.prompts.pointsPos = prompts[i].positivePoints;
+        obj.prompts.pointsNeg = prompts[i].negativePoints;
+        if (prompts[i].box.isValid())
+            obj.prompts.box = prompts[i].box;
+        obj.modelName = modelName;
+        session.annotations.append(obj);
+        objectIds.append(obj.id);
+    }
+    session.imagePath = imagePath;
+    session.imageWidth = image.width();
+    session.imageHeight = image.height();
+    if (session.modelName.isEmpty())
+        session.modelName = modelName;
+
+    QString saveError;
+    if (!session.save(sessionPath, &saveError))
+        return makeToolError(QString("标注会话保存失败：%1").arg(saveError), QStringLiteral("PRECONDITION_FAILED"));
+
+    QJsonObject result{{"status", QStringLiteral("annotated")},
+                       {"added", objectIds.size()},
+                       {"total", session.annotations.size()},
+                       {"sessionPath", sessionPath},
+                       {"objectIds", objectIds}};
+    if (importedRectangles > 0) {
+        // 批4（B）：LabelMe 导入统计显式回传（跳过数不为 0 时一并报告，不静默）
+        result.insert(QStringLiteral("importedRectangles"), importedRectangles);
+        result.insert(QStringLiteral("skippedShapes"), skippedShapes);
+    }
+    return result;
+}
+
+QJsonObject AgentActor::getAnnotationSession(const QJsonObject& params) {
+    constexpr qint64 kMaxSessionBytes = 64LL * 1024 * 1024;
+    constexpr qint64 kMaxResponseBytes = 64 * 1024;
+    constexpr int kMaxPageSize = 50;
+
+    const QJsonValue pathValue = params.value(QStringLiteral("sessionPath"));
+    if (!pathValue.isString() || pathValue.toString().isEmpty())
+        return makeToolError(QStringLiteral("sessionPath must be a non-empty string"), QStringLiteral("INVALID_PARAM"));
+
+    auto readInteger = [&params](const QString& key, int defaultValue, int maximum, int* out) {
+        const QJsonValue value = params.value(key);
+        if (value.isUndefined()) {
+            *out = defaultValue;
+            return true;
+        }
+        if (!value.isDouble() || !std::isfinite(value.toDouble()) || value.toDouble() < 0 ||
+            value.toDouble() > maximum || std::floor(value.toDouble()) != value.toDouble())
+            return false;
+        *out = int(value.toDouble());
+        return true;
+    };
+
+    int offset = 0;
+    int limit = 20;
+    if (!readInteger(QStringLiteral("offset"), 0, std::numeric_limits<int>::max(), &offset) ||
+        !readInteger(QStringLiteral("limit"), 20, kMaxPageSize, &limit) || limit < 1)
+        return makeToolError(QStringLiteral("offset must be a non-negative integer and limit must be in [1, 50]"),
+                             QStringLiteral("INVALID_PARAM"));
+
+    const QJsonValue polygonValue = params.value(QStringLiteral("includePolygon"));
+    if (!polygonValue.isUndefined() && !polygonValue.isBool())
+        return makeToolError(QStringLiteral("includePolygon must be a boolean"), QStringLiteral("INVALID_PARAM"));
+    const bool includePolygon = polygonValue.toBool(false);
+
+    const QString sessionPath = pathValue.toString();
+    const QFileInfo info(sessionPath);
+    if (!info.exists())
+        return makeToolError(QStringLiteral("Annotation session file was not found"), QStringLiteral("FILE_NOT_FOUND"));
+    if (!info.isFile() || info.isSymLink())
+        return makeToolError(QStringLiteral("Annotation session path must name a regular file"),
+                             QStringLiteral("PRECONDITION_FAILED"));
+
+    QFile file(sessionPath);
+    if (!file.open(QIODevice::ReadOnly))
+        return makeToolError(QStringLiteral("Annotation session file is not readable"),
+                             QStringLiteral("PRECONDITION_FAILED"));
+
+    QString loadError;
+    AnnotationSession::LoadResult loadResult = AnnotationSession::LoadResult::IoError;
+    const AnnotationSession session =
+        AnnotationSession::loadFromDevice(file, kMaxSessionBytes, &loadResult, &loadError);
+    if (loadResult == AnnotationSession::LoadResult::SizeLimitExceeded)
+        return makeToolError(QStringLiteral("Annotation session exceeds the 64 MiB Agent read limit"),
+                             QStringLiteral("INPUT_LIMIT_EXCEEDED"));
+    if (loadResult == AnnotationSession::LoadResult::IoError)
+        return makeToolError(QStringLiteral("Annotation session could not be read: %1").arg(loadError),
+                             QStringLiteral("PRECONDITION_FAILED"));
+    if (loadResult != AnnotationSession::LoadResult::Success)
+        return makeToolError(QStringLiteral("Invalid annotation session: %1").arg(loadError),
+                             QStringLiteral("INVALID_SESSION"));
+
+    const int total = session.annotations.size();
+    const int first = std::min(offset, total);
+    const int last = int(std::min<qint64>(total, qint64(first) + limit));
+    QJsonArray annotations;
+    for (int i = first; i < last; ++i) {
+        const AnnotationObject& object = session.annotations[i];
+        const AnnotationPrompt& prompt = object.prompts;
+        QJsonObject item{
+            {QStringLiteral("id"), object.id},
+            {QStringLiteral("label"), object.label},
+            {QStringLiteral("bbox"),
+             QJsonArray{object.bbox.x(), object.bbox.y(), object.bbox.width(), object.bbox.height()}},
+            {QStringLiteral("score"), object.score},
+            {QStringLiteral("modelName"), object.modelName},
+            {QStringLiteral("prompt"), QJsonObject{{QStringLiteral("positivePointCount"), prompt.pointsPos.size()},
+                                                   {QStringLiteral("negativePointCount"), prompt.pointsNeg.size()},
+                                                   {QStringLiteral("hasBox"), prompt.box.has_value()}}}};
+        if (includePolygon) {
+            QJsonArray polygon;
+            for (const QPointF& point : object.polygon)
+                polygon.append(QJsonArray{point.x(), point.y()});
+            item.insert(QStringLiteral("polygon"), polygon);
+        }
+        annotations.append(item);
+    }
+
+    QJsonObject result{{QStringLiteral("status"), QStringLiteral("session_loaded")},
+                       {QStringLiteral("sessionPath"), sessionPath},
+                       {QStringLiteral("imagePath"), session.imagePath},
+                       {QStringLiteral("imageWidth"), session.imageWidth},
+                       {QStringLiteral("imageHeight"), session.imageHeight},
+                       {QStringLiteral("modelName"), session.modelName},
+                       {QStringLiteral("hasImageDigest"), !session.imageDigest.isEmpty()},
+                       {QStringLiteral("total"), total},
+                       {QStringLiteral("offset"), offset},
+                       {QStringLiteral("limit"), limit},
+                       {QStringLiteral("hasMore"), last < total},
+                       {QStringLiteral("annotations"), annotations}};
+    if (QJsonDocument(result).toJson(QJsonDocument::Compact).size() > kMaxResponseBytes)
+        return makeToolError(QStringLiteral("Annotation session page exceeds 65536 UTF-8 bytes; lower limit or omit "
+                                            "includePolygon"),
+                             QStringLiteral("OUTPUT_LIMIT"));
+    return result;
+}
+
+// --- 第一迭代：闭环 / 观测工具 ---
+
+bool AgentActor::engineMatchesProject(const Project* project) const {
+    if (!project)
+        return false;
+    RunEngine& engine = RunEngine::instance();
+    if (!engine.loadedProjectMatches(project))
+        return false;
+    const QList<ModuleInstance> modules = project->modules();
+    const QList<ModuleBase*> engineModules = engine.modules();
+    if (modules.size() != engineModules.size())
+        return false;
+    QHash<QString, const ModuleBase*> runtimeById;
+    for (const ModuleBase* module : engineModules) {
+        const QString instanceId = module->instanceName().isEmpty() ? module->name() : module->instanceName();
+        runtimeById.insert(instanceId, module);
+    }
+    for (const ModuleInstance& instance : modules) {
+        const ModuleBase* runtimeModule = runtimeById.value(instance.id);
+        if (!runtimeModule || runtimeModule->property("deeplux.pluginId").toString() != instance.moduleId)
+            return false;
+        QJsonObject expectedParams = runtimeModule->defaultParams();
+        for (auto it = instance.params.constBegin(); it != instance.params.constEnd(); ++it)
+            expectedParams.insert(it.key(), it.value());
+        if (runtimeModule->currentParams() != expectedParams) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool AgentActor::ensureEngineLoaded(QString* error, bool forceReload) {
+    Project* project = ProjectManager::instance().currentProject();
+    if (!project) {
+        if (error)
+            *error = QStringLiteral("No project opened");
+        return false;
+    }
+    RunEngine& engine = RunEngine::instance();
+    if (!forceReload && !m_engineProjectDirty && engineMatchesProject(project))
+        return true;
+    if (engine.isBusy()) {
+        if (error)
+            *error = QStringLiteral("Flow is running");
+        return false;
+    }
+    QString loadError;
+    QMetaObject::Connection errorConn = QObject::connect(&engine, &RunEngine::errorOccurred, &engine,
+                                                         [&loadError](const QString& err) { loadError = err; });
+    const bool loaded = engine.loadProject(project);
+    QObject::disconnect(errorConn);
+    if (!loaded) {
+        if (error)
+            *error = loadError.isEmpty() ? QStringLiteral("Failed to load project") : loadError;
+        return false;
+    }
+    m_engineProjectDirty = false;
+    return true;
+}
+
+AgentActor::RunWaitResult AgentActor::runAndWait(const QString& mode, int timeoutMs, bool forceReload,
+                                                 const QJsonObject& authorization) {
+    Q_UNUSED(mode)
+    RunWaitResult out;
+    RunEngine& engine = RunEngine::instance();
+    Project* project = ProjectManager::instance().currentProject();
+    if (project) {
+        QString loadError;
+        if (!ensureEngineLoaded(&loadError, forceReload)) {
+            out.error = loadError;
+            return out;
+        }
+    }
+    // 无工程时保持 run_flow 既有语义：直接使用引擎里已手动加载的模块
+    if (engine.modules().isEmpty()) {
+        out.error = project ? QStringLiteral("No modules to run") : QStringLiteral("No project opened");
+        return out;
+    }
+    // 后台执行（设计 §8.2）：run_flow(wait=true) 通过 FlowExecutionService 启动 Single。
+    FlowExecutionService::JobRequest request;
+    request.authorization = authorization;
+    const AgentRunWaiter::Outcome outcome = m_runWaiter->waitForRun(
+        engine, timeoutMs, [&request]() { return FlowExecutionService::instance().startSingle(&request); });
+    out.started = !outcome.rejectedStart && !outcome.reentrantRejected;
+    out.finished = outcome.finished;
+    out.timedOut = outcome.timedOut;
+    out.aborted = outcome.aborted;
+    out.pausedAtBreakpoint = outcome.pausedAtBreakpoint;
+    out.pausedByUser = outcome.pausedByUser;
+    out.startFailed = outcome.startFailed;
+    out.startError = outcome.startError;
+    out.runId = request.runId;
+    out.reentrant = outcome.reentrantRejected;
+    out.rejectedStart = outcome.rejectedStart;
+    out.failedModule = outcome.failedModule;
+    out.elapsedMs = outcome.result.elapsedMs;
+    out.ok = outcome.finished && outcome.result.success;
+    if (outcome.finished && !outcome.result.success)
+        out.error = outcome.result.errorMessage;
+    out.totalRuns = engine.totalRuns();
+    out.successRuns = engine.successRuns();
+    if (outcome.finished) {
+        // 后台执行（设计 §8.2）：引擎 runFinished 早于 Service job 收尾（endExternalJob），
+        // 返回前等待 job 真正结束，保持 wait=true“返回即引擎空闲”的既有语义
+        // （否则紧随其后的 get_node_runtime_outputs 等工具会读到 engine_busy）。
+        // t13：收尾确认同样走事件循环；此时 worker 只做 endExternalJob，等待通常瞬间完成。
+        (void) waitForServiceIdleViaEvents(FlowExecutionService::instance(), 5000);
+    }
+    if (outcome.timedOut || outcome.aborted) {
+        // 超时/中止：优先 Service::stop()（job 级取消标志；无 Service job 时它内部回退引擎停止），
+        // 并等待停止收尾，避免调用方紧接着读到忙状态。
+        // t13 观察：这里必须在 GUI 事件循环内等待 jobFinished——同步 waitForIdle 会阻塞 GUI，
+        // 而 worker 可能正阻塞在 BlockingQueuedConnection 等待 GUI 执行 gui 亲和模块（互等死锁）。
+        FlowExecutionService::instance().stop();
+        (void) waitForServiceIdleViaEvents(FlowExecutionService::instance(), 5000);
+    }
+    return out;
+}
+
+QJsonObject AgentActor::validateWorkflow(const QJsonObject& params) {
+    Q_UNUSED(params)
+    Project* project = ProjectManager::instance().currentProject();
+    if (!project)
+        return errorObject(QStringLiteral("No project opened"), QStringLiteral("no_project"));
+    RunEngine& engine = RunEngine::instance();
+    if (engine.isBusy())
+        return errorObject(QStringLiteral("Flow is running; stop it before validating"), QStringLiteral("engine_busy"));
+    QString loadError;
+    if (!ensureEngineLoaded(&loadError))
+        return errorObject(loadError, QStringLiteral("engine_load_failed"));
+
+    const int moduleCount = project->modules().size();
+    QJsonArray issues;
+    if (moduleCount == 0) {
+        issues.append(QJsonObject{{QStringLiteral("code"), QStringLiteral("no_modules")},
+                                  {QStringLiteral("node"), QString()},
+                                  {QStringLiteral("message"), QStringLiteral("Project has no modules")}});
+        return QJsonObject{
+            {QStringLiteral("ok"), false}, {QStringLiteral("issues"), issues}, {QStringLiteral("moduleCount"), 0}};
+    }
+    for (const RunEngine::FlowIssue& issue : engine.validateFlowIssues()) {
+        issues.append(QJsonObject{{QStringLiteral("code"), issue.code},
+                                  {QStringLiteral("node"), issue.node},
+                                  {QStringLiteral("port"), issue.port},
+                                  {QStringLiteral("message"), issue.message}});
+    }
+    return QJsonObject{{QStringLiteral("ok"), issues.isEmpty()},
+                       {QStringLiteral("issues"), issues},
+                       {QStringLiteral("moduleCount"), moduleCount}};
+}
+
+QJsonObject AgentActor::getNodeRuntimeOutputs(const QJsonObject& params) {
+    Project* project = ProjectManager::instance().currentProject();
+    if (!project)
+        return errorObject(QStringLiteral("No project opened"), QStringLiteral("no_project"));
+    RunEngine& engine = RunEngine::instance();
+    if (engine.isBusy()) {
+        return errorObject(QStringLiteral("Flow is running; stop it before reading node outputs"),
+                           QStringLiteral("engine_busy"));
+    }
+    QString loadError;
+    if (!ensureEngineLoaded(&loadError))
+        return errorObject(loadError, QStringLiteral("engine_load_failed"));
+
+    const QString nodeName = params.value("nodeName").toString();
+    NodeRef ref;
+    if (!resolveNodeRef(project, nodeName, &ref))
+        return errorObject(QString("Module not found: %1").arg(nodeName), QStringLiteral("node_not_found"));
+
+    const QMap<QString, RunEngine::ModuleRuntimeInfo> snapshot = engine.moduleRuntimeSnapshot();
+    const RunEngine::ModuleRuntimeInfo info = snapshot.value(ref.runtimeName);
+    const PortOutputsPayload payload = serializePortOutputs(engine.nodePortOutputs(ref.runtimeName));
+
+    QJsonObject result{{QStringLiteral("node"), ref.runtimeName},
+                       {QStringLiteral("instanceId"), ref.instanceId},
+                       {QStringLiteral("frameId"), static_cast<double>(engine.lastFrameId())},
+                       {QStringLiteral("outputs"), payload.outputs}};
+    if (!payload.unsupported.isEmpty()) {
+        QJsonArray unsupported;
+        for (const QString& port : payload.unsupported)
+            unsupported.append(port);
+        result.insert(QStringLiteral("unsupportedPorts"), unsupported);
+    }
+    if (!info.valid) {
+        result.insert(QStringLiteral("lastStatus"), QStringLiteral("unknown"));
+        result.insert(QStringLiteral("note"), QStringLiteral("node has no runtime output yet; run the flow first"));
+        return result;
+    }
+    QString status = QStringLiteral("success");
+    if (info.skipped)
+        status = QStringLiteral("skipped");
+    else if (!info.success)
+        status = QStringLiteral("failed");
+    result.insert(QStringLiteral("lastStatus"), status);
+    result.insert(QStringLiteral("elapsedMs"), info.elapsedMs);
+    result.insert(QStringLiteral("finishedAt"), info.finishedAt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")));
+    if (status == QStringLiteral("failed"))
+        result.insert(QStringLiteral("errorMessage"), info.errorMessage);
+    return result;
+}
+
+QJsonObject AgentActor::getExecutionLogs(const QJsonObject& params) {
+    const QString category = params.value("category").toString().trimmed();
+    const QString levelName = params.value("level").toString(QStringLiteral("debug")).trimmed().toLower();
+    const QString keyword = params.value("keyword").toString();
+    const int limit = qBound(1, params.value("limit").toInt(50), 200);
+
+    LogLevel minLevel = LogLevel::Debug;
+    if (levelName == QStringLiteral("info"))
+        minLevel = LogLevel::Info;
+    else if (levelName == QStringLiteral("warning"))
+        minLevel = LogLevel::Warning;
+    else if (levelName == QStringLiteral("error"))
+        minLevel = LogLevel::Error;
+    else if (levelName == QStringLiteral("success"))
+        minLevel = LogLevel::Success;
+
+    QList<LogEntry> matched;
+    const QList<LogEntry> all = Logger::instance().logs();
+    for (const LogEntry& entry : all) {
+        if (!category.isEmpty() && entry.category != category)
+            continue;
+        if (static_cast<int>(entry.level) < static_cast<int>(minLevel))
+            continue;
+        if (!keyword.isEmpty() && !entry.message.contains(keyword, Qt::CaseInsensitive))
+            continue;
+        matched.append(entry);
+    }
+
+    QJsonArray entries;
+    const int first = qMax(0, matched.size() - limit);
+    for (int i = first; i < matched.size(); ++i) {
+        entries.append(QJsonObject{
+            {QStringLiteral("time"), matched[i].timestamp.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"))},
+            {QStringLiteral("level"), logLevelName(matched[i].level)},
+            {QStringLiteral("category"), matched[i].category},
+            {QStringLiteral("message"), matched[i].message}});
+    }
+    return QJsonObject{{QStringLiteral("entries"), entries},
+                       {QStringLiteral("total"), matched.size()},
+                       {QStringLiteral("truncated"), matched.size() > entries.size()},
+                       {QStringLiteral("source"), QStringLiteral("Logger::memory")}};
+}
+
+QJsonObject AgentActor::tuneNodeAndVerify(const QJsonObject& params) {
+    Project* project = ProjectManager::instance().currentProject();
+    if (!project)
+        return QJsonObject{{"success", false}, {"error", "No project opened"}, {"code", "no_project"}};
+
+    const QString nodeName = params.value("nodeName").toString();
+    RunEngine& engine = RunEngine::instance();
+    if (engine.isBusy()) {
+        return QJsonObject{
+            {"success", false}, {"error", "Flow is running; stop it before tuning"}, {"code", "engine_busy"}};
+    }
+
+    QString loadError;
+    if (!ensureEngineLoaded(&loadError))
+        return QJsonObject{{"success", false}, {"error", loadError}, {"code", "engine_load_failed"}};
+
+    NodeRef ref;
+    if (!resolveNodeRef(project, nodeName, &ref)) {
+        return QJsonObject{
+            {"success", false}, {"error", QString("Module not found: %1").arg(nodeName)}, {"code", "node_not_found"}};
+    }
+
+    const QJsonValue parametersValue = params.value("parameters");
+    const QJsonObject patch = parametersValue.toObject();
+    if (!parametersValue.isObject() || patch.isEmpty() || patch.size() > 32)
+        return invalidParameter(QStringLiteral("'parameters' must be a non-empty object with 1..32 keys"), QString());
+
+    const QString runMode = params.value("runMode").toString(QStringLiteral("flow"));
+    if (runMode != QStringLiteral("flow") && runMode != QStringLiteral("node"))
+        return invalidParameter(QString("Invalid runMode: %1").arg(runMode), QString());
+    const int timeoutMs = qBound(1000, params.value("timeoutMs").toInt(60000), 300000);
+
+    const std::optional<ModuleInstance> instOpt = project->moduleById(ref.instanceId);
+    if (!instOpt) {
+        return QJsonObject{
+            {"success", false}, {"error", QString("Module not found: %1").arg(nodeName)}, {"code", "node_not_found"}};
+    }
+    std::unique_ptr<IModule> mod(PluginManager::instance().createModule(instOpt->moduleId));
+    if (!mod) {
+        return QJsonObject{{"success", false},
+                           {"error", QString("Cannot create module for validation: %1").arg(instOpt->moduleId)},
+                           {"code", "invalid_parameter"}};
+    }
+
+    // 预校验全部键：任一键失败 → 工程参数零修改
+    const QJsonObject currentParams = mergedParams(mod.get(), *instOpt);
+    QJsonObject normalized;
+    QJsonObject merged = currentParams;
+    for (auto it = patch.constBegin(); it != patch.constEnd(); ++it) {
+        const ParamNormalizeResult conversion = normalizeParamValue(mod.get(), *instOpt, it.key(), it.value());
+        if (!conversion.ok)
+            return invalidParameter(conversion.error, it.key());
+        normalized.insert(it.key(), conversion.value);
+        merged.insert(it.key(), conversion.value);
+        QString verr;
+        if (!mod->validateParams(merged, verr))
+            return invalidParameter(verr, it.key());
+    }
+
+    QJsonObject beforeValues;
+    QJsonObject afterValues;
+    for (auto it = normalized.constBegin(); it != normalized.constEnd(); ++it) {
+        beforeValues.insert(it.key(), scalarToString(currentParams.value(it.key())));
+        afterValues.insert(it.key(), scalarToString(merged.value(it.key())));
+    }
+
+    // 复用 set_module_params 的原子参数命令，保留同一撤销代际检查与批次宏语义。
+    const QJsonObject applied = setModuleParams(
+        QJsonObject{{QStringLiteral("instanceId"), ref.instanceId}, {QStringLiteral("values"), normalized}});
+    if (applied.contains(QStringLiteral("error")))
+        return applied;
+    m_engineProjectDirty = true;
+
+    QJsonObject result{{QStringLiteral("node"), ref.runtimeName}, {QStringLiteral("instanceId"), ref.instanceId},
+                       {QStringLiteral("runMode"), runMode},      {QStringLiteral("applied"), normalized.size()},
+                       {QStringLiteral("before"), beforeValues},  {QStringLiteral("after"), afterValues},
+                       {QStringLiteral("undoable"), true}};
+
+    if (runMode == QStringLiteral("node")) {
+        // 零副作用改参核对：不执行节点、不触发运行，返回上一帧输出
+        const PortOutputsPayload payload = serializePortOutputs(engine.nodePortOutputs(ref.runtimeName));
+        const RunEngine::ModuleRuntimeInfo info = engine.moduleRuntimeSnapshot().value(ref.runtimeName);
+        QString status = QStringLiteral("unknown");
+        if (info.valid)
+            status = info.skipped ? QStringLiteral("skipped")
+                                  : (info.success ? QStringLiteral("success") : QStringLiteral("failed"));
+        result.insert(QStringLiteral("success"), true);
+        result.insert(QStringLiteral("executed"), false);
+        result.insert(QStringLiteral("staleOutputs"), payload.outputs);
+        result.insert(QStringLiteral("lastStatus"), status);
+        result.insert(QStringLiteral("note"), QStringLiteral("runMode=node does not execute the flow; outputs are from "
+                                                             "the previous run. Use runMode=flow to verify."));
+        return result;
+    }
+
+    const auto tuneFailure = [&](const QString& code, const QString& error, const QString& failedModule) {
+        QJsonObject failure{
+            {"success", false},
+            {"code", code},
+            {"error", error},
+            {"node", ref.runtimeName},
+            {"runMode", runMode},
+            {"applied", normalized.size()},
+            {"parametersRolledBack", false},
+            {"note", QStringLiteral("Parameters were applied and kept; undo one step to roll back the whole patch.")},
+            {"before", beforeValues},
+            {"after", afterValues}};
+        if (!failedModule.isEmpty())
+            failure.insert(QStringLiteral("failedModule"), failedModule);
+        return failure;
+    };
+
+    const RunWaitResult run = runAndWait(QStringLiteral("once"), timeoutMs, true);
+    if (run.timedOut)
+        return tuneFailure(QStringLiteral("timeout"), QString("Flow did not finish within %1 ms").arg(timeoutMs),
+                           QString());
+    if (run.aborted)
+        return tuneFailure(QStringLiteral("cancelled"), QStringLiteral("Run aborted by user"), QString());
+    if (run.reentrant) {
+        return tuneFailure(QStringLiteral("reentrant_wait"),
+                           QStringLiteral("Another run wait is already active on this thread"), QString());
+    }
+    if (run.pausedAtBreakpoint) {
+        return tuneFailure(QStringLiteral("paused_at_breakpoint"),
+                           QStringLiteral("Flow paused at a breakpoint; continue or stop it from the UI"), QString());
+    }
+    if (!run.started)
+        return tuneFailure(QStringLiteral("run_failed"), run.error, run.failedModule);
+
+    const PortOutputsPayload payload = serializePortOutputs(engine.nodePortOutputs(ref.runtimeName));
+    const RunEngine::ModuleRuntimeInfo info = engine.moduleRuntimeSnapshot().value(ref.runtimeName);
+    QString status = QStringLiteral("unknown");
+    if (info.valid)
+        status = info.skipped ? QStringLiteral("skipped")
+                              : (info.success ? QStringLiteral("success") : QStringLiteral("failed"));
+    result.insert(QStringLiteral("success"), run.ok);
+    result.insert(QStringLiteral("elapsedMs"), run.elapsedMs);
+    result.insert(QStringLiteral("outputs"), payload.outputs);
+    result.insert(QStringLiteral("lastStatus"), status);
+    if (!run.ok) {
+        result.insert(QStringLiteral("code"), QStringLiteral("run_failed"));
+        result.insert(QStringLiteral("failedModule"), run.failedModule);
+        result.insert(QStringLiteral("errorMessage"), run.error);
+        result.insert(QStringLiteral("error"), run.error);
+        // 设计取舍：参数保留（不静默回滚），一次撤销可回滚整组；用显式字段告知模型
+        result.insert(QStringLiteral("parametersRolledBack"), false);
+        result.insert(QStringLiteral("note"),
+                      QStringLiteral("Parameters were applied and kept; undo one step to roll back the whole patch."));
+    }
+    return result;
+}
+
+QJsonObject AgentActor::captureViewportImage(const QJsonObject& params) {
+    Q_UNUSED(params)
+    QImage image;
+    QString source;
+    QString providerError;
+    if (m_viewportImageProvider) {
+        image = m_viewportImageProvider(&providerError);
+        if (!image.isNull())
+            source = QStringLiteral("viewport");
+    }
+    if (image.isNull()) {
+        const ImageData last = RunEngine::instance().lastOutput();
+        if (last.isValid()) {
+            image = last.toQImage();
+            source = QStringLiteral("last_output");
+        }
+    }
+    if (image.isNull()) {
+        return errorObject(providerError.isEmpty() ? QStringLiteral("No image available in the viewport")
+                                                   : providerError,
+                           QStringLiteral("no_image"));
+    }
+    const QString path = AgentToolImage::writeImage(image, QStringLiteral("capture_viewport_image"));
+    if (path.isEmpty())
+        return errorObject(QStringLiteral("Failed to write image: cannot save PNG"),
+                           QStringLiteral("image_write_failed"));
+    return QJsonObject{{QStringLiteral("imagePath"), path},
+                       {QStringLiteral("width"), image.width()},
+                       {QStringLiteral("height"), image.height()},
+                       {QStringLiteral("source"), source},
+                       {QStringLiteral("bytes"), static_cast<double>(QFileInfo(path).size())}};
+}
+
+QJsonObject AgentActor::exportNodeOutput(const QJsonObject& params) {
+    Project* project = ProjectManager::instance().currentProject();
+    if (!project)
+        return errorObject(QStringLiteral("No project opened"), QStringLiteral("no_project"));
+    RunEngine& engine = RunEngine::instance();
+    if (engine.isBusy()) {
+        return errorObject(QStringLiteral("Flow is running; stop it before exporting node output"),
+                           QStringLiteral("engine_busy"));
+    }
+    QString loadError;
+    if (!ensureEngineLoaded(&loadError))
+        return errorObject(loadError, QStringLiteral("engine_load_failed"));
+
+    const QString nodeName = params.value("nodeName").toString();
+    NodeRef ref;
+    if (!resolveNodeRef(project, nodeName, &ref))
+        return errorObject(QString("Module not found: %1").arg(nodeName), QStringLiteral("node_not_found"));
+
+    const QString format = params.value("format").toString(QStringLiteral("png")).toLower();
+    QImage image;
+    QString source = QStringLiteral("module_output");
+    const PortValueMap ports = engine.nodePortOutputs(ref.runtimeName);
+    const QVariant imageValue = ports.value(QStringLiteral("image"));
+    if (imageValue.userType() == qMetaTypeId<ImageData>()) {
+        const ImageData data = imageValue.value<ImageData>();
+        if (data.isValid())
+            image = data.toQImage();
+    }
+    if (image.isNull()) {
+        const ImageData moduleImage = engine.moduleOutput(ref.runtimeName);
+        if (moduleImage.isValid())
+            image = moduleImage.toQImage();
+    }
+    // R3（设计 §4.6）：本工具只接受节点运行输出，禁止回退到视口/上一帧——
+    // 回退会把"节点无图像"变成假成功，且与 capture_viewport_image 的职责混淆。
+    if (image.isNull())
+        return errorObject(QString("Node '%1' produced no image output").arg(ref.runtimeName),
+                           QStringLiteral("no_image_output"));
+
+    const QString path = AgentToolImage::writeImage(image, QStringLiteral("export_node_output"), format);
+    if (path.isEmpty())
+        return errorObject(QStringLiteral("Failed to write image"), QStringLiteral("image_write_failed"));
+    return QJsonObject{{QStringLiteral("imagePath"), path},
+                       {QStringLiteral("width"), image.width()},
+                       {QStringLiteral("height"), image.height()},
+                       {QStringLiteral("source"), source},
+                       {QStringLiteral("format"), format},
+                       {QStringLiteral("bytes"), static_cast<double>(QFileInfo(path).size())}};
+}
+
+} // namespace DeepLux

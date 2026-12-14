@@ -1,0 +1,742 @@
+#include "../ThemeManager.h"
+#include "../bridge/TerminalBridge.h"
+#include "../controllers/DataSourceDisplayController.h"
+#include "../controllers/FlowLayoutCoordinator.h"
+#include "../controllers/ProcessTreeController.h"
+#include "../dialogs/AgentSettingsDialog.h"
+#include "../dialogs/KnowledgeBaseDialog.h"
+#include "../dialogs/LoginDialog.h"
+#include "../dialogs/SamAnnotatorDialog.h"
+#include "../display/3d/Viewport3DContent.h"
+#include "../display/DisplayManager.h"
+#include "../display/ImageRefreshCoalescer.h"
+#include "../panels/DataSourcePanel.h"
+#include "../widgets/AgentActionLogWidget.h"
+#include "../widgets/AgentChatPanel.h"
+#include "../widgets/AppIconProvider.h"
+#include "../widgets/FlowCanvas.h"
+#include "../widgets/HImageWidget.h"
+#include "../widgets/LogCountBadge.h"
+#include "../widgets/ModuleInspectorPanel.h"
+#include "../widgets/PanelCornerOverlay.h"
+#include "../widgets/PluginDragPayload.h"
+#include "../widgets/TerminalWidget.h"
+#include "../widgets/ToolBox.h"
+#include "../widgets/TopArcDecoration.h"
+#include "../widgets/UiDelegates.h"
+#include "../widgets/ViewportWidget.h"
+#include "CameraSetView.h"
+#include "CommunicationSetView.h"
+#include "GlobalVarView.h"
+#include "MainWindow.h"
+#include "MainWindowInternal.h"
+#include "SplashScreen.h"
+#include "SystemParamView.h"
+#include "core/agent/AgentActor.h"
+#include "core/agent/AgentAuditLog.h"
+#include "core/agent/AgentController.h"
+#include "core/agent/AnnotationSessionExport.h"
+#include "core/agent/AnnotationSessionOpen.h"
+#include "core/agent/OpenAILLMClient.h"
+#include "core/agent/ToolSchema.h"
+#include "core/base/ModuleBase.h"
+#include "core/common/ConfigWidgetHelper.h"
+#include "core/common/Logger.h"
+#include "core/common/UserManager.h"
+#include "core/config/SystemConfig.h"
+#include "core/device/CameraManager.h"
+#include "core/display/DisplayData.h"
+#include "core/display/IDisplayPort.h"
+#include "core/engine/FlowExecutionService.h"
+#include "core/engine/RunEngine.h"
+#include "core/geometry/MeasurementData.h"
+#include "core/interface/IModule.h"
+#include "core/io/PlyLoader.h"
+#include "core/io/TiffLoader.h"
+#include "core/manager/ConfigManager.h"
+#include "core/manager/PluginManager.h"
+#include "core/manager/ProjectManager.h"
+#include "core/model/Annotation.h"
+#include "core/model/DataSource.h"
+#include "core/model/ImageData.h"
+#include "core/model/Project.h"
+#include "core/model/ProjectTreeSync.h"
+#include "core/platform/PathUtils.h"
+
+#include <Eigen/Geometry>
+#include <QAction>
+#include <QActionGroup>
+#include <QApplication>
+#include <QBrush>
+#include <QCheckBox>
+#include <QClipboard>
+#include <QCloseEvent>
+#include <QComboBox>
+#include <QCryptographicHash>
+#include <QCursor>
+#include <QDateTime>
+#include <QDebug>
+#include <QDesktopServices>
+#include <QDialog>
+#include <QDir>
+#include <QDockWidget>
+#include <QDoubleSpinBox>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QElapsedTimer>
+#include <QEvent>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFont>
+#include <QFormLayout>
+#include <QFrame>
+#include <QGroupBox>
+#include <QGuiApplication>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QIcon>
+#include <QInputDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonValue>
+#include <QKeyEvent>
+#include <QKeySequence>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QMimeData>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPixmap>
+#include <QPointer>
+#include <QPushButton>
+#include <QResizeEvent>
+#include <QScreen>
+#include <QScrollArea>
+#include <QSettings>
+#include <QShortcut>
+#include <QSizePolicy>
+#include <QSpinBox>
+#include <QSplitter>
+#include <QStandardItemModel>
+#include <QStandardPaths>
+#include <QStatusBar>
+#include <QStyle>
+#include <QSystemTrayIcon>
+#include <QTabBar>
+#include <QTabWidget>
+#include <QTableWidget>
+#include <QTextEdit>
+#include <QTextStream>
+#include <QThread>
+#include <QTimer>
+#include <QToolBar>
+#include <QToolButton>
+#include <QTreeWidget>
+#include <QTreeWidgetItem>
+#include <QUndoCommand>
+#include <QUrl>
+#include <QUuid>
+#include <QVBoxLayout>
+#include <QWidgetAction>
+#include <QtMath>
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <memory>
+
+namespace DeepLux {
+
+using namespace MainWindowDetail;
+
+void MainWindow::displayImage(const ImageData& image, const QString& label, const QString& moduleId, int delayMs) {
+    Q_UNUSED(label);
+    struct DisplayRequestScope {
+        QString* slot;
+        ~DisplayRequestScope() {
+            slot->clear();
+        }
+    } requestScope{&m_displayRequestModuleId};
+    m_displayRequestModuleId = moduleId;
+    // 如果 ImageData 元数据中包含 PointCloudData，走 3D 显示路径（不参与 2D 测量叠加绑定）
+    auto cloud = MeasurementData::pointCloud(image, nullptr);
+    if (cloud && !cloud->isEmpty()) {
+        m_displayingModuleId.clear();
+        m_displayingImage2D = false;
+        DisplayData data;
+        data.variant() = std::move(*cloud);
+        data.setTimestamp(QDateTime::currentMSecsSinceEpoch());
+        if (m_displayManager) {
+            const QImage preview = image.toQImage();
+            if (!preview.isNull())
+                m_displayManager->displayDualData(preview, data, delayMs);
+            else
+                m_displayManager->displayData(data, delayMs);
+            // delayMs > 0 时点云要到合并器渲染后才真正上屏，由 renderDisplayFrame 同步菜单。
+            if (delayMs <= 0)
+                updateRenderModeComboForViewports();
+        }
+        return;
+    }
+    // 设计 §7.4：移除额外的 toQImage() 空判断，避免与 DisplayManager 内部的转换重复。
+    if (!image.isValid()) {
+        m_displayingModuleId.clear();
+        m_displayingImage2D = false;
+        return;
+    }
+    m_displayingModuleId = moduleId;
+    m_displayingImage2D = true;
+    DisplayData data(image);
+    if (m_displayManager) {
+        m_displayManager->displayData(data, delayMs);
+        if (delayMs <= 0)
+            updateRenderModeComboForViewports();
+    }
+}
+
+void MainWindow::onNewSolution() {
+    if (!guiUserHasPermission(QStringLiteral("NewSolution"))) {
+        showGuiPermissionDenied(this, tr("新建方案"));
+        return;
+    }
+    if (rejectBusyFlowEdit(tr("切换工程")))
+        return;
+    qDebug() << "onNewSolution called";
+    Logger::instance().info(tr("新建方案"), "System");
+    TerminalBridge::instance().onGuiAction("create-project", "new_solution");
+    // 阶段1 §3 + 复审2 R2：未保存工程切换保护（保存后继续含另存为兑现/放弃后继续/取消）
+    ProjectManager::UnsavedPolicy policy;
+    if (!prepareUnsavedSwitch(this, tr("新建方案"), &policy))
+        return; // 取消另存为或保存失败：中止,当前工程保留
+    QString errorCode, errorMessage;
+    Project* proj = ProjectManager::instance().newProjectChecked(policy, &errorCode, &errorMessage);
+    if (proj) {
+        TerminalBridge::instance().onGuiAction("create-project-done", proj->name());
+        QMessageBox::information(this, tr("新建方案"), tr("方案「%1」已创建").arg(proj->name()));
+    } else if (errorCode == QLatin1String("SAVE_FAILED")) {
+        // 保存失败不继续，原工程保留
+        QMessageBox::critical(this, tr("新建方案"), errorMessage);
+        Logger::instance().error(errorMessage, "System");
+    }
+    // PROJECT_UNSAVED = 用户取消，静默保留当前工程
+}
+
+void MainWindow::onSolutionList() {
+    if (!guiUserHasPermission(QStringLiteral("SolutionList")) || !guiUserHasPermission(QStringLiteral("Open"))) {
+        showGuiPermissionDenied(this, tr("方案列表"));
+        return;
+    }
+    if (rejectBusyFlowEdit(tr("切换工程")))
+        return;
+    QStringList recent = ProjectManager::instance().recentProjects();
+    if (recent.isEmpty()) {
+        QMessageBox::information(this, tr("方案列表"), tr("没有最近的工程"));
+        return;
+    }
+
+    QStringList items;
+    for (const QString& path : recent) {
+        items.append(QFileInfo(path).fileName() + " - " + path);
+    }
+
+    bool ok = false;
+    const QString selected = QInputDialog::getItem(this, tr("方案列表"), tr("选择工程:"), items, 0, false, &ok);
+    if (!ok || selected.isEmpty()) {
+        return;
+    }
+
+    const int selectedIndex = items.indexOf(selected);
+    if (selectedIndex < 0 || selectedIndex >= recent.size()) {
+        return;
+    }
+
+    const QString path = recent.at(selectedIndex);
+    TerminalBridge::instance().onGuiAction("open-project", path);
+    // 阶段1 §3 + 复审2 R2：未保存工程切换保护（保存后继续含另存为兑现）
+    ProjectManager::UnsavedPolicy policy;
+    if (!prepareUnsavedSwitch(this, tr("方案列表"), &policy))
+        return; // 取消另存为或保存失败：中止,当前工程保留
+    QString errorCode, errorMessage;
+    Project* project = ProjectManager::instance().openProjectChecked(path, policy, &errorCode, &errorMessage);
+    if (!project) {
+        if (errorCode == QLatin1String("SAVE_FAILED"))
+            QMessageBox::critical(this, tr("方案列表"), errorMessage);
+        else if (errorCode != QLatin1String("PROJECT_UNSAVED")) // 用户取消则静默
+            QMessageBox::warning(this, tr("方案列表"), tr("无法打开工程：%1").arg(path));
+        Logger::instance().error(tr("无法打开最近工程：%1（%2）").arg(path, errorMessage), "System");
+        return;
+    }
+
+    TerminalBridge::instance().onGuiAction("open-project-done", path);
+    Logger::instance().info(tr("打开最近工程：%1").arg(path), "System");
+}
+
+void MainWindow::onOpenProject() {
+    if (!guiUserHasPermission(QStringLiteral("Open"))) {
+        showGuiPermissionDenied(this, tr("打开工程"));
+        return;
+    }
+    if (rejectBusyFlowEdit(tr("切换工程")))
+        return;
+    QString filePath = QFileDialog::getOpenFileName(this, tr("打开工程"), QString(), tr("工程文件 (*.dproj)"));
+    onOpenProjectPath(filePath);
+}
+
+void MainWindow::onOpenProjectPath(const QString& filePath) {
+    if (filePath.isEmpty())
+        return;
+    if (!guiUserHasPermission(QStringLiteral("Open"))) {
+        showGuiPermissionDenied(this, tr("打开工程"));
+        return;
+    }
+    if (rejectBusyFlowEdit(tr("切换工程")))
+        return;
+
+    TerminalBridge::instance().onGuiAction("open-project", filePath);
+    // 阶段1 §3 + 复审2 R2：未保存工程切换保护;打开失败时原工程保留（先验证后替换）
+    ProjectManager::UnsavedPolicy policy;
+    if (!prepareUnsavedSwitch(this, tr("打开工程"), &policy))
+        return; // 取消另存为或保存失败：中止,当前工程保留
+    QString errorCode, errorMessage;
+    if (!ProjectManager::instance().openProjectChecked(filePath, policy, &errorCode, &errorMessage) &&
+        errorCode == QLatin1String("SAVE_FAILED")) {
+        QMessageBox::critical(this, tr("打开工程"), errorMessage);
+    }
+}
+
+void MainWindow::onSaveProject() {
+    if (!guiUserHasPermission(QStringLiteral("Save"))) {
+        showGuiPermissionDenied(this, tr("保存工程"));
+        return;
+    }
+    if (!ProjectManager::instance().hasProject()) {
+        QMessageBox::warning(this, tr("保存工程"), tr("没有打开的工程"));
+        return;
+    }
+
+    QPointer<Project> proj = ProjectManager::instance().currentProject();
+    if (!proj) {
+        return;
+    }
+
+    QString filePath = proj->filePath();
+    if (filePath.isEmpty()) {
+        filePath = QFileDialog::getSaveFileName(this, tr("保存工程"), QString(), tr("工程文件 (*.dproj)"));
+        if (filePath.isEmpty()) {
+            return;
+        }
+        // 文件对话框嵌套事件循环返回后复检权限与工程一致性，防止悬空指针或跨工程误保存。
+        if (!proj || ProjectManager::instance().currentProject() != proj.data()) {
+            return;
+        }
+        if (!guiUserHasPermission(QStringLiteral("Save"))) {
+            showGuiPermissionDenied(this, tr("保存工程"));
+            return;
+        }
+        TerminalBridge::instance().onGuiAction("save-project", filePath);
+        ProjectManager::instance().saveAsProject(filePath);
+    } else {
+        TerminalBridge::instance().onGuiAction("save-project", filePath);
+        ProjectManager::instance().saveProject();
+    }
+    if (Project* current = ProjectManager::instance().currentProject()) {
+        updateProjectContext(current);
+    }
+}
+
+void MainWindow::onQuickMode() {
+    if (!guiUserHasPermission(QStringLiteral("QuickMode"))) {
+        showGuiPermissionDenied(this, tr("快捷模式"));
+        return;
+    }
+    // 快速模式：直接运行当前流程
+    executeFlowOnce();
+}
+
+void MainWindow::onQuickAnnotate() {
+    // Fix P1-9: 选择最近有焦点的视口，回退到第一个有图像的视口
+    ViewportWidget* targetVp = nullptr;
+    ViewportWidget* fallbackVp = nullptr;
+    for (ViewportWidget* vp : m_displayManager->allViewports()) {
+        if (!vp || !vp->imageWidget() || !vp->imageWidget()->hasImage())
+            continue;
+        if (!fallbackVp)
+            fallbackVp = vp;
+        // 优先选择有焦点的或之前交互过的视口
+        if (vp->hasFocus() || (vp->imageWidget() && vp->imageWidget()->hasFocus())) {
+            targetVp = vp;
+            break;
+        }
+    }
+    if (!targetVp)
+        targetVp = fallbackVp;
+
+    if (!targetVp || !targetVp->imageWidget()) {
+        Logger::instance().warning(tr("没有可用的视口图像，请先导入或采集图像"), "Annotation");
+        return;
+    }
+
+    if (!m_samAnnotatorDialog) {
+        m_samAnnotatorDialog = new SamAnnotatorDialog(this);
+        m_samAnnotatorDialog->setAttribute(Qt::WA_DeleteOnClose);
+        SamAnnotatorDialog* createdDialog = m_samAnnotatorDialog;
+        connect(createdDialog, &QDialog::finished, this, [this, createdDialog](int) {
+            if (m_samAnnotatorDialog == createdDialog)
+                m_samAnnotatorDialog.clear();
+        });
+    }
+
+    m_samAnnotatorDialog->applyTheme(m_isDarkTheme);
+    // Fix 1: 不传全局 m_lastImportedImagePath，始终使用当前视口图像快照
+    // 对话框会自动保存快照到临时文件供后端使用，避免处理旧文件
+    m_samAnnotatorDialog->attachToImageWidget(targetVp->imageWidget(), QString());
+    m_samAnnotatorDialog->show();
+    m_samAnnotatorDialog->raise();
+    m_samAnnotatorDialog->activateWindow();
+}
+
+void MainWindow::setUiRunningState(bool running, bool cycleMode) {
+    m_isRunning = running;
+    m_isCycleMode = running && cycleMode;
+    if (running) {
+        // 重新进入运行态即脱离暂停态，状态胶囊据此从「已暂停」切回「运行中」。
+        m_runStatePaused = false;
+    }
+    if (!running) {
+        updateBreakpointRunControls(false);
+    }
+    updateRunStateChip();
+    updateRunButtonStates();
+}
+
+void MainWindow::setStepMode(bool enabled) {
+    m_isStepMode = enabled;
+    updateRunButtonStates();
+}
+
+void MainWindow::updateRunButtonStates() {
+    auto setVisualState = [this](const QString& objectName, const QString& state) {
+        QToolButton* button = findChild<QToolButton*>(objectName);
+        if (!button || button->property("runState").toString() == state)
+            return;
+        button->setProperty("runState", state);
+        button->style()->unpolish(button);
+        button->style()->polish(button);
+    };
+    setVisualState(QStringLiteral("RunStepButton"),
+                   (m_isRunning && m_isStepMode) ? QStringLiteral("active") : QStringLiteral("idle"));
+    setVisualState(QStringLiteral("RunCycleButton"), m_isCycleMode ? QStringLiteral("active") : QStringLiteral("idle"));
+}
+
+void MainWindow::updateBreakpointRunControls(bool paused) {
+    if (QAction* action = findChild<QAction*>(QStringLiteral("RunOnceAction"))) {
+        action->setText(paused ? tr("继续") : tr("单次运行"));
+        action->setToolTip(paused ? tr("继续执行") : tr("单次运行"));
+    }
+    if (QToolButton* button = findChild<QToolButton*>(QStringLiteral("FlowRunButton"))) {
+        button->setText(paused ? tr("继续") : tr("运行"));
+        button->setToolTip(paused ? tr("继续执行") : tr("运行流程"));
+    }
+}
+
+void MainWindow::onRunOnce() {
+    RunEngine& engine = RunEngine::instance();
+    FlowExecutionService& service = FlowExecutionService::instance();
+    if (engine.isPausedAtBreakpoint() || service.state() == FlowExecutionService::State::Paused) {
+        const bool cycleMode = m_isCycleMode || service.currentJob() == FlowExecutionService::JobType::Cycle ||
+                               engine.runMode() == RunMode::RunCycle;
+        const QString permission = cycleMode ? QStringLiteral("RunCycle") : QStringLiteral("RunOnce");
+        if (!guiUserHasPermission(permission)) {
+            showGuiPermissionDenied(this, tr("继续运行"));
+            return;
+        }
+        updateBreakpointRunControls(false);
+        if (service.isActive())
+            service.continueRun();
+        else
+            engine.resume();
+        return;
+    }
+    // 活跃运行时该按钮仍承担停止操作；安全停止不受启动权限门限制。
+    if (m_isRunning) {
+        onStop();
+        return;
+    }
+    if (!guiUserHasPermission(QStringLiteral("RunOnce"))) {
+        showGuiPermissionDenied(this, tr("单次运行"));
+        return;
+    }
+    if (m_processTree->topLevelItemCount() == 0) {
+        if (m_processTimeLabel) {
+            m_processTimeLabel->setText(tr("总耗时：0 ms"));
+        }
+        Logger::instance().warning(tr("流程为空，无法运行"), "System");
+        return;
+    }
+    ++m_measurementPickContinuationGeneration;
+    setUiRunningState(true, false);
+    Logger::instance().info(tr("运行一次"), "System");
+    if (requestMeasurementInputForRun()) {
+        return;
+    }
+    executeFlowOnce();
+}
+
+void MainWindow::onRunCycle() {
+    RunEngine& engine = RunEngine::instance();
+    FlowExecutionService& service = FlowExecutionService::instance();
+    if (engine.isPausedAtBreakpoint() || service.state() == FlowExecutionService::State::Paused) {
+        const bool cycleMode = m_isCycleMode || service.currentJob() == FlowExecutionService::JobType::Cycle ||
+                               engine.runMode() == RunMode::RunCycle;
+        const QString permission = cycleMode ? QStringLiteral("RunCycle") : QStringLiteral("RunOnce");
+        if (!guiUserHasPermission(permission)) {
+            showGuiPermissionDenied(this, tr("继续运行"));
+            return;
+        }
+        updateBreakpointRunControls(false);
+        if (service.isActive())
+            service.continueRun();
+        else
+            engine.resume();
+        return;
+    }
+    if (!m_isRunning && !service.isActive()) {
+        if (!guiUserHasPermission(QStringLiteral("RunCycle"))) {
+            showGuiPermissionDenied(this, tr("循环运行"));
+            return;
+        }
+        if (m_processTree->topLevelItemCount() == 0) {
+            if (m_processTimeLabel) {
+                m_processTimeLabel->setText(tr("总耗时：0 ms"));
+            }
+            Logger::instance().warning(tr("流程为空，无法循环运行"), "System");
+            return;
+        }
+        ++m_measurementPickContinuationGeneration;
+        setUiRunningState(true, true);
+        Logger::instance().info(tr("循环运行"), "System");
+        const bool waitingForMeasurementPick = requestMeasurementInputForRun();
+        if (!syncModulesToRunEngine()) {
+            m_pendingMeasurementInputId.clear();
+            setUiRunningState(false, false);
+            Logger::instance().warning(tr("流程同步失败，无法循环运行"), "System");
+            return;
+        }
+        QString sessionId;
+        if (waitingForMeasurementPick) {
+            if (!RunEngine::instance().startCycle(&sessionId, 1, false, true, true)) {
+                m_pendingMeasurementInputId.clear();
+                setUiRunningState(false, false);
+                return;
+            }
+            m_pendingMeasurementCycleSessionId = sessionId;
+            return;
+        }
+        if (!startRunThroughService(true)) {
+            setUiRunningState(false, false);
+            return;
+        }
+    }
+}
+
+void MainWindow::onStepRun() {
+    FlowExecutionService& service = FlowExecutionService::instance();
+    // 后台执行（设计 §8.1）：单步异步后由 Service 拒绝非 Idle 的重入；
+    // 快速连点只保持按钮状态，不排队第二次单步。
+    if (m_isRunning || service.isActive()) {
+        return;
+    }
+    if (!guiUserHasPermission(QStringLiteral("RunOnce"))) {
+        showGuiPermissionDenied(this, tr("单步执行"));
+        return;
+    }
+    if (m_processTree->topLevelItemCount() == 0) {
+        if (m_processTimeLabel) {
+            m_processTimeLabel->setText(tr("总耗时：0 ms"));
+        }
+        Logger::instance().warning(tr("流程为空，无法单步执行"), "System");
+        return;
+    }
+    if (!syncModulesToRunEngine()) {
+        Logger::instance().warning(tr("流程同步失败，无法单步执行"), "System");
+        return;
+    }
+
+    ++m_measurementPickContinuationGeneration;
+    setUiRunningState(true, false);
+    setStepMode(true);
+    Logger::instance().info(tr("单步执行"), "System");
+    if (!service.stepOnce()) {
+        setUiRunningState(false, false);
+        setStepMode(false);
+        Logger::instance().warning(tr("单步请求被拒绝：后台已有 job"), "Run");
+    }
+}
+
+void MainWindow::onStop() {
+    endCropRegionPick();
+    ++m_measurementPickContinuationGeneration;
+    if (m_displayManager) {
+        for (ViewportWidget* viewport : m_displayManager->allViewports()) {
+            if (viewport && viewport->imageWidget())
+                viewport->imageWidget()->cancelPendingPointerInput();
+        }
+    }
+    clearPendingMeasurementPick();
+    setUiRunningState(false, false);
+    setStepMode(false);
+    // 后台执行（设计 §5.2/§8.1）：有 Service job 时走 job 级取消；否则回退引擎停止。
+    FlowExecutionService& service = FlowExecutionService::instance();
+    if (service.isActive()) {
+        service.stop();
+    } else {
+        RunEngine::instance().stop();
+    }
+    Logger::instance().info(tr("停止"), "System");
+}
+
+bool MainWindow::startRunThroughService(bool cycleMode) {
+    endCropRegionPick();
+    if (!syncModulesToRunEngine()) {
+        Logger::instance().warning(tr("流程同步失败，无法运行"), "Run");
+        return false;
+    }
+    // 后台执行（设计 §7.1/§7.5）：UI 是显示消费者，窗口可见时开启帧捕获（最小化/不可见关闭）。
+    updateDisplayCaptureForVisibility();
+    if (m_imageCoalescer) {
+        m_imageCoalescer->clearPending();
+    }
+    FlowExecutionService& service = FlowExecutionService::instance();
+    const bool started = cycleMode ? service.startCycle() : service.startSingle();
+    if (!started) {
+        Logger::instance().warning(tr("启动请求被拒绝：后台已有 job 或引擎忙"), "Run");
+        return false;
+    }
+    return true;
+}
+
+void MainWindow::finishRunUi() {
+    // 设计 §7.3：job 停止后不再接受迟到帧；待渲染帧在 jobFinished 前已 flush，这里清空残留。
+    if (m_imageCoalescer) {
+        m_imageCoalescer->clearPending();
+        m_imageCoalescer->clearExpectedIdentity();
+    }
+    setUiRunningState(false, false);
+    setStepMode(false);
+    updateBreakpointRunControls(false);
+    if (!m_closeWhenRunFinishes && displayCropSourceForEditing(m_selectedModuleId))
+        updateCropRegionOverlay();
+    if (m_closeWhenRunFinishes) {
+        // jobFinished 到达时 Service 已提交 Idle：此时重试关闭不会再次被 ignore。
+        m_closeWhenRunFinishes = false;
+        m_closeAwaitingServiceJob = false;
+        close();
+    }
+}
+
+void MainWindow::renderDisplayFrame(const DisplayFrame& frame) {
+    // 设计 §7.2/§7.3：合并器是唯一的大图刷新入口；叠加只读帧内快照，禁止回读实时 moduleOutput。
+    if (frame.runId != RunEngine::instance().lastRunId())
+        return;
+    const QString cropSourceId = cropSourceModuleIdForSelection();
+    if (!cropSourceId.isEmpty() && frame.moduleId != cropSourceId)
+        return;
+    struct DisplayRequestScope {
+        QString* slot;
+        ~DisplayRequestScope() {
+            slot->clear();
+        }
+    } requestScope{&m_displayRequestModuleId};
+    m_displayRequestModuleId = frame.moduleId;
+    m_latestDisplayFrame = frame;
+    m_hasDisplayFrame = true;
+    if (frame.hasImage() && m_displayManager) {
+        m_displayingModuleId = frame.moduleId;
+        m_displayingImage2D = true;
+        bool displayedDualData = false;
+        if (frame.hasSnapshot()) {
+            const QVariant pointCloudValue =
+                frame.moduleDataSnapshot.value(frame.moduleId).value(QString::fromLatin1(MeasurementKeys::PointCloud));
+            if (pointCloudValue.canConvert<PointCloudData>()) {
+                PointCloudData cloud = pointCloudValue.value<PointCloudData>();
+                if (!cloud.isEmpty()) {
+                    DisplayData cloudData;
+                    cloudData.variant() = std::move(cloud);
+                    m_displayManager->displayDualData(frame.image, cloudData, 0, /*preserveView=*/true);
+                    displayedDualData = true;
+                }
+            }
+        }
+        if (displayedDualData) {
+            if (frame.hasSnapshot())
+                updateMeasurementResultOnOverlay();
+            return;
+        }
+        // 后台/周期刷新保留用户缩放与 ROI（设计 §7.4）。
+        ImageData image(frame.image);
+        image.setCoordinateProvenance(frame.coordinateProvenance);
+        DisplayData display(image);
+        display.setViewportId(frame.viewportId);
+        m_displayManager->displayData(display, 0, /*preserveView=*/true);
+    }
+    // 同步显示（delayMs=0），此刻视口内容已是这一帧：菜单的可见项与视口里实际显示的点云一致。
+    updateRenderModeComboForViewports();
+    if (frame.hasSnapshot()) {
+        updateMeasurementResultOnOverlay();
+    } else {
+        // 中间帧无同轮快照：清除叠加，避免 A 帧图像搭配 B 轮结果（设计 §7.3）。
+        clearMeasurementOverlays();
+    }
+}
+
+void MainWindow::updateDisplayCaptureForVisibility() {
+    // 设计 §7.5：窗口不可见/最小化或没有显示消费者时关闭帧捕获，工作线程不做快照与合并调度。
+    RunEngine::instance().setDisplayCaptureEnabled(isVisible() && !isMinimized());
+}
+
+void MainWindow::executeFlowOnce() {
+    if (FlowExecutionService::instance().isActive())
+        return;
+    resetFlowRunPresentation();
+
+    // 如果没有模块，直接返回
+    if (m_processTreeController->topLevelItemCount() == 0) {
+        if (m_processTimeLabel) {
+            m_processTimeLabel->setText(tr("总耗时：0 ms"));
+        }
+        return;
+    }
+
+    // 通过后台服务执行，统一在启动入口同步工程。
+    if (!startRunThroughService(false))
+        setUiRunningState(false, false);
+}
+
+void MainWindow::resetFlowRunPresentation() {
+    // 清空之前的执行时间和所有高亮
+    m_moduleExecutionTimes.clear();
+    m_flowTotalTime = 0;
+    m_flowInput = ImageData();
+    m_currentExecutingIndex = 0;
+
+    // 清除选中状态和所有项目的高亮
+    m_processTreeController->clearSelection();
+    m_processTreeController->setCurrentItem(nullptr);
+    for (int i = 0; i < m_processTreeController->topLevelItemCount(); ++i) {
+        QTreeWidgetItem* item = m_processTreeController->topLevelItem(i);
+        const QString instanceId = item->data(0, Qt::UserRole + 1).toString();
+        if (m_dirtyModuleIds.contains(instanceId)) {
+            setProcessItemStatus(item, QStringLiteral("dirty"), tr("待运行"));
+        } else {
+            clearExecutionHighlight(item);
+            item->setText(1, QString());
+        }
+    }
+    m_currentExecutingItem = nullptr;
+}
+
+} // namespace DeepLux

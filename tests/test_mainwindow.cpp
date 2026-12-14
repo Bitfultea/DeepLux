@@ -854,6 +854,10 @@ private slots:
     void testG3VisibleGuiHeartbeatWhileWaitingForRun();
     void testRunningFlowRejectsModuleDeletion();
     void testFlowCanvasPortDragAddsProjectConnection();
+    void testConnectionReplacementConfirmReplacesExistingEdge();
+    void testConnectionReplacementCancelKeepsExistingEdge();
+    void testConnectionReplacementSameEdgeIsNoOp();
+    void testConnectionReplacementCycleRejectPreservesExistingEdge();
     void testInspectorRerunButtonRunsWholeFlow();
     void testStatusBarShowsRunDurationClockAndUserPlaceholder();
     void testConnectionChangeRebuildsExecutionTopology();
@@ -16525,6 +16529,243 @@ void TestMainWindow::testFlowCanvasPortDragAddsProjectConnection() {
     QCOMPARE(connection.fromPort, QStringLiteral("image_out"));
     QCOMPARE(connection.toModuleId, targetId);
     QCOMPARE(connection.toPort, QStringLiteral("image_in"));
+}
+
+namespace {
+// 把「从输出口拖到输入口」拆成 press+move 与 release 两段，
+// 以便在 release 触发占用模态框之前，安排好在嵌套事件循环里点击按钮。
+void dragPortPressMove(FlowCanvas* canvas, FlowNodeItem* from, const QString& fromPort, FlowNodeItem* to,
+                       const QString& toPort) {
+    QGraphicsSceneMouseEvent press(QEvent::GraphicsSceneMousePress);
+    press.setScenePos(from->scenePos() + from->outputPortPos(fromPort));
+    press.setButton(Qt::LeftButton);
+    press.setButtons(Qt::LeftButton);
+    canvas->scene()->sendEvent(from, &press);
+
+    QGraphicsSceneMouseEvent move(QEvent::GraphicsSceneMouseMove);
+    move.setScenePos(to->scenePos() + to->inputPortPos(toPort));
+    move.setButtons(Qt::LeftButton);
+    canvas->scene()->sendEvent(from, &move);
+}
+
+void dragPortRelease(FlowCanvas* canvas, FlowNodeItem* from, FlowNodeItem* to, const QString& toPort) {
+    QGraphicsSceneMouseEvent release(QEvent::GraphicsSceneMouseRelease);
+    release.setScenePos(to->scenePos() + to->inputPortPos(toPort));
+    release.setButton(Qt::LeftButton);
+    canvas->scene()->sendEvent(from, &release);
+}
+
+// 在 QMessageBox::exec 的嵌套循环中短间隔轮询点击指定按钮（忽略平台助记符 '&'，并设重试上限防死等）。
+void clickModalButtonSoon(const QString& text) {
+    auto* timer = new QTimer(qApp);
+    int attempts = 0;
+    QObject::connect(timer, &QTimer::timeout, qApp, [timer, text, attempts]() mutable {
+        if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+            for (QPushButton* btn : box->findChildren<QPushButton*>()) {
+                QString label = btn->text();
+                label.remove(QLatin1Char('&'));
+                if (label == text) {
+                    timer->stop();
+                    timer->deleteLater();
+                    btn->click();
+                    return;
+                }
+            }
+            box->reject();
+            timer->stop();
+            timer->deleteLater();
+            return;
+        }
+        if (++attempts >= 200) {
+            timer->stop();
+            timer->deleteLater();
+        }
+    });
+    timer->start(10);
+}
+} // namespace
+
+void TestMainWindow::testConnectionReplacementConfirmReplacesExistingEdge() {
+    MainWindow window;
+    Project* project = ProjectManager::instance().newProject();
+    QVERIFY(project != nullptr);
+    QCoreApplication::processEvents();
+
+    auto* canvas = window.findChild<FlowCanvas*>(QStringLiteral("FlowCanvas"));
+    QVERIFY(canvas != nullptr);
+    const QString srcA =
+        canvas->addNode(QStringLiteral("rep.srcA"), QStringLiteral("A"), QPointF(60, 60), QStringLiteral("rep-srcA"));
+    const QString srcB =
+        canvas->addNode(QStringLiteral("rep.srcB"), QStringLiteral("B"), QPointF(60, 220), QStringLiteral("rep-srcB"));
+    const QString tgt =
+        canvas->addNode(QStringLiteral("rep.tgt"), QStringLiteral("T"), QPointF(360, 140), QStringLiteral("rep-tgt"));
+    FlowNodeItem* nodeA = canvas->nodeItem(srcA);
+    FlowNodeItem* nodeB = canvas->nodeItem(srcB);
+    FlowNodeItem* nodeT = canvas->nodeItem(tgt);
+    QVERIFY(nodeA != nullptr && nodeB != nullptr && nodeT != nullptr);
+
+    PortSpec out;
+    out.id = QStringLiteral("image_out");
+    out.type = DataType::Any;
+    PortSpec in;
+    in.id = QStringLiteral("image_in");
+    in.type = DataType::Any;
+    in.multiple = false;
+    nodeA->setPortSpecs({}, {out});
+    nodeB->setPortSpecs({}, {out});
+    nodeT->setPortSpecs({in}, {});
+
+    // 第一次拖拽：A → T，建立初始连接。
+    dragPortPressMove(canvas, nodeA, QStringLiteral("image_out"), nodeT, QStringLiteral("image_in"));
+    dragPortRelease(canvas, nodeA, nodeT, QStringLiteral("image_in"));
+    QCOMPARE(project->connections().size(), 1);
+
+    // 第二次拖拽：B → T，目标输入被占用 → 模态框 → 点「替换现有连接」。
+    clickModalButtonSoon(QStringLiteral("替换现有连接"));
+    dragPortPressMove(canvas, nodeB, QStringLiteral("image_out"), nodeT, QStringLiteral("image_in"));
+    dragPortRelease(canvas, nodeB, nodeT, QStringLiteral("image_in"));
+
+    // 只剩 B → T；A → T 被移除；Project 与 Canvas 同步。
+    const auto conns = project->connections();
+    QCOMPARE(conns.size(), 1);
+    QCOMPARE(conns.first().fromModuleId, srcB);
+    QCOMPARE(conns.first().toModuleId, tgt);
+    QCOMPARE(canvas->m_connections.size(), 1);
+}
+
+void TestMainWindow::testConnectionReplacementCancelKeepsExistingEdge() {
+    MainWindow window;
+    Project* project = ProjectManager::instance().newProject();
+    QVERIFY(project != nullptr);
+    QCoreApplication::processEvents();
+
+    auto* canvas = window.findChild<FlowCanvas*>(QStringLiteral("FlowCanvas"));
+    QVERIFY(canvas != nullptr);
+    const QString srcA =
+        canvas->addNode(QStringLiteral("can.srcA"), QStringLiteral("A"), QPointF(60, 60), QStringLiteral("can-srcA"));
+    const QString srcB =
+        canvas->addNode(QStringLiteral("can.srcB"), QStringLiteral("B"), QPointF(60, 220), QStringLiteral("can-srcB"));
+    const QString tgt =
+        canvas->addNode(QStringLiteral("can.tgt"), QStringLiteral("T"), QPointF(360, 140), QStringLiteral("can-tgt"));
+    FlowNodeItem* nodeA = canvas->nodeItem(srcA);
+    FlowNodeItem* nodeB = canvas->nodeItem(srcB);
+    FlowNodeItem* nodeT = canvas->nodeItem(tgt);
+    QVERIFY(nodeA != nullptr && nodeB != nullptr && nodeT != nullptr);
+
+    PortSpec out;
+    out.id = QStringLiteral("image_out");
+    out.type = DataType::Any;
+    PortSpec in;
+    in.id = QStringLiteral("image_in");
+    in.type = DataType::Any;
+    in.multiple = false;
+    nodeA->setPortSpecs({}, {out});
+    nodeB->setPortSpecs({}, {out});
+    nodeT->setPortSpecs({in}, {});
+
+    dragPortPressMove(canvas, nodeA, QStringLiteral("image_out"), nodeT, QStringLiteral("image_in"));
+    dragPortRelease(canvas, nodeA, nodeT, QStringLiteral("image_in"));
+    QCOMPARE(project->connections().size(), 1);
+
+    // B → T：占用 → 模态框 → 点「取消」→ 不创建新连接，保留 A → T。
+    clickModalButtonSoon(QStringLiteral("取消"));
+    dragPortPressMove(canvas, nodeB, QStringLiteral("image_out"), nodeT, QStringLiteral("image_in"));
+    dragPortRelease(canvas, nodeB, nodeT, QStringLiteral("image_in"));
+
+    const auto conns = project->connections();
+    QCOMPARE(conns.size(), 1);
+    QCOMPARE(conns.first().fromModuleId, srcA);
+    QCOMPARE(conns.first().toModuleId, tgt);
+}
+
+void TestMainWindow::testConnectionReplacementSameEdgeIsNoOp() {
+    MainWindow window;
+    Project* project = ProjectManager::instance().newProject();
+    QVERIFY(project != nullptr);
+    QCoreApplication::processEvents();
+
+    auto* canvas = window.findChild<FlowCanvas*>(QStringLiteral("FlowCanvas"));
+    QVERIFY(canvas != nullptr);
+    const QString srcA =
+        canvas->addNode(QStringLiteral("same.srcA"), QStringLiteral("A"), QPointF(60, 60), QStringLiteral("same-srcA"));
+    const QString tgt =
+        canvas->addNode(QStringLiteral("same.tgt"), QStringLiteral("T"), QPointF(360, 140), QStringLiteral("same-tgt"));
+    FlowNodeItem* nodeA = canvas->nodeItem(srcA);
+    FlowNodeItem* nodeT = canvas->nodeItem(tgt);
+    QVERIFY(nodeA != nullptr && nodeT != nullptr);
+
+    PortSpec out;
+    out.id = QStringLiteral("image_out");
+    out.type = DataType::Any;
+    PortSpec in;
+    in.id = QStringLiteral("image_in");
+    in.type = DataType::Any;
+    in.multiple = false;
+    nodeA->setPortSpecs({}, {out});
+    nodeT->setPortSpecs({in}, {});
+
+    dragPortPressMove(canvas, nodeA, QStringLiteral("image_out"), nodeT, QStringLiteral("image_in"));
+    dragPortRelease(canvas, nodeA, nodeT, QStringLiteral("image_in"));
+    QCOMPARE(project->connections().size(), 1);
+
+    // 重复拖拽完全相同的 A.image_out -> T.image_in：不弹模态框、不删不增、不重复标脏。
+    QSignalSpy addedSpy(project, &Project::connectionAdded);
+    QSignalSpy removedSpy(project, &Project::connectionRemovedWithPorts);
+    dragPortPressMove(canvas, nodeA, QStringLiteral("image_out"), nodeT, QStringLiteral("image_in"));
+    dragPortRelease(canvas, nodeA, nodeT, QStringLiteral("image_in"));
+
+    QCOMPARE(addedSpy.count(), 0);
+    QCOMPARE(removedSpy.count(), 0);
+    QCOMPARE(project->connections().size(), 1);
+    QCOMPARE(canvas->m_connections.size(), 1);
+}
+
+void TestMainWindow::testConnectionReplacementCycleRejectPreservesExistingEdge() {
+    MainWindow window;
+    Project* project = ProjectManager::instance().newProject();
+    QVERIFY(project != nullptr);
+    QCoreApplication::processEvents();
+
+    auto* canvas = window.findChild<FlowCanvas*>(QStringLiteral("FlowCanvas"));
+    QVERIFY(canvas != nullptr);
+    const QString srcX =
+        canvas->addNode(QStringLiteral("cyc.srcX"), QStringLiteral("X"), QPointF(60, 60), QStringLiteral("cyc-srcX"));
+    const QString tgt =
+        canvas->addNode(QStringLiteral("cyc.tgt"), QStringLiteral("T"), QPointF(260, 140), QStringLiteral("cyc-tgt"));
+    const QString srcF =
+        canvas->addNode(QStringLiteral("cyc.srcF"), QStringLiteral("F"), QPointF(460, 220), QStringLiteral("cyc-srcF"));
+    FlowNodeItem* nodeX = canvas->nodeItem(srcX);
+    FlowNodeItem* nodeT = canvas->nodeItem(tgt);
+    FlowNodeItem* nodeF = canvas->nodeItem(srcF);
+    QVERIFY(nodeX != nullptr && nodeT != nullptr && nodeF != nullptr);
+
+    PortSpec out;
+    out.id = QStringLiteral("image_out");
+    out.type = DataType::Any;
+    PortSpec in;
+    in.id = QStringLiteral("image_in");
+    in.type = DataType::Any;
+    in.multiple = false;
+    nodeX->setPortSpecs({}, {out});
+    nodeT->setPortSpecs({in}, {out}); // T 既有输入（被 X 占用）又有输出（连到 F）
+    nodeF->setPortSpecs({in}, {});
+
+    // X → T（占用 T 的输入）。
+    dragPortPressMove(canvas, nodeX, QStringLiteral("image_out"), nodeT, QStringLiteral("image_in"));
+    dragPortRelease(canvas, nodeX, nodeT, QStringLiteral("image_in"));
+    // T → F（构造 T 到 F 的数据路径）。
+    dragPortPressMove(canvas, nodeT, QStringLiteral("image_out"), nodeF, QStringLiteral("image_in"));
+    dragPortRelease(canvas, nodeT, nodeF, QStringLiteral("image_in"));
+    QCOMPARE(project->connections().size(), 2);
+
+    // F → T：T 已能到达 F，新增会成环；且 T 输入已被 X 占用 → 应被拒绝，保留现有两条边。
+    dragPortPressMove(canvas, nodeF, QStringLiteral("image_out"), nodeT, QStringLiteral("image_in"));
+    dragPortRelease(canvas, nodeF, nodeT, QStringLiteral("image_in"));
+
+    const auto conns = project->connections();
+    QCOMPARE(conns.size(), 2); // 仍只有 X → T 和 T → F
+    for (const ModuleConnection& c : conns)
+        QVERIFY(!(c.fromModuleId == srcF && c.toModuleId == tgt)); // 没有 F → T
 }
 
 void TestMainWindow::testInspectorRerunButtonRunsWholeFlow() {
