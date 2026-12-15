@@ -260,6 +260,7 @@ void FlowCanvas::removeConnectionsForNode(const QString& nodeId) {
         if (conn->fromNodeId() == nodeId || conn->toNodeId() == nodeId) {
             const QString fromId = conn->fromNodeId();
             const QString toId = conn->toNodeId();
+            m_connectionKeys.remove(connectionKey(fromId, conn->fromPortId(), toId, conn->toPortId()));
             m_scene->removeItem(conn);
             m_connections.removeAt(i);
             delete conn;
@@ -306,13 +307,10 @@ void FlowCanvas::addConnection(const QString& fromNodeId, const QString& fromPor
         return;
     }
 
-    // 按完整 4 元组去重（允许同节点对不同端口的多连接）
+    // 按完整 4 元组去重（O(1) 哈希查找，允许同节点对不同端口的多连接）
     const QString key = connectionKey(fromNodeId, fromPortId, toNodeId, toPortId);
-    for (FlowConnectionItem* existing : m_connections) {
-        if (existing && connectionKey(existing->fromNodeId(), existing->fromPortId(), existing->toNodeId(),
-                                      existing->toPortId()) == key) {
-            return;
-        }
+    if (m_connectionKeys.contains(key)) {
+        return;
     }
 
     FlowNodeItem* fromItem = m_nodes[fromNodeId];
@@ -321,15 +319,17 @@ void FlowCanvas::addConnection(const QString& fromNodeId, const QString& fromPor
     FlowConnectionItem* conn = new FlowConnectionItem(fromItem, fromPortId, toItem, toPortId, edgeType);
     m_scene->addItem(conn);
     m_connections.append(conn);
+    m_connectionKeys.insert(key);
     // B5.1：计划应用后新增的连线也要继承同一份回边视觉，避免 loadFromProject 重建后丢失标记。
     conn->setLoopBackEdge(isLoopBackConnection(m_loopBackEdgeKeys, conn));
 
-    // 新连接可能让某 secondary 输出因“已连接”而变为可见，从而改变两端可见端口数。
-    // 先重算尺寸（端口位置随之变化），再刷新两端连线端点，避免错位。
-    fromItem->refreshAfterConnectionChange();
-    toItem->refreshAfterConnectionChange();
-    updateConnectionsForNode(fromNodeId);
-    updateConnectionsForNode(toNodeId);
+    // loadFromProject 批量建边结束后再统一重算端口几何与路径，避免 O(E^2)
+    if (!m_loadingProject) {
+        fromItem->refreshAfterConnectionChange();
+        toItem->refreshAfterConnectionChange();
+        updateConnectionsForNode(fromNodeId);
+        updateConnectionsForNode(toNodeId);
+    }
 
     if (!m_loadingProject && !m_syncingFromProject) {
         Project* project = ProjectManager::instance().currentProject();
@@ -359,6 +359,8 @@ void FlowCanvas::removeConnection(const QString& fromNodeId, const QString& from
         if (connectionKey(conn->fromNodeId(), conn->fromPortId(), conn->toNodeId(), conn->toPortId()) == key) {
             const QString matchedFromPort = conn->fromPortId();
             const QString matchedToPort = conn->toPortId();
+            m_connectionKeys.remove(
+                connectionKey(conn->fromNodeId(), matchedFromPort, conn->toNodeId(), matchedToPort));
             m_scene->removeItem(conn);
             m_connections.removeAt(i);
             delete conn;
@@ -404,6 +406,14 @@ void FlowCanvas::loadFromProject(Project* project) {
             QString toPort = conn.toPort.isEmpty() ? QStringLiteral("image") : conn.toPort;
             QString edgeType = resolveConnectionEdgeType(conn);
             addConnection(conn.fromModuleId, fromPort, conn.toModuleId, toPort, edgeType);
+        }
+        for (FlowNodeItem* node : m_nodes) {
+            if (node)
+                node->refreshAfterConnectionChange();
+        }
+        for (FlowConnectionItem* conn : m_connections) {
+            if (conn)
+                conn->updatePath();
         }
     }
 
@@ -555,6 +565,7 @@ void FlowCanvas::clearConnections() {
         }
     }
     m_connections.clear();
+    m_connectionKeys.clear();
     // 单独清空连线后，因已连接而强制展开的 secondary 输出应恢复收起并刷新几何。
     for (FlowNodeItem* node : m_nodes) {
         if (node)
@@ -841,6 +852,7 @@ void FlowNodeItem::setPortSpecs(const QList<PortSpec>& inputs, const QList<PortS
     prepareGeometryChange(); // P2-fix: 几何变更前通知场景
     m_inputPortSpecs = inputs;
     m_outputPortSpecs = outputs;
+    m_outputPortCacheDirty = true;
     recalcGeometry(); // 按可见端口数重算卡片宽高（收起时 secondary 不占位）
     update();
 }
@@ -960,25 +972,46 @@ bool FlowNodeItem::isOutputPortConnected(const QString& portId) const {
     return false;
 }
 
+void FlowNodeItem::ensureOutputPortCache() const {
+    if (!m_outputPortCacheDirty)
+        return;
+
+    QSet<QString> connectedPorts;
+    QGraphicsScene* sc = scene();
+    FlowCanvas* canvas = sc ? qobject_cast<FlowCanvas*>(sc->parent()) : nullptr;
+    if (canvas) {
+        for (FlowConnectionItem* conn : canvas->m_connections) {
+            if (conn && conn->fromNodeId() == m_nodeId)
+                connectedPorts.insert(conn->fromPortId());
+        }
+    }
+
+    QList<PortSpec> vis;
+    int unconnectedSec = 0;
+    for (const PortSpec& s : m_outputPortSpecs) {
+        const bool isSec = (s.role == PortRole::Secondary);
+        const bool connected = isSec && connectedPorts.contains(s.id);
+        if (!isSec || connected)
+            vis.append(s);
+        if (isSec && !connected)
+            ++unconnectedSec;
+    }
+    m_cachedVisibleOutputSpecs = std::move(vis);
+    m_cachedUnconnectedSecondaryCount = unconnectedSec;
+    if (canvas)
+        m_outputPortCacheDirty = false;
+}
+
 QList<PortSpec> FlowNodeItem::visibleOutputSpecs() const {
     if (m_resultsExpanded)
         return m_outputPortSpecs;
-    QList<PortSpec> vis;
-    for (const PortSpec& s : m_outputPortSpecs) {
-        // secondary 收起，除非它已有活跃连接（避免把现有连线孤立成不可见端口）。
-        if (s.role != PortRole::Secondary || isOutputPortConnected(s.id))
-            vis.append(s);
-    }
-    return vis;
+    ensureOutputPortCache();
+    return m_cachedVisibleOutputSpecs;
 }
 
 int FlowNodeItem::unconnectedSecondaryCount() const {
-    int n = 0;
-    for (const PortSpec& s : m_outputPortSpecs) {
-        if (s.role == PortRole::Secondary && !isOutputPortConnected(s.id))
-            ++n;
-    }
-    return n;
+    ensureOutputPortCache();
+    return m_cachedUnconnectedSecondaryCount;
 }
 
 int FlowNodeItem::collapsedSecondaryCount() const {
@@ -1019,6 +1052,7 @@ void FlowNodeItem::setResultsExpanded(bool expanded) {
         return;
     prepareGeometryChange(); // 宽高随展开状态变化
     m_resultsExpanded = expanded;
+    m_outputPortCacheDirty = true;
     recalcGeometry();
     update();
     // 切换后端口位置随尺寸变化，刷新本节点连线端点，避免错位。
@@ -1030,6 +1064,7 @@ void FlowNodeItem::setResultsExpanded(bool expanded) {
 
 void FlowNodeItem::refreshAfterConnectionChange() {
     // 连线增删后按当前连通性重算尺寸（已连接的 secondary 强制可见会改变可见端口数）。
+    m_outputPortCacheDirty = true;
     prepareGeometryChange();
     recalcGeometry();
     update();
@@ -1244,7 +1279,9 @@ void FlowNodeItem::paint(QPainter* painter, const QStyleOptionGraphicsItem* opti
 }
 
 QVariant FlowNodeItem::itemChange(GraphicsItemChange change, const QVariant& value) {
-    if (change == ItemPositionHasChanged) {
+    if (change == ItemSceneHasChanged) {
+        m_outputPortCacheDirty = true;
+    } else if (change == ItemPositionHasChanged) {
         QGraphicsScene* currentScene = scene();
         FlowCanvas* canvas = currentScene ? qobject_cast<FlowCanvas*>(currentScene->parent()) : nullptr;
         if (canvas) {

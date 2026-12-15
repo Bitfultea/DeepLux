@@ -962,6 +962,7 @@ private slots:
     void testDeletingLastFlowModuleClears3DViewport();
     void testOldAdvancedConfigDialogStillUsable();
     void testCropImageAdvancedConfigDialogGuardsInvalidEdit();
+    void testCropImageEmptyDefaultPromptsUserInputDuringFlowRun();
     void testNarrowWindowToolPanelRestored();
     void testNarrowWindowKeepsCanvasAndCollapsedInspectorReadable();
     void testInspectorManualCollapseResizesSplitter();
@@ -21276,6 +21277,105 @@ void TestMainWindow::testCropImageAdvancedConfigDialogGuardsInvalidEdit() {
     QCOMPARE(rects.size(), 1);
     QCOMPARE(rects[0].toArray()[0].toDouble(), 100.0);
     QCOMPARE(rects[0].toArray()[2].toDouble(), 50.0);
+}
+
+void TestMainWindow::testCropImageEmptyDefaultPromptsUserInputDuringFlowRun() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString imagePath = tempDir.filePath(QStringLiteral("crop_prompt_input.png"));
+    QImage sourceImage(320, 240, QImage::Format_RGB888);
+    sourceImage.fill(QColor(80, 120, 180));
+    QVERIFY(sourceImage.save(imagePath));
+
+    QVERIFY(PluginManager::instance().isPluginLoaded(QStringLiteral("GrabImage")) ||
+            PluginManager::instance().loadPlugin(QStringLiteral("GrabImage")));
+    QVERIFY(PluginManager::instance().isPluginLoaded(QStringLiteral("CropImage")) ||
+            PluginManager::instance().loadPlugin(QStringLiteral("CropImage")));
+
+    MainWindow window;
+    [[maybe_unused]] auto executionTeardown = waitForExecutionBeforeWindowDestruction();
+    window.resize(1280, 800);
+    window.show();
+    QCoreApplication::processEvents();
+
+    Project* project = ProjectManager::instance().newProject();
+    QVERIFY(project != nullptr);
+
+    auto addRuntimeModule = [&](const QString& id, const QString& pluginName, const QJsonObject& overrideParams) {
+        auto* module = qobject_cast<ModuleBase*>(PluginManager::instance().createModule(pluginName));
+        if (!module)
+            return false;
+        module->setInstanceName(id);
+        if (!overrideParams.isEmpty())
+            module->setParams(overrideParams);
+        if (!module->initialize()) {
+            delete module;
+            return false;
+        }
+        ModuleInstance instance;
+        instance.id = id;
+        instance.moduleId = pluginName;
+        instance.name = id;
+        instance.params = module->currentParams();
+        project->addModule(instance);
+        window.registerFlowModule(id, module);
+        return project->moduleById(id).has_value();
+    };
+
+    QVERIFY(addRuntimeModule(
+        QStringLiteral("Grab_Prompt"), QStringLiteral("GrabImage"),
+        QJsonObject{{QStringLiteral("grabSource"), QStringLiteral("File")}, {QStringLiteral("filePath"), imagePath}}));
+    // CropImage 使用默认参数：rectangles 必须为空数组，不再自带隐藏默认裁剪框
+    QVERIFY(addRuntimeModule(QStringLiteral("Crop_Prompt"), QStringLiteral("CropImage"), QJsonObject{}));
+    QVERIFY(project->moduleById(QStringLiteral("Crop_Prompt"))
+                ->params.value(QStringLiteral("rectangles"))
+                .toArray()
+                .isEmpty());
+
+    ModuleConnection edge;
+    edge.fromModuleId = QStringLiteral("Grab_Prompt");
+    edge.toModuleId = QStringLiteral("Crop_Prompt");
+    edge.fromPort = QStringLiteral("image");
+    edge.toPort = QStringLiteral("image");
+    edge.edgeType = QStringLiteral("data");
+    project->addConnection(edge);
+    QCoreApplication::processEvents();
+
+    auto* displayManager = window.findChild<DisplayManager*>();
+    QVERIFY(displayManager != nullptr);
+    ViewportWidget* viewport = displayManager->allViewports().first();
+    QVERIFY(viewport != nullptr);
+    QVERIFY(viewport->regionPolygons().isEmpty());
+
+    // 点击运行：先执行 GrabImage，遇到未配置裁剪框的 CropImage 自动暂停并开启视窗框选
+    QVERIFY(QMetaObject::invokeMethod(&window, "syncModulesToRunEngine", Qt::DirectConnection));
+    QVERIFY(QMetaObject::invokeMethod(&window, "onRunOnce", Qt::DirectConnection));
+    QTRY_VERIFY_WITH_TIMEOUT(
+        RunEngine::instance().isPaused() && RunEngine::instance().pauseReason() == PauseReason::UserInput, 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(viewport->regionSelectMode(), 2000);
+
+    HImageWidget* imageWidget = viewport->imageWidget();
+    QVERIFY(imageWidget != nullptr);
+    QVERIFY(imageWidget->hasImage());
+    QCOMPARE(imageWidget->currentImage().size(), QSize(320, 240));
+
+    // 用户在主视窗框选裁剪区域：写回 rectangles 并自动继续运行至结束
+    const QPoint dragStart = imageWidget->imageToWidget(QPointF(60.0, 50.0)).toPoint();
+    const QPoint dragEnd = imageWidget->imageToWidget(QPointF(220.0, 170.0)).toPoint();
+    QTest::mousePress(imageWidget, Qt::LeftButton, Qt::NoModifier, dragStart);
+    QMouseEvent dragMove(QEvent::MouseMove, QPointF(dragEnd), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(imageWidget, &dragMove);
+    QTest::mouseRelease(imageWidget, Qt::LeftButton, Qt::NoModifier, dragEnd);
+
+    QVERIFY(waitForServiceIdle());
+    QCoreApplication::processEvents();
+
+    QCOMPARE(
+        project->moduleById(QStringLiteral("Crop_Prompt"))->params.value(QStringLiteral("rectangles")).toArray().size(),
+        1);
+    const ImageData cropOut = RunEngine::instance().moduleOutput(QStringLiteral("Crop_Prompt"));
+    QVERIFY(cropOut.isValid());
+    QCOMPARE(cropOut.data(QStringLiteral("crop_count")).toDouble(), 1.0);
 }
 
 // 中: 回归测试 — 窄窗口后工具面板恢复

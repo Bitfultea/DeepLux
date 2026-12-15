@@ -70,10 +70,11 @@ enum class ExecutionOutcome { Completed, Paused, Stopped, Failed };
 /**
  * @brief 模块边界暂停原因（后台执行设计 §5.3）
  *
- * - None：未暂停；Breakpoint：内层断点命中；User：pauseForJob 的用户暂停请求。
+ * - None：未暂停；Breakpoint：内层断点命中；User：pauseForJob 的用户暂停请求；
+ *   UserInput：模块在执行前缺少必填交互输入（如 CropImage 未设置裁剪区域），暂停等待用户输入后继续。
  *   isPausedAtBreakpoint() 仍只在 Breakpoint 时为真；UI/Service 用 pauseReason() 决定提示。
  */
-enum class PauseReason { None, Breakpoint, User };
+enum class PauseReason { None, Breakpoint, User, UserInput };
 
 /**
  * @brief 运行结果
@@ -279,8 +280,14 @@ public:
     Q_INVOKABLE void resume();
     Q_INVOKABLE void stop();
     bool isPausedAtBreakpoint() const;
-    // 后台执行（设计 §5.3）：暂停原因（None/Breakpoint/User），UI/Service 用其决定提示。
+    // 后台执行（设计 §5.3）：暂停原因（None/Breakpoint/User/UserInput），UI/Service 用其决定提示。
     PauseReason pauseReason() const;
+    /// 开启后，遇到缺少必填交互输入参数的模块（如未配置裁剪框的 CropImage）时在模块边界暂停
+    /// 并发出 pauseHit(moduleId, PauseReason::UserInput)；CLI/Agent/无界面测试默认关闭，避免无人值守阻塞。
+    void setInteractiveInputPauseEnabled(bool enabled);
+    bool isInteractiveInputPauseEnabled() const;
+    /// 查询下一次单步执行即将运行的模块是否缺少必填交互输入。
+    bool nextStepModuleNeedsUserInput(QString* moduleName = nullptr) const;
 
     // 模块管理
     void addModule(ModuleBase* module);
@@ -555,6 +562,7 @@ private:
     bool m_externalJobCancelRequested = false;
     // 后台执行（设计 §5.3）：用户暂停请求（模块边界生效）。
     std::atomic_bool m_userPauseRequested{false};
+    std::atomic_bool m_interactiveInputPauseEnabled{false};
     // 后台执行（设计 §5.3）：暂停原因（None/Breakpoint/User），与暂停上下文同锁维护。
     PauseReason m_pauseReason = PauseReason::None;
     RunMode m_pauseRunMode = RunMode::RunOnce; // 暂停前模式，恢复时还原（P1-2 八轮）

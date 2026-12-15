@@ -3,7 +3,11 @@
 #include "common/Logger.h"
 #include "core/geometry/MeasurementData.h"
 
+#include <Eigen/Eigenvalues>
 #include <QWidget>
+#include <algorithm>
+#include <array>
+#include <cmath>
 
 #ifdef DEEPLUX_HAS_OPENCV
 #include <opencv2/opencv.hpp>
@@ -39,56 +43,44 @@ bool FreeformSurfacePlugin::process(const ImageData& input, ImageData& output) {
     m_surfaceRoughness = 0;
 
 #ifdef DEEPLUX_HAS_OPENCV
-    // 获取点云数据 - 优先使用 MeasurementData (PointCloudData)
-    std::vector<cv::Point3f> points;
+    // 优先通过 MeasurementData::pointCloudRef 零拷贝读取点云
+    std::vector<Eigen::Vector3d> fallbackPoints;
+    const std::vector<Eigen::Vector3d>* pointsPtr = nullptr;
 
     QString cloudError;
-    auto cloudData = MeasurementData::pointCloud(input, &cloudError);
+    const auto cloudData = MeasurementData::pointCloudRef(input, &cloudError);
     if (cloudData) {
-        for (const auto& pt : cloudData->points) {
-            points.push_back(
-                cv::Point3f(static_cast<float>(pt.x()), static_cast<float>(pt.y()), static_cast<float>(pt.z())));
-        }
+        pointsPtr = &cloudData->points;
     } else {
         QVariant pointsVar = input.data("point_cloud");
         if (pointsVar.isValid()) {
-            QList<QVariant> pointsList = pointsVar.toList();
+            const QList<QVariant> pointsList = pointsVar.toList();
+            fallbackPoints.reserve(static_cast<size_t>(pointsList.size()));
             for (const QVariant& v : pointsList) {
-                QList<QVariant> pt = v.toList();
+                const QList<QVariant> pt = v.toList();
                 if (pt.size() >= 3) {
-                    points.push_back(cv::Point3f(pt[0].toFloat(), pt[1].toFloat(), pt[2].toFloat()));
+                    fallbackPoints.emplace_back(pt[0].toDouble(), pt[1].toDouble(), pt[2].toDouble());
                 }
             }
         }
+        pointsPtr = &fallbackPoints;
     }
 
-    if (points.empty()) {
+    if (!pointsPtr || pointsPtr->empty()) {
         emit errorOccurred(tr("未提供点云数据"));
         return false;
     }
 
+    const std::vector<Eigen::Vector3d>& points = *pointsPtr;
     m_pointCount = static_cast<int>(points.size());
 
     if (points.size() >= 3) {
-        // 拟合平面 ax + by + cz + d = 0
-        cv::Vec4f planeCoeffs;
-        if (fitPlaneToPoints(points, planeCoeffs)) {
-            // 粗糙度：点到拟合平面的距离标准差
-            double sumSqDist = 0;
-            float a = planeCoeffs[0], b = planeCoeffs[1], c = planeCoeffs[2], d = planeCoeffs[3];
-            float normLen = sqrt(a * a + b * b + c * c);
-            if (normLen < 1e-10f) {
-                m_surfaceRoughness = 0;
-            } else {
-                for (const auto& p : points) {
-                    double dist = fabs(a * p.x + b * p.y + c * p.z + d) / normLen;
-                    sumSqDist += dist * dist;
-                }
-                m_surfaceRoughness = sqrt(sumSqDist / points.size());
-            }
-
-            // 表面积：将点投影到拟合平面，计算凸包面积
-            computeProjectedArea(points, planeCoeffs);
+        // 拟合平面 ax + by + cz + d = 0（O(N) 3x3 协方差特征分解，无 Nx3 大矩阵分配）
+        Eigen::Vector4d planeCoeffs;
+        double roughness = 0.0;
+        if (fitPlaneToPoints(points, planeCoeffs, &roughness)) {
+            m_surfaceRoughness = roughness;
+            computeProjectedArea(points, planeCoeffs.head<3>());
         } else {
             m_surfaceArea = 0;
             m_surfaceRoughness = 0;
@@ -113,102 +105,154 @@ bool FreeformSurfacePlugin::process(const ImageData& input, ImageData& output) {
 #endif
 }
 
-bool FreeformSurfacePlugin::fitPlaneToPoints(const std::vector<cv::Point3f>& points, cv::Vec4f& planeCoeffs) {
-#ifdef DEEPLUX_HAS_OPENCV
+bool FreeformSurfacePlugin::fitPlaneToPoints(const std::vector<Eigen::Vector3d>& points, Eigen::Vector4d& planeCoeffs,
+                                             double* outRoughness) {
     if (points.size() < 3)
         return false;
 
-    // 正确的 SVD 平面拟合：对中心化后的点做 SVD，最小奇异值对应的右奇异向量即为法向量
-    cv::Point3f centroid(0, 0, 0);
-    for (const auto& p : points) {
-        centroid.x += p.x;
-        centroid.y += p.y;
-        centroid.z += p.z;
+    Eigen::Vector3d centroid = Eigen::Vector3d::Zero();
+    for (const Eigen::Vector3d& p : points) {
+        centroid += p;
     }
-    float n = static_cast<float>(points.size());
-    centroid.x /= n;
-    centroid.y /= n;
-    centroid.z /= n;
+    const double n = static_cast<double>(points.size());
+    centroid /= n;
 
-    cv::Mat A(points.size(), 3, CV_32FC1);
-    for (size_t i = 0; i < points.size(); ++i) {
-        A.at<float>(i, 0) = points[i].x - centroid.x;
-        A.at<float>(i, 1) = points[i].y - centroid.y;
-        A.at<float>(i, 2) = points[i].z - centroid.z;
+    Eigen::Matrix3d cov = Eigen::Matrix3d::Zero();
+    for (const Eigen::Vector3d& p : points) {
+        const Eigen::Vector3d d = p - centroid;
+        cov.noalias() += d * d.transpose();
     }
 
-    cv::Mat w, u, vt;
-    cv::SVD::compute(A, w, u, vt, cv::SVD::MODIFY_A);
-
-    // 最后一行 vt 对应最小奇异值，即平面法向量
-    float a = vt.at<float>(2, 0);
-    float b = vt.at<float>(2, 1);
-    float c = vt.at<float>(2, 2);
-    float normLen = sqrt(a * a + b * b + c * c);
-    if (normLen < 1e-10f)
+    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver(cov);
+    if (solver.info() != Eigen::Success)
         return false;
 
-    planeCoeffs[0] = a / normLen;
-    planeCoeffs[1] = b / normLen;
-    planeCoeffs[2] = c / normLen;
-    planeCoeffs[3] = -(planeCoeffs[0] * centroid.x + planeCoeffs[1] * centroid.y + planeCoeffs[2] * centroid.z);
+    const Eigen::Vector3d normal = solver.eigenvectors().col(0);
+    const double normLen = normal.norm();
+    if (!normal.allFinite() || normLen < 1e-10)
+        return false;
 
+    const Eigen::Vector3d unitNormal = normal / normLen;
+    planeCoeffs.head<3>() = unitNormal;
+    planeCoeffs[3] = -unitNormal.dot(centroid);
+    if (outRoughness) {
+        *outRoughness = std::sqrt(std::max(0.0, solver.eigenvalues()[0]) / n);
+    }
     return true;
-#else
-    return false;
-#endif
 }
 
-void FreeformSurfacePlugin::computeProjectedArea(const std::vector<cv::Point3f>& points, const cv::Vec4f& planeCoeffs) {
+void FreeformSurfacePlugin::computeProjectedArea(const std::vector<Eigen::Vector3d>& points,
+                                                 const Eigen::Vector3d& normal) {
 #ifdef DEEPLUX_HAS_OPENCV
-    // 将点投影到拟合平面，然后在平面局部坐标系中计算 2D 凸包面积
-    float a = planeCoeffs[0], b = planeCoeffs[1], c = planeCoeffs[2];
-    float normLen = sqrt(a * a + b * b + c * c);
-    if (normLen < 1e-10f) {
+    const double normLen = normal.norm();
+    if (normLen < 1e-10 || points.size() < 3) {
         m_surfaceArea = 0;
         return;
     }
 
-    cv::Point3f normal(a, b, c);
-    // 选择一个不平行于法向量的参考向量来构造平面局部坐标系
-    cv::Point3f ref = (fabs(normal.x) < 0.9f) ? cv::Point3f(1, 0, 0) : cv::Point3f(0, 1, 0);
-    cv::Point3f uAxis = normal.cross(ref);
-    float uLen = sqrt(uAxis.x * uAxis.x + uAxis.y * uAxis.y + uAxis.z * uAxis.z);
-    if (uLen < 1e-10f) {
+    const Eigen::Vector3d unitNormal = normal / normLen;
+    const Eigen::Vector3d ref =
+        (std::abs(unitNormal.x()) < 0.9) ? Eigen::Vector3d(1.0, 0.0, 0.0) : Eigen::Vector3d(0.0, 1.0, 0.0);
+    Eigen::Vector3d uAxis = unitNormal.cross(ref);
+    const double uLen = uAxis.norm();
+    if (uLen < 1e-10) {
         m_surfaceArea = 0;
         return;
     }
-    uAxis.x /= uLen;
-    uAxis.y /= uLen;
-    uAxis.z /= uLen;
-
-    cv::Point3f vAxis = normal.cross(uAxis);
+    uAxis /= uLen;
+    const Eigen::Vector3d vAxis = unitNormal.cross(uAxis);
 
     std::vector<cv::Point2f> projected2D;
     projected2D.reserve(points.size());
-    for (const auto& p : points) {
-        float dx = p.x, dy = p.y, dz = p.z;
-        float u = dx * uAxis.x + dy * uAxis.y + dz * uAxis.z;
-        float v = dx * vAxis.x + dy * vAxis.y + dz * vAxis.z;
+    size_t minUIdx = 0;
+    size_t maxUIdx = 0;
+    size_t minVIdx = 0;
+    size_t maxVIdx = 0;
+    for (size_t i = 0; i < points.size(); ++i) {
+        const Eigen::Vector3d& p = points[i];
+        const float u = static_cast<float>(p.dot(uAxis));
+        const float v = static_cast<float>(p.dot(vAxis));
         projected2D.emplace_back(u, v);
+        if (u < projected2D[minUIdx].x)
+            minUIdx = i;
+        if (u > projected2D[maxUIdx].x)
+            maxUIdx = i;
+        if (v < projected2D[minVIdx].y)
+            minVIdx = i;
+        if (v > projected2D[maxVIdx].y)
+            maxVIdx = i;
+    }
+
+    // Akl-Toussaint 四极点四边形内点剔除：大点云仅保留四边形之外的点送入 convexHull
+    const std::vector<cv::Point2f>* hullInput = &projected2D;
+    std::vector<cv::Point2f> filtered2D;
+    if (projected2D.size() > 64) {
+        const std::array<cv::Point2f, 4> rawQuad{projected2D[minUIdx], projected2D[minVIdx], projected2D[maxUIdx],
+                                                 projected2D[maxVIdx]};
+        std::vector<cv::Point2f> quad;
+        quad.reserve(4);
+        for (const cv::Point2f& q : rawQuad) {
+            bool dup = false;
+            for (const cv::Point2f& existing : quad) {
+                if (std::abs(existing.x - q.x) <= 1e-7f && std::abs(existing.y - q.y) <= 1e-7f) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup)
+                quad.push_back(q);
+        }
+        if (quad.size() >= 3) {
+            bool strictlyConvex = true;
+            for (size_t e = 0; e < quad.size(); ++e) {
+                const cv::Point2f& a = quad[e];
+                const cv::Point2f& b = quad[(e + 1) % quad.size()];
+                const cv::Point2f& c = quad[(e + 2) % quad.size()];
+                const double cross =
+                    static_cast<double>(b.x - a.x) * (c.y - a.y) - static_cast<double>(b.y - a.y) * (c.x - a.x);
+                if (cross <= 1e-12) {
+                    strictlyConvex = false;
+                    break;
+                }
+            }
+            if (strictlyConvex) {
+                filtered2D.reserve(projected2D.size() / 4 + 16);
+                for (const cv::Point2f& p : projected2D) {
+                    bool inside = true;
+                    for (size_t e = 0; e < quad.size(); ++e) {
+                        const cv::Point2f& a = quad[e];
+                        const cv::Point2f& b = quad[(e + 1) % quad.size()];
+                        const double cross =
+                            static_cast<double>(b.x - a.x) * (p.y - a.y) - static_cast<double>(b.y - a.y) * (p.x - a.x);
+                        if (cross <= 0.0) {
+                            inside = false;
+                            break;
+                        }
+                    }
+                    if (!inside)
+                        filtered2D.push_back(p);
+                }
+                if (filtered2D.size() >= 3)
+                    hullInput = &filtered2D;
+            }
+        }
     }
 
     std::vector<int> hullIndices;
-    cv::convexHull(projected2D, hullIndices);
+    cv::convexHull(*hullInput, hullIndices);
     if (hullIndices.size() >= 3) {
-        // P0-2: 对"真实凸包点"计算面积，而非原始无序点集。
-        // 旧实现对 projected2D（随输入顺序）调 contourArea，面积随顺序漂移。
         std::vector<cv::Point2f> hullPoints;
         hullPoints.reserve(hullIndices.size());
         for (int idx : hullIndices) {
-            hullPoints.push_back(projected2D[idx]);
+            hullPoints.push_back((*hullInput)[static_cast<size_t>(idx)]);
         }
         m_surfaceArea = static_cast<float>(cv::contourArea(hullPoints));
     } else {
-        // 共线/退化：凸包不足 3 点，面积为 0
         m_surfaceArea = 0;
     }
 #else
+    Q_UNUSED(points);
+    Q_UNUSED(normal);
     m_surfaceArea = 0;
 #endif
 }

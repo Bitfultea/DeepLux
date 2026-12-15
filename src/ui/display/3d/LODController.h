@@ -16,10 +16,13 @@ public:
     static constexpr int MAX_LOD_LEVELS = 4;
 
     // 相机距离 / 点云包围盒对角线
-    static constexpr std::array<float, MAX_LOD_LEVELS> DEFAULT_DISTANCES = {1.0f, 2.0f, 4.0f, 8.0f};
+    static constexpr std::array<float, MAX_LOD_LEVELS> DEFAULT_DISTANCES = {1.0f, 2.5f, 5.0f, 9.0f};
 
     // 默认采样率
     static constexpr std::array<float, MAX_LOD_LEVELS> DEFAULT_SAMPLE_RATES = {1.0f, 0.5f, 0.25f, 0.125f};
+
+    // 默认点数预算（现代 OpenGL 静态 VBO 可流畅渲染 100 万点，避免常规扫描被过早抽稀）
+    static constexpr size_t DEFAULT_POINT_BUDGET = 1000000;
 
     LODController();
 
@@ -72,7 +75,7 @@ public:
 private:
     std::array<float, MAX_LOD_LEVELS> m_distanceThresholds = DEFAULT_DISTANCES;
     bool m_enabled = true;
-    size_t m_pointBudget = 100000; // 默认 10 万点
+    size_t m_pointBudget = DEFAULT_POINT_BUDGET;
 };
 
 } // namespace DeepLux

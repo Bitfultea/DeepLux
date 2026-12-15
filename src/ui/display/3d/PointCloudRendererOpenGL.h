@@ -55,6 +55,12 @@ public:
     bool isInteractionActive() const {
         return m_interactionActive;
     }
+    void setInteractionLODThreshold(size_t pointThreshold) {
+        m_interactionLODThreshold = pointThreshold;
+    }
+    size_t interactionLODThreshold() const {
+        return m_interactionLODThreshold;
+    }
     float heightMinimum() const {
         return m_zMin;
     }
@@ -116,7 +122,8 @@ private:
     bool m_lodEnabled = true;
     float m_currentDistance = 0.0f;
     bool m_interactionActive = false;
-    int m_interactionLODLevel = 2;
+    int m_interactionLODLevel = 1;
+    size_t m_interactionLODThreshold = LODController::DEFAULT_POINT_BUDGET;
 
     // 渲染参数
     float m_pointSize = 2.0f;
@@ -155,11 +162,20 @@ const char* const POINT_CLOUD_VERTEX_SHADER = R"(
     vec3 heightColor(float z) {
         float range = max(uZMax - uZMin, max(abs(uZMin), abs(uZMax)) * 0.000001);
         float t = clamp((z - uZMin) / max(range, 0.000001), 0.0, 1.0);
-        return vec3(
-            smoothstep(0.5, 1.0, t),
-            sin(t * 3.14159),
-            1.0 - t
-        );
+        // Turbo 感知均匀色表多项式近似（高对比度工业深度伪彩）
+        const vec4 kRedVec4 = vec4(0.13572138, 4.61539260, -42.66032258, 132.13108234);
+        const vec4 kGreenVec4 = vec4(0.09140261, 2.19418839, 4.84296658, -14.18503333);
+        const vec4 kBlueVec4 = vec4(0.10667330, 12.64194608, -60.58204836, 110.36276771);
+        const vec2 kRedVec2 = vec2(-152.94239396, 59.28637943);
+        const vec2 kGreenVec2 = vec2(4.27729857, 2.82956604);
+        const vec2 kBlueVec2 = vec2(-89.90310912, 27.34824973);
+        vec4 v4 = vec4(1.0, t, t * t, t * t * t);
+        vec2 v2 = v4.zw * v4.z;
+        return clamp(vec3(
+            dot(v4, kRedVec4) + dot(v2, kRedVec2),
+            dot(v4, kGreenVec4) + dot(v2, kGreenVec2),
+            dot(v4, kBlueVec4) + dot(v2, kBlueVec2)
+        ), 0.0, 1.0);
     }
 
     void main() {
@@ -194,6 +210,7 @@ const char* const POINT_CLOUD_FRAGMENT_SHADER = R"(
     varying vec3 vWorldPos;
 
     uniform int uColorMode;
+    uniform float uPointSize;
     uniform vec3 uLightPos;
     uniform vec3 uLightColor;
     uniform vec3 uViewPos;
@@ -203,27 +220,48 @@ const char* const POINT_CLOUD_FRAGMENT_SHADER = R"(
     uniform float uShininess;
 
     void main() {
+        // 点径较大时裁切为圆形点片并叠加轻微球面明暗，避免硬边方块颗粒感
+        float discShade = 1.0;
+        if (uPointSize > 2.0) {
+            vec2 pc = gl_PointCoord * 2.0 - 1.0;
+            float r2 = dot(pc, pc);
+            if (r2 > 1.0) {
+                discard;
+            }
+            discShade = mix(1.0, 1.0 - 0.14 * r2, smoothstep(2.0, 4.0, uPointSize));
+        }
+
         if (uColorMode != 5) {
-            gl_FragColor = vec4(vColor, 1.0);
+            gl_FragColor = vec4(vColor * discShade, 1.0);
             return;
         }
 
+        if (length(vNormal) < 0.01) {
+            gl_FragColor = vec4(vColor * discShade, 1.0);
+            return;
+        }
+
+        // vWorldPos / vNormal 位于视图空间，与视图空间 uViewPos/uLightPos 同坐标系；
+        // 双面法向翻转确保背面或未定向点云不会发黑。
+        vec3 viewDir = normalize(uViewPos - vWorldPos);
         vec3 normal = normalize(vNormal);
-        if (length(vNormal) < 0.01) { gl_FragColor = vec4(vColor, 1.0); return; }
+        if (dot(normal, viewDir) < 0.0) {
+            normal = -normal;
+        }
 
         vec3 lightDir = normalize(uLightPos - vWorldPos);
-        vec3 viewDir = normalize(uViewPos - vWorldPos);
+        vec3 fillDir = normalize(vec3(-0.6, -0.35, 0.7));
 
         vec3 ambient = uAmbient * uLightColor;
-
         float diff = max(dot(normal, lightDir), 0.0);
-        vec3 diffuse = uDiffuse * diff * uLightColor;
+        float fill = max(dot(normal, fillDir), 0.0) * 0.16;
+        vec3 diffuse = (uDiffuse * diff + fill) * uLightColor;
 
         vec3 halfwayDir = normalize(lightDir + viewDir);
         float spec = pow(max(dot(normal, halfwayDir), 0.0), uShininess);
         vec3 specular = uSpecular * spec * uLightColor;
 
-        vec3 result = (ambient + diffuse + specular) * vColor;
+        vec3 result = clamp((ambient + diffuse) * vColor + specular, 0.0, 1.0) * discShade;
         gl_FragColor = vec4(result, 1.0);
     }
 )";

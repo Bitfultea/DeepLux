@@ -11,6 +11,7 @@
 #include <QVariant>
 #include <functional>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace DeepLux {
@@ -68,15 +69,42 @@ public:
                                                                      const MeasurementPoint3D& secondStart,
                                                                      const MeasurementPoint3D& secondEnd);
 
+    class PointCloudRef {
+    public:
+        PointCloudRef() = default;
+        explicit PointCloudRef(QVariant holder) : m_holder(std::move(holder)) {}
+
+        explicit operator bool() const {
+            return m_holder.userType() == qMetaTypeId<PointCloudData>();
+        }
+        const PointCloudData* get() const {
+            return *this ? static_cast<const PointCloudData*>(m_holder.constData()) : nullptr;
+        }
+        const PointCloudData& operator*() const {
+            return *get();
+        }
+        const PointCloudData* operator->() const {
+            return get();
+        }
+
+    private:
+        QVariant m_holder;
+    };
+
+    static QVariant makePointCloudVariant(PointCloudData&& cloud);
     static void setPointCloud(ImageData& image, const PointCloudData& cloud);
+    static void setPointCloud(ImageData& image, PointCloudData&& cloud);
+    static bool hasPointCloud(const ImageData& image);
     static std::optional<PointCloudData> pointCloud(const ImageData& image, QString* error);
+    static PointCloudRef pointCloudRef(const QVariant& value, QString* error = nullptr);
+    static PointCloudRef pointCloudRef(const ImageData& image, QString* error = nullptr);
 
     // ===== 栅格点云与图像像素的对应关系（TIFF 等 2.5D 高度图） =====
     // 图像第 column 列、第 row 行的像素中心对应世界点 (originX + column·stepX,
     // originY + row·stepY)。只描述 XY 栅格，不携带高度。
     struct RasterGridFit {
-        int columns = 0; // 栅格列数（= 图像宽）
-        int rows = 0;    // 栅格行数（= 图像高）
+        int columns = 0;      // 栅格列数（= 图像宽）
+        int rows = 0;         // 栅格行数（= 图像高）
         double originX = 0.0; // 第 0 列的世界 x
         double originY = 0.0; // 第 0 行的世界 y
         double stepX = 0.0;   // 相邻列的世界间距（> 0）
@@ -108,8 +136,9 @@ public:
     // 把像素坐标多边形的边界贴到栅格表面：沿周长均匀采样，每个采样点取附近最近的实际格点
     // 作为折线顶点；采样点附近没有格点（无效像素）处断开。返回若干条世界坐标折线。
     static QList<std::vector<Eigen::Vector3d>> rasterBoundaryOnSurface(const PointCloudData& cloud,
-                                                                  const RasterGridFit& grid,
-                                                                  const QPolygonF& pixelPolygon, int boundarySamples);
+                                                                       const RasterGridFit& grid,
+                                                                       const QPolygonF& pixelPolygon,
+                                                                       int boundarySamples);
 };
 
 } // namespace DeepLux

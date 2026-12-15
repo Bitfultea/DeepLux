@@ -10,6 +10,7 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMetaType>
 #include <QPoint>
 #include <QPointer>
 #include <QSize>
@@ -38,26 +39,23 @@ bool isCropModeValue(const QString& value) {
     return value == QLatin1String(kModeAuto) || value == QLatin1String(kMode2D) || value == QLatin1String(kMode3D);
 }
 
-// 取裁剪框 [x0,x0+w) × [y0,y0+h) 内的栅格点；世界坐标原样保留，图像原点偏移由
-// 坐标溯源表达，下游（如平面拟合）得到的仍是同一世界坐标系下的结果。
-PointCloudData rasterPointsInCrop(const PointCloudData& cloud, const std::vector<int>& pointColumns,
-                                  const std::vector<int>& pointRows, int x0, int y0, int w, int h) {
-    PointCloudData subCloud;
-    for (size_t i = 0; i < cloud.points.size(); ++i) {
-        const int column = pointColumns[i];
-        const int row = pointRows[i];
-        if (column >= x0 && column < x0 + w && row >= y0 && row < y0 + h) {
-            subCloud.points.push_back(cloud.points[i]);
-        }
-    }
-    return subCloud;
-}
+struct CropRectSpec {
+    double cx = 0.0;
+    double cy = 0.0;
+    double l1 = 0.0;
+    double l2 = 0.0;
+    double deg = 0.0;
+    int x0 = 0;
+    int y0 = 0;
+    int w = 0;
+    int h = 0;
+    bool valid = false;
+};
 } // namespace
 
 CropImagePlugin::CropImagePlugin(QObject* parent) : ModuleBase(parent) {
-    QJsonArray rects;
-    rects.append(QJsonArray{320.0, 240.0, 100.0, 100.0, 0.0}); // [[cx,cy,l1,l2,deg]]（单层嵌套）
-    m_defaultParams = QJsonObject{{"rectangles", rects}, {"outputFirstAsImage", true}, {"mode", kModeAuto}};
+    // 默认不预置裁剪框，避免未配置时在无关尺寸图像上错误裁剪；执行前需由用户框选或配置。
+    m_defaultParams = QJsonObject{{"rectangles", QJsonArray{}}, {"outputFirstAsImage", true}, {"mode", kModeAuto}};
     m_params = m_defaultParams;
 }
 
@@ -96,8 +94,8 @@ bool CropImagePlugin::doValidateParams(const QJsonObject& params, QString& error
         return false;
     }
     const QJsonArray rects = rectsVal.toArray();
-    if (rects.isEmpty() || rects.size() > kMaxRects) {
-        error = tr("rectangles 数量必须为[1,%1]").arg(kMaxRects);
+    if (rects.size() > kMaxRects) {
+        error = tr("rectangles 数量必须为[0,%1]").arg(kMaxRects);
         return false;
     }
     for (int i = 0; i < rects.size(); ++i) {
@@ -138,59 +136,65 @@ bool CropImagePlugin::doValidateParams(const QJsonObject& params, QString& error
 }
 
 bool CropImagePlugin::process(const ImageData& input, ImageData& output) {
-    output = input;
     const QJsonObject params = currentParams();
     QString perr;
     if (!doValidateParams(params, perr)) {
+        output = input;
         emit errorOccurred(perr);
         return false;
     }
     const QJsonArray rects = params["rectangles"].toArray();
+    if (rects.isEmpty()) {
+        output = input;
+        emit errorOccurred(tr("未设置裁剪区域，请先在主视窗框选或添加至少一个裁剪矩形"));
+        return false;
+    }
     const bool outputFirst = params["outputFirstAsImage"].toBool();
 
 #ifdef DEEPLUX_HAS_OPENCV
     cv::Mat src = input.toMat();
     if (src.empty()) {
+        output = input;
         emit errorOccurred(tr("输入图像为空"));
         return false;
     }
 
-    // 逐旋转矩形：解析包围盒（|ux|+|vx| 半宽）→ 四舍五入半开区间 → 与图像求交
-    QVariantList cropRows;
-    cv::Mat firstCrop;
-    QPoint firstCropOrigin;
-    PointCloudData firstCropCloud;
-    bool cropCloud = false;
-    std::vector<int> pointColumns;
-    std::vector<int> pointRows;
-
-    // 2.5D 栅格输入（TIFF 高度图）：图像与点云必须同裁同留，任何情况下都不把
-    // "裁剪后的图像 + 未裁剪的整幅点云" 传给下游。
+    // 2.5D 栅格输入（TIFF 高度图）：零拷贝只读访问输入点云，避免整幅百万点云在裁剪前被深拷贝。
+    // 图像与点云必须同裁同留，任何情况下都不把 "裁剪后的图像 + 未裁剪的整幅点云" 传给下游。
     const QString resolvedMode = params.contains(QLatin1String("mode")) ? params[QLatin1String("mode")].toString()
                                                                         : QString::fromLatin1(kModeAuto);
-    const std::optional<PointCloudData> cloud = MeasurementData::pointCloud(input, nullptr);
+    const QString pointCloudKey = QString::fromLatin1(MeasurementKeys::PointCloud);
+    const QVariant cloudVar = input.data(pointCloudKey);
+    std::optional<PointCloudData> convertedCloud;
+    const PointCloudData* cloud = nullptr;
+    if (cloudVar.isValid()) {
+        if (cloudVar.userType() == qMetaTypeId<PointCloudData>()) {
+            cloud = static_cast<const PointCloudData*>(cloudVar.constData());
+        } else if (cloudVar.canConvert<PointCloudData>()) {
+            convertedCloud = cloudVar.value<PointCloudData>();
+            cloud = &(*convertedCloud);
+        }
+    }
     if (!cloud && resolvedMode == QLatin1String(kMode3D)) {
+        output = input;
         emit errorOccurred(tr("mode=3d 需要输入携带与图像一一对应的栅格点云（如 TIFF 高度图），"
                               "当前输入只有图像；请改用 auto 或 2d"));
         return false;
     }
+
+    std::optional<MeasurementData::RasterGridFit> grid;
+    bool cropCloud = false;
     if (cloud) {
-        const std::optional<MeasurementData::RasterGridFit> grid =
-            MeasurementData::fitRasterGrid(*cloud, QSize(src.cols, src.rows));
+        grid = MeasurementData::fitRasterGrid(*cloud, QSize(src.cols, src.rows));
         if (!grid &&
             (resolvedMode == QLatin1String(kMode3D) || (resolvedMode == QLatin1String(kModeAuto) && outputFirst))) {
+            output = input;
             emit errorOccurred(tr("输入携带点云，但点云与图像不是一一对应的栅格（每个像素中心各有一个有效点），"
                                   "无法同步裁剪；如只需裁剪图像，请将 mode 设为 2d"));
             return false;
         }
         cropCloud = grid.has_value() && resolvedMode != QLatin1String(kMode2D);
-        if (cropCloud) {
-            pointColumns.assign(cloud->points.size(), -1);
-            pointRows.assign(cloud->points.size(), -1);
-            for (size_t i = 0; i < cloud->points.size(); ++i) {
-                grid->index(cloud->points[i].x(), cloud->points[i].y(), &pointColumns[i], &pointRows[i]);
-            }
-        } else {
+        if (!cropCloud) {
             Logger::instance().warning(
                 tr("图像裁剪: 输入点云未随裁剪输出（mode=%1，%2）")
                     .arg(resolvedMode, grid.has_value() ? tr("已按 2d 模式处理") : tr("点云与图像不是一一对应的栅格")),
@@ -198,97 +202,187 @@ bool CropImagePlugin::process(const ImageData& input, ImageData& output) {
         }
     }
 
-    int cropCount = 0;
+    // 预解析全部旋转矩形的包含式包围盒（|ux|+|vx| 半宽；下界 floor、上界 ceil）
+    std::vector<CropRectSpec> specs;
+    specs.reserve(static_cast<size_t>(rects.size()));
+    std::vector<size_t> validSpecIndices;
+    validSpecIndices.reserve(static_cast<size_t>(rects.size()));
     for (int i = 0; i < rects.size(); ++i) {
         const QJsonArray r = rects[i].toArray();
-        const double cx = r[0].toDouble();
-        const double cy = r[1].toDouble();
-        const double l1 = r[2].toDouble();
-        const double l2 = r[3].toDouble();
-        const double deg = r[4].toDouble();
-        const double theta = deg * M_PI / 180.0;
+        CropRectSpec spec;
+        spec.cx = r[0].toDouble();
+        spec.cy = r[1].toDouble();
+        spec.l1 = r[2].toDouble();
+        spec.l2 = r[3].toDouble();
+        spec.deg = r[4].toDouble();
+        const double theta = spec.deg * M_PI / 180.0;
         // 阶7 批4复核三轮（P1-3）：l1/l2 为半长——与冻结契约的旧版 HALCON
-        // GenRectangle2 Length1/Length2 口径一致（旧仓库 Yolo 即 Length1=Width/2
-        // 直接传入），不再除以二把输入误解为整边长
-        const double halfUx = std::abs(std::cos(theta)) * l1;
-        const double halfUy = std::abs(std::sin(theta)) * l1;
-        const double halfVx = std::abs(std::sin(theta)) * l2;
-        const double halfVy = std::abs(std::cos(theta)) * l2;
-        // 阶7 批4复核（P1-3）：包含式包围盒——下界 floor、上界 ceil。qRound 会把
-        // 分数边界向内舍入（遗漏边缘像素），小尺寸/分数中心矩形甚至得到零宽零高
-        const int x0 = qMax(0, static_cast<int>(std::floor(cx - halfUx - halfVx)));
-        const int y0 = qMax(0, static_cast<int>(std::floor(cy - halfUy - halfVy)));
-        const int x1 = qMin(src.cols, static_cast<int>(std::ceil(cx + halfUx + halfVx)));
-        const int y1 = qMin(src.rows, static_cast<int>(std::ceil(cy + halfUy + halfVy)));
-        const int w = x1 - x0;
-        const int h = y1 - y0;
-        const bool valid = (w > 0 && h > 0);
+        // GenRectangle2 Length1/Length2 口径一致
+        const double halfUx = std::abs(std::cos(theta)) * spec.l1;
+        const double halfUy = std::abs(std::sin(theta)) * spec.l1;
+        const double halfVx = std::abs(std::sin(theta)) * spec.l2;
+        const double halfVy = std::abs(std::cos(theta)) * spec.l2;
+        spec.x0 = qMax(0, static_cast<int>(std::floor(spec.cx - halfUx - halfVx)));
+        spec.y0 = qMax(0, static_cast<int>(std::floor(spec.cy - halfUy - halfVy)));
+        const int x1 = qMin(src.cols, static_cast<int>(std::ceil(spec.cx + halfUx + halfVx)));
+        const int y1 = qMin(src.rows, static_cast<int>(std::ceil(spec.cy + halfUy + halfVy)));
+        spec.w = x1 - spec.x0;
+        spec.h = y1 - spec.y0;
+        spec.valid = (spec.w > 0 && spec.h > 0);
+        if (spec.valid) {
+            validSpecIndices.push_back(static_cast<size_t>(i));
+        }
+        specs.push_back(spec);
+    }
 
+    if (validSpecIndices.empty()) {
+        output = input;
+        emit errorOccurred(tr("所有裁剪矩形与图像无交集（%1 个矩形全部无效）").arg(rects.size()));
+        return false;
+    }
+
+    // 单遍遍历点云直接分流并预分配各有效裁剪框的子点云（省去 pointColumns/pointRows 辅助数组与多次遍历）
+    std::vector<PointCloudData> croppedClouds;
+    if (cropCloud && cloud && grid) {
+        croppedClouds.resize(specs.size());
+        for (size_t idx : validSpecIndices) {
+            const CropRectSpec& spec = specs[idx];
+            const size_t estimated =
+                std::min(cloud->points.size(), static_cast<size_t>(spec.w) * static_cast<size_t>(spec.h));
+            croppedClouds[idx].points.reserve(estimated);
+        }
+        const double originX = grid->originX;
+        const double originY = grid->originY;
+        const double invStepX = 1.0 / grid->stepX;
+        const double invStepY = 1.0 / grid->stepY;
+        const int gridCols = grid->columns;
+        const int gridRows = grid->rows;
+        if (validSpecIndices.size() == 1) {
+            const size_t onlyIdx = validSpecIndices.front();
+            const CropRectSpec& spec = specs[onlyIdx];
+            const int x0 = spec.x0;
+            const int x1 = spec.x0 + spec.w;
+            const int y0 = spec.y0;
+            const int y1 = spec.y0 + spec.h;
+            auto& dstPoints = croppedClouds[onlyIdx].points;
+            for (const Eigen::Vector3d& pt : cloud->points) {
+                const double x = pt.x();
+                const double y = pt.y();
+                if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(pt.z()))
+                    continue;
+                const int col = static_cast<int>(std::round((x - originX) * invStepX));
+                if (col < x0 || col >= x1 || col < 0 || col >= gridCols)
+                    continue;
+                const int row = static_cast<int>(std::round((y - originY) * invStepY));
+                if (row < y0 || row >= y1 || row < 0 || row >= gridRows)
+                    continue;
+                dstPoints.push_back(pt);
+            }
+        } else {
+            for (const Eigen::Vector3d& pt : cloud->points) {
+                const double x = pt.x();
+                const double y = pt.y();
+                if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(pt.z()))
+                    continue;
+                const int col = static_cast<int>(std::round((x - originX) * invStepX));
+                if (col < 0 || col >= gridCols)
+                    continue;
+                const int row = static_cast<int>(std::round((y - originY) * invStepY));
+                if (row < 0 || row >= gridRows)
+                    continue;
+                for (size_t idx : validSpecIndices) {
+                    const CropRectSpec& spec = specs[idx];
+                    if (col >= spec.x0 && col < spec.x0 + spec.w && row >= spec.y0 && row < spec.y0 + spec.h) {
+                        croppedClouds[idx].points.push_back(pt);
+                    }
+                }
+            }
+        }
+    }
+
+    QVariantList cropRows;
+    cropRows.reserve(static_cast<int>(specs.size()));
+    cv::Mat firstCrop;
+    QPoint firstCropOrigin;
+    QVariant firstCropCloudVariant;
+    const bool inputHasProvenance = input.hasCoordinateProvenance();
+    const ImageCoordinateProvenance inputProvenance =
+        inputHasProvenance ? input.coordinateProvenance() : ImageCoordinateProvenance();
+
+    int cropCount = 0;
+    for (size_t i = 0; i < specs.size(); ++i) {
+        const CropRectSpec& spec = specs[i];
         QVariantMap row;
-        row.insert(QStringLiteral("index"), i);
-        row.insert(QStringLiteral("valid"), valid);
-        row.insert(QStringLiteral("center_x"), cx);
-        row.insert(QStringLiteral("center_y"), cy);
-        row.insert(QStringLiteral("length1"), l1);
-        row.insert(QStringLiteral("length2"), l2);
-        row.insert(QStringLiteral("angle_deg"), deg);
-        row.insert(QStringLiteral("crop_x"), valid ? x0 : 0);
-        row.insert(QStringLiteral("crop_y"), valid ? y0 : 0);
-        row.insert(QStringLiteral("crop_width"), valid ? w : 0);
-        row.insert(QStringLiteral("crop_height"), valid ? h : 0);
-        if (valid) {
-            const cv::Mat crop = src(cv::Rect(x0, y0, w, h)).clone();
+        row.insert(QStringLiteral("index"), static_cast<int>(i));
+        row.insert(QStringLiteral("valid"), spec.valid);
+        row.insert(QStringLiteral("center_x"), spec.cx);
+        row.insert(QStringLiteral("center_y"), spec.cy);
+        row.insert(QStringLiteral("length1"), spec.l1);
+        row.insert(QStringLiteral("length2"), spec.l2);
+        row.insert(QStringLiteral("angle_deg"), spec.deg);
+        row.insert(QStringLiteral("crop_x"), spec.valid ? spec.x0 : 0);
+        row.insert(QStringLiteral("crop_y"), spec.valid ? spec.y0 : 0);
+        row.insert(QStringLiteral("crop_width"), spec.valid ? spec.w : 0);
+        row.insert(QStringLiteral("crop_height"), spec.valid ? spec.h : 0);
+        if (spec.valid) {
+            const cv::Mat crop = src(cv::Rect(spec.x0, spec.y0, spec.w, spec.h)).clone();
             ImageData cropData(crop);
-            if (input.hasCoordinateProvenance()) {
-                ImageCoordinateProvenance provenance = input.coordinateProvenance();
-                if (provenance.offsetLocalOrigin(QPointF(x0, y0)))
+            if (inputHasProvenance) {
+                ImageCoordinateProvenance provenance = inputProvenance;
+                if (provenance.offsetLocalOrigin(QPointF(spec.x0, spec.y0)))
                     cropData.setCoordinateProvenance(provenance);
                 else
                     cropData.invalidateCoordinateProvenance();
             } else {
                 cropData.invalidateCoordinateProvenance();
             }
-            if (cropCloud) {
-                const PointCloudData subCloud = rasterPointsInCrop(*cloud, pointColumns, pointRows, x0, y0, w, h);
-                if (!subCloud.points.empty())
-                    MeasurementData::setPointCloud(cropData, subCloud);
-                if (firstCrop.empty())
-                    firstCropCloud = subCloud;
+            QVariant subCloudVar;
+            if (cropCloud && !croppedClouds[i].points.empty()) {
+                // 隐式共享：子图与主输出共享同一份 move 构造后的子点云，避免深拷贝
+                subCloudVar = MeasurementData::makePointCloudVariant(std::move(croppedClouds[i]));
+                cropData.setData(pointCloudKey, subCloudVar);
             }
             if (firstCrop.empty()) {
                 firstCrop = crop;
-                firstCropOrigin = QPoint(x0, y0);
+                firstCropOrigin = QPoint(spec.x0, spec.y0);
+                firstCropCloudVariant = subCloudVar;
             }
-            row.insert(QStringLiteral("image"), QVariant::fromValue(cropData));
+            row.insert(QStringLiteral("image"), QVariant::fromValue(std::move(cropData)));
             ++cropCount;
         }
-        cropRows.append(row);
-    }
-    if (cropCount == 0) {
-        emit errorOccurred(tr("所有裁剪矩形与图像无交集（%1 个矩形全部无效）").arg(rects.size()));
-        return false;
+        cropRows.append(std::move(row));
     }
 
     // 旧版 IsOutputCropImage 对应物：为真时 image 端口输出首个有效裁剪图，
     // 供下游测量模块直接消费；否则原样透传输入。
-    // 主输出换成子图后，输入的整幅点云随之作废：3D 模式换上同一裁剪框内的点云，
-    // 否则不携带点云（下游不会拿到与图像范围不符的点云）。
+    // 主输出换成子图时直接以 firstCrop 构造，避免先整幅深拷贝输入点云再 removeData 删除。
     if (outputFirst) {
-        output.setMat(firstCrop);
-        output.offsetCoordinateOrigin(firstCropOrigin.x(), firstCropOrigin.y());
-        output.removeData(QString::fromLatin1(MeasurementKeys::PointCloud));
-        if (cropCloud && !firstCropCloud.points.empty())
-            MeasurementData::setPointCloud(output, firstCropCloud);
+        output = ImageData(firstCrop);
+        output.setTimestamp(input.timestamp());
+        if (inputHasProvenance) {
+            ImageCoordinateProvenance provenance = inputProvenance;
+            if (provenance.offsetLocalOrigin(QPointF(firstCropOrigin.x(), firstCropOrigin.y())))
+                output.setCoordinateProvenance(provenance);
+            else
+                output.invalidateCoordinateProvenance();
+        } else {
+            output.invalidateCoordinateProvenance();
+        }
+        const QMap<QString, QVariant> meta = input.allData();
+        for (auto it = meta.constBegin(); it != meta.constEnd(); ++it) {
+            if (it.key() != pointCloudKey) {
+                output.setData(it.key(), it.value());
+            }
+        }
+        if (cropCloud && firstCropCloudVariant.isValid()) {
+            output.setData(pointCloudKey, firstCropCloudVariant);
+        }
+    } else {
+        output = input;
     }
     output.setData("crop_count", static_cast<double>(cropCount));
     output.setData("crop_images", cropRows);
     output.setData("crop_mode", cropCloud ? QStringLiteral("3d") : QStringLiteral("2d"));
-    // 裁剪不改变物理尺度；透传上游点云尺度，避免下游几何模块退回默认 1.0
-    // 而与点云坐标系错位（裁剪子图的原点偏移由 provenance 单独表达）。
-    for (const char* scaleKey : {"point_scale_x", "point_scale_y", "point_scale_z"}) {
-        if (input.hasData(QLatin1String(scaleKey)))
-            output.setData(QLatin1String(scaleKey), input.data(QLatin1String(scaleKey)));
-    }
     Logger::instance().debug(QString("图像裁剪: %1/%2 个矩形有效，首裁剪 %3x%4")
                                  .arg(cropCount)
                                  .arg(rects.size())
@@ -297,6 +391,7 @@ bool CropImagePlugin::process(const ImageData& input, ImageData& output) {
                              "CropImage");
     return true;
 #else
+    output = input;
     Q_UNUSED(rects);
     Q_UNUSED(outputFirst);
     emit errorOccurred(tr("CropImage 需要 OpenCV 支持"));

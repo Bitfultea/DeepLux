@@ -4,6 +4,7 @@
 
 #include <QDebug>
 #include <QOpenGLContext>
+#include <QSurfaceFormat>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -93,8 +94,8 @@ void PointCloudRendererOpenGL::setPointCloud(const PointCloudGPUBuffer& buffer, 
                                        (m_zMax - m_zMin) * (m_zMax - m_zMin));
     m_sceneScale = std::isfinite(sceneScale) ? std::max(sceneScale, 1e-6f) : 1.0f;
 
-    // 始终将数据存储在 LOD buffer 中，保证指针有效
-    m_lodBuffer.setData(buffer, m_lodController);
+    // 始终将数据存储在 LOD buffer 中，按需生成各级降采样缓冲。
+    m_lodBuffer.setData(buffer, m_lodController, enableLOD);
     selectLODLevel(0);
     m_buffersDirty = true;
 }
@@ -130,6 +131,9 @@ void PointCloudRendererOpenGL::setUniformColor(const QColor& color) {
 void PointCloudRendererOpenGL::setLODEnabled(bool enabled) {
     if (m_lodEnabled != enabled) {
         m_lodEnabled = enabled;
+        if (enabled) {
+            m_lodBuffer.ensureLODLevels(m_lodController);
+        }
         selectLODLevel(enabled ? m_lodBuffer.currentLevel() : 0);
         m_buffersDirty = true;
     }
@@ -139,6 +143,7 @@ void PointCloudRendererOpenGL::updateLODForDistance(float distance) {
     if (!m_lodEnabled || !m_lodBuffer.isValid()) {
         return;
     }
+    m_lodBuffer.ensureLODLevels(m_lodController);
 
     if (std::abs(m_currentDistance - distance) < 0.01f && !m_interactionActive) {
         return; // 距离变化太小，跳过
@@ -147,8 +152,10 @@ void PointCloudRendererOpenGL::updateLODForDistance(float distance) {
     m_currentDistance = distance;
 
     if (m_interactionActive) {
-        selectLODLevel(
-            std::max(m_lodBuffer.currentLevel(), std::min(m_interactionLODLevel, LODController::MAX_LOD_LEVELS - 1)));
+        const int targetLevel = m_lodBuffer.originalPointCount() > m_interactionLODThreshold
+                                    ? std::min(m_interactionLODLevel, LODController::MAX_LOD_LEVELS - 1)
+                                    : 0;
+        selectLODLevel(std::max(m_lodBuffer.currentLevel(), targetLevel));
         return;
     }
 
@@ -165,10 +172,13 @@ void PointCloudRendererOpenGL::setInteractionActive(bool active) {
     if (!m_lodEnabled || !m_lodBuffer.isValid()) {
         return;
     }
+    m_lodBuffer.ensureLODLevels(m_lodController);
 
     if (active) {
-        selectLODLevel(
-            std::max(m_lodBuffer.currentLevel(), std::min(m_interactionLODLevel, LODController::MAX_LOD_LEVELS - 1)));
+        const int targetLevel = m_lodBuffer.originalPointCount() > m_interactionLODThreshold
+                                    ? std::min(m_interactionLODLevel, LODController::MAX_LOD_LEVELS - 1)
+                                    : 0;
+        selectLODLevel(std::max(m_lodBuffer.currentLevel(), targetLevel));
     } else {
         selectLODLevel(m_lodController.calculateLODLevel(m_currentDistance / m_sceneScale));
     }
@@ -234,8 +244,12 @@ void PointCloudRendererOpenGL::render(const QMatrix4x4& viewMatrix, const QMatri
     f->glEnable(GL_DEPTH_TEST);
     f->glDepthFunc(GL_LESS);
 
-    // 启用点渲染
+    // 启用点渲染（兼容性上下文额外启用 GL_POINT_SPRITE 以确保 gl_PointCoord 有效）
     f->glEnable(GL_VERTEX_PROGRAM_POINT_SIZE);
+    if (!context->isOpenGLES() && context->format().profile() != QSurfaceFormat::CoreProfile) {
+        constexpr GLenum kGlPointSprite = 0x8861;
+        f->glEnable(kGlPointSprite);
+    }
 
     m_program->bind();
 
@@ -258,14 +272,14 @@ void PointCloudRendererOpenGL::render(const QMatrix4x4& viewMatrix, const QMatri
         m_program->setUniformValue("uZMax", 1.0f);
     }
 
-    // Blinn-Phong 光照参数
-    QVector3D eyePos = viewMatrix.inverted().map(QVector3D(0, 0, 0));
-    m_program->setUniformValue("uLightPos", eyePos + QVector3D(0, 0, 10));
+    // Blinn-Phong 光照参数（视图空间坐标系：相机恒在原点，主光随相机偏右上方照射）
+    const float lightDist = std::max(m_sceneScale * 2.0f, 10.0f);
+    m_program->setUniformValue("uLightPos", QVector3D(0.35f * lightDist, 0.45f * lightDist, 1.0f * lightDist));
     m_program->setUniformValue("uLightColor", QVector3D(1.0f, 1.0f, 1.0f));
-    m_program->setUniformValue("uViewPos", eyePos);
-    m_program->setUniformValue("uAmbient", 0.25f);
-    m_program->setUniformValue("uDiffuse", 0.60f);
-    m_program->setUniformValue("uSpecular", 0.30f);
+    m_program->setUniformValue("uViewPos", QVector3D(0.0f, 0.0f, 0.0f));
+    m_program->setUniformValue("uAmbient", 0.28f);
+    m_program->setUniformValue("uDiffuse", 0.62f);
+    m_program->setUniformValue("uSpecular", 0.22f);
     m_program->setUniformValue("uShininess", 32.0f);
 
     // 绑定 VBO 并绘制；无对应 VBO 时显式禁用属性数组，防止读入旧/已删 VBO 状态。

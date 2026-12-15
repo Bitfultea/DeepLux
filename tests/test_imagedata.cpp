@@ -31,6 +31,7 @@ private slots:
     void testToMat();
     void testHasMat();
     void testToQImageHandles16BitSignedAndNonFinite();
+    void testToQImageFormatsAndLazySetQImage();
 #endif
 
 private:
@@ -292,6 +293,67 @@ void TestImageData::testToQImageHandles16BitSignedAndNonFinite() {
     f32.at<float>(1, 1) = 20.0f;
     const QImage qf32 = ImageData(f32).toQImage();
     QVERIFY(!qf32.isNull());
+}
+
+void TestImageData::testToQImageFormatsAndLazySetQImage() {
+    cv::Mat gray(3, 5, CV_8UC1);
+    for (int y = 0; y < gray.rows; ++y) {
+        for (int x = 0; x < gray.cols; ++x) {
+            gray.at<uchar>(y, x) = static_cast<uchar>(y * 10 + x + 1);
+        }
+    }
+    const QImage qGray = ImageData(gray).toQImage();
+    QCOMPARE(qGray.format(), QImage::Format_Grayscale8);
+    QCOMPARE(qGray.size(), QSize(5, 3));
+    for (int y = 0; y < gray.rows; ++y) {
+        const uchar* line = qGray.constScanLine(y);
+        for (int x = 0; x < gray.cols; ++x) {
+            QCOMPARE(line[x], gray.at<uchar>(y, x));
+        }
+    }
+
+    // Odd width (5) ensures Format_RGB888 4-byte scanline padding is handled properly.
+    cv::Mat bgr(2, 5, CV_8UC3, cv::Scalar(10, 20, 30)); // B=10, G=20, R=30
+    bgr.at<cv::Vec3b>(1, 4) = cv::Vec3b(40, 50, 60);
+    const QImage qRgb = ImageData(bgr).toQImage();
+    QCOMPARE(qRgb.format(), QImage::Format_RGB888);
+    QCOMPARE(qRgb.pixelColor(0, 0), QColor(30, 20, 10));
+    QCOMPARE(qRgb.pixelColor(4, 1), QColor(60, 50, 40));
+
+    // Non-continuous ROI CV_16UC1 and CV_32FC1 with NaN/Inf.
+    cv::Mat u16Full(6, 6, CV_16UC1, cv::Scalar(999));
+    cv::Mat u16Roi = u16Full(cv::Rect(1, 1, 4, 4));
+    u16Roi.setTo(cv::Scalar(100));
+    u16Roi.at<quint16>(2, 3) = 300;
+    const QImage q16Roi = ImageData(u16Roi).toQImage();
+    QCOMPARE(q16Roi.format(), QImage::Format_Grayscale8);
+    QCOMPARE(int(q16Roi.constScanLine(0)[0]), 0);
+    QCOMPARE(int(q16Roi.constScanLine(2)[3]), 255);
+
+    cv::Mat f32Full(6, 6, CV_32FC1, cv::Scalar(999.0f));
+    cv::Mat f32Roi = f32Full(cv::Rect(1, 1, 4, 4));
+    f32Roi.setTo(cv::Scalar(10.0f));
+    f32Roi.at<float>(0, 0) = std::numeric_limits<float>::quiet_NaN();
+    f32Roi.at<float>(0, 1) = std::numeric_limits<float>::infinity();
+    f32Roi.at<float>(2, 3) = 20.0f;
+    const QImage qf32Roi = ImageData(f32Roi).toQImage();
+    QCOMPARE(qf32Roi.format(), QImage::Format_Grayscale8);
+    QCOMPARE(int(qf32Roi.constScanLine(0)[0]), 0);
+    QCOMPARE(int(qf32Roi.constScanLine(0)[1]), 0);
+    QCOMPARE(int(qf32Roi.constScanLine(1)[0]), 0);
+    QCOMPARE(int(qf32Roi.constScanLine(2)[3]), 255);
+
+    QImage rgbImg(5, 3, QImage::Format_RGB888);
+    rgbImg.fill(QColor(12, 34, 56));
+    rgbImg.setPixelColor(4, 2, QColor(200, 150, 100));
+    ImageData lazyRgb(rgbImg);
+    QCOMPARE(lazyRgb.format(), QStringLiteral("rgb"));
+    QCOMPARE(lazyRgb.channels(), 3);
+    QVERIFY(lazyRgb.hasMat());
+    const cv::Mat converted = lazyRgb.toMat();
+    QCOMPARE(converted.type(), CV_8UC3);
+    QCOMPARE(converted.at<cv::Vec3b>(0, 0), cv::Vec3b(56, 34, 12));
+    QCOMPARE(converted.at<cv::Vec3b>(2, 4), cv::Vec3b(100, 150, 200));
 }
 #endif
 

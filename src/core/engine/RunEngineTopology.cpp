@@ -290,8 +290,8 @@ void RunEngine::publishDisplayFrame(const QString& moduleId, const ImageData& im
     if (frameImage.isNull()) {
         return;
     }
-    // 设计 §7.1：在执行线程内完成深拷贝，帧脱离 ImageData/cv::Mat 的共享缓冲。
-    frameImage = frameImage.copy();
+    // 设计 §7.1：在执行线程内分离共享缓冲，确保帧脱离 ImageData/cv::Mat。
+    frameImage.detach();
 
     DisplayFrame frame;
     frame.jobId = m_displayJobId.load(std::memory_order_acquire);

@@ -14,10 +14,11 @@ namespace DeepLux {
 
 Viewport3DContent::Viewport3DContent(QWidget* parent)
     : QOpenGLWidget(parent), m_renderer(nullptr), m_needsUpdate(true), m_lodEnabled(true) {
-    // 显式设置 format — 有些系统需要 widget-level format
+    // 显式设置 format — 有些系统需要 widget-level format，并启用 4x MSAA 改善 3D 边缘质量
     QSurfaceFormat fmt;
     fmt.setDepthBufferSize(24);
     fmt.setStencilBufferSize(8);
+    fmt.setSamples(4);
     setFormat(fmt);
 
     setFocusPolicy(Qt::StrongFocus);
@@ -60,7 +61,8 @@ void Viewport3DContent::initializeGL() {
             Qt::UniqueConnection);
     }
     m_renderer->setPointSize(m_pointSize * static_cast<float>(devicePixelRatioF()));
-    m_renderer->setUniformColor(Qt::white);
+    m_renderer->setBackgroundColor(m_isDarkTheme ? QColor("#12151a") : QColor("#f0f0f0"));
+    m_renderer->setUniformColor(m_isDarkTheme ? QColor("#E2E8F0") : QColor("#334155"));
     m_renderer->initializeGL();
 
     if (m_hasBbox) {
@@ -256,7 +258,8 @@ void Viewport3DContent::resetCamera() {
 void Viewport3DContent::applyTheme(bool isDark) {
     m_isDarkTheme = isDark;
     if (m_renderer) {
-        m_renderer->setBackgroundColor(isDark ? QColor("#1a1a1a") : QColor("#f0f0f0"));
+        m_renderer->setBackgroundColor(isDark ? QColor("#12151a") : QColor("#f0f0f0"));
+        m_renderer->setUniformColor(isDark ? QColor("#E2E8F0") : QColor("#334155"));
     }
     update();
     emit overlayStateChanged();
@@ -291,15 +294,26 @@ OverlayProjectionState Viewport3DContent::overlayProjectionState() const {
     state.viewport = size();
     state.darkTheme = m_isDarkTheme;
 
-    // ViewportWidget 的浮动工具栏是父控件的直接子对象；换算到本控件坐标后留出下方空间。
-    for (QWidget* parent = parentWidget(); parent; parent = parent->parentWidget()) {
-        QToolBar* toolbar = parent->findChild<QToolBar*>(QStringLiteral("ViewportToolBar"), Qt::FindDirectChildrenOnly);
-        if (!toolbar || !toolbar->isVisible())
-            continue;
-        const QPoint toolbarBottom = toolbar->mapTo(parent, QPoint(0, toolbar->height()));
-        const QPoint contentTop = mapTo(parent, QPoint(0, 0));
-        state.topInset = qMax(0, toolbarBottom.y() - contentTop.y()) + 6;
-        break;
+    // ViewportWidget 的浮动工具栏是父控件的直接子对象；换算到本控件坐标后留出下方空间（缓存查找结果，避免每帧
+    // findChild）。
+    QWidget* directParent = parentWidget();
+    if (directParent != m_cachedToolbarParent) {
+        m_cachedToolbarParent = directParent;
+        m_cachedViewportToolbar.clear();
+        for (QWidget* parent = directParent; parent; parent = parent->parentWidget()) {
+            if (QToolBar* toolbar =
+                    parent->findChild<QToolBar*>(QStringLiteral("ViewportToolBar"), Qt::FindDirectChildrenOnly)) {
+                m_cachedViewportToolbar = toolbar;
+                break;
+            }
+        }
+    }
+    if (QWidget* toolbar = m_cachedViewportToolbar.data(); toolbar && toolbar->isVisible()) {
+        if (QWidget* toolbarParent = toolbar->parentWidget()) {
+            const QPoint toolbarBottom = toolbar->mapTo(toolbarParent, QPoint(0, toolbar->height()));
+            const QPoint contentTop = mapTo(toolbarParent, QPoint(0, 0));
+            state.topInset = qMax(0, toolbarBottom.y() - contentTop.y()) + 6;
+        }
     }
     return state;
 }
@@ -480,7 +494,8 @@ void Viewport3DContent::flushPendingInteraction() {
         return;
     }
 
-    float orbitSens = 0.005f;
+    constexpr float orbitSens = 0.005f;
+    constexpr float zoomSens = 0.05f;
     float d = std::max(m_camera.distance(), 1.0f);
     float moveScale = d * 0.002f;
 
@@ -489,7 +504,8 @@ void Viewport3DContent::flushPendingInteraction() {
     } else if (buttons & Qt::RightButton) {
         m_camera.pan(-delta.x() * moveScale, delta.y() * moveScale);
     } else if (buttons & Qt::MiddleButton) {
-        m_camera.zoom(delta.y() * moveScale);
+        // zoom() 本身是指数相对缩放，使用固定像素灵敏度避免随距离二次放大导致一步飞出视锥
+        m_camera.zoom(delta.y() * zoomSens);
     }
 
     m_needsUpdate = true;
@@ -611,26 +627,45 @@ void Viewport3DContent::mouseReleaseEvent(QMouseEvent* event) {
             }
         }
 
-        if (m_lastPoints.empty())
+        if (m_lastPoints.empty() || width() <= 0 || height() <= 0)
             return;
 
         // Update matrices for current viewport dimensions
         updateMatrices();
 
-        QPointF clickPos = event->pos();
+        const float clickX = static_cast<float>(event->pos().x());
+        const float clickY = static_cast<float>(event->pos().y());
+        const float wF = static_cast<float>(width());
+        const float hF = static_cast<float>(height());
+        const QMatrix4x4 mvp = m_projectionMatrix * m_viewMatrix;
+        const float* m = mvp.constData();
+        const float m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3];
+        const float m4 = m[4], m5 = m[5], m6 = m[6], m7 = m[7];
+        const float m8 = m[8], m9 = m[9], m10 = m[10], m11 = m[11];
+        const float m12 = m[12], m13 = m[13], m14 = m[14], m15 = m[15];
 
         float bestDist = 144.0f; // 12px squared
         int bestIdx = -1;
 
-        // ponytail: O(n) picking is enough for interactive setup; replace with a spatial index if latency shows up.
         for (size_t i = 0; i < m_lastPoints.size(); ++i) {
-            QPointF projected;
-            if (!projectToScreen(m_lastPoints[i], &projected)) {
+            const QVector3D& pt = m_lastPoints[i];
+            const float px = pt.x();
+            const float py = pt.y();
+            const float pz = pt.z();
+            const float clipW = m3 * px + m7 * py + m11 * pz + m15;
+            if (clipW <= 0.0f || !std::isfinite(clipW))
                 continue;
-            }
-            float dx = static_cast<float>(projected.x() - clickPos.x());
-            float dy = static_cast<float>(projected.y() - clickPos.y());
-            float dist = dx * dx + dy * dy;
+            const float invW = 1.0f / clipW;
+            const float ndcZ = (m2 * px + m6 * py + m10 * pz + m14) * invW;
+            if (ndcZ < -1.0f || ndcZ > 1.0f || !std::isfinite(ndcZ))
+                continue;
+            const float ndcX = (m0 * px + m4 * py + m8 * pz + m12) * invW;
+            const float ndcY = (m1 * px + m5 * py + m9 * pz + m13) * invW;
+            if (!std::isfinite(ndcX) || !std::isfinite(ndcY))
+                continue;
+            const float dx = (ndcX * 0.5f + 0.5f) * wF - clickX;
+            const float dy = (0.5f - ndcY * 0.5f) * hF - clickY;
+            const float dist = dx * dx + dy * dy;
             if (dist < bestDist) {
                 bestDist = dist;
                 bestIdx = static_cast<int>(i);

@@ -226,7 +226,6 @@ void RunEngine::executeAcquiredRunImpl(bool resuming, const QString& resumeModul
             QMutexLocker nodeOutputsLocker(&m_lifecycleMutex);
             m_nodeOutputs.clear();
         }
-        buildModuleTree();
     } else {
         // 阶6 七轮：恢复分支的暂停数据已由 tryBeginForRun 在锁内转移，此处仅通知。
         emit stateChanged(state());
@@ -458,6 +457,14 @@ void RunEngine::executeRunWithControlGraph(ImageData& pipelineData) {
             return;
         }
 
+        // GUI 交互运行：模块缺少必填交互输入（如 CropImage 未设置裁剪区域）时在模块边界暂停，
+        // 交由主视窗提示用户框选/配置后再继续执行。
+        if (m_interactiveInputPauseEnabled.load(std::memory_order_acquire) && !isModuleDisabled(mod) &&
+            moduleNeedsUserInput(getModule(mod))) {
+            setInnerPauseLocked(mod, pipelineData, PauseReason::UserInput);
+            return;
+        }
+
         // 仅并发执行明确声明线程安全、非阻塞、启用且没有断点的就绪模块。
         // G-fix4: blocking 模块（文件 I/O 等）不进并行批次，避免占满线程池。
         // 后台执行（设计 §6.3）：并行批次资格额外要求执行亲和性为 worker（gui 模块留在
@@ -473,6 +480,8 @@ void RunEngine::executeRunWithControlGraph(ImageData& pipelineData) {
             const QString nextMod = m_controlQueue.first();
             ModuleBase* nextModule = getModule(nextMod);
             if (!nextModule || isModuleDisabled(nextMod) || !isParallelEligible(nextModule))
+                break;
+            if (m_interactiveInputPauseEnabled.load(std::memory_order_acquire) && moduleNeedsUserInput(nextModule))
                 break;
             batch.append(m_controlQueue.takeFirst());
             if (m_reentrantModules.contains(nextMod))
@@ -977,6 +986,12 @@ void RunEngine::executeRunLegacy(ImageData& pipelineData, bool& allSuccess, QStr
             return;
         }
 
+        if (m_interactiveInputPauseEnabled.load(std::memory_order_acquire) && !isModuleDisabled(currentModule) &&
+            moduleNeedsUserInput(getModule(currentModule))) {
+            setInnerPauseLocked(currentModule, pipelineData, PauseReason::UserInput);
+            return;
+        }
+
         executeOrBypassModule(currentModule, pipelineData);
         if (!m_lastExecuteResult) {
             allSuccess = false;
@@ -1024,9 +1039,14 @@ void RunEngine::executeModule(const QString& moduleName, ImageData& pipelineData
         return;
     }
 
-    module->setProperty(AgentFolderDeleteAuthorizationProperty,
-                        folderDeleteAuthorizationForModule(module->instanceName()));
-    module->setProperty(AgentFileOutputAuthorizationProperty, fileOutputAuthorizationForModule(module->instanceName()));
+    const QJsonObject folderAuth = folderDeleteAuthorizationForModule(module->instanceName());
+    if (!folderAuth.isEmpty() || module->property(AgentFolderDeleteAuthorizationProperty).isValid()) {
+        module->setProperty(AgentFolderDeleteAuthorizationProperty, folderAuth);
+    }
+    const QJsonObject fileOutAuth = fileOutputAuthorizationForModule(module->instanceName());
+    if (!fileOutAuth.isEmpty() || module->property(AgentFileOutputAuthorizationProperty).isValid()) {
+        module->setProperty(AgentFileOutputAuthorizationProperty, fileOutAuth);
+    }
     emit moduleStarted(moduleName);
     module->setCancellationToken(m_cancellationToken);
 
@@ -1215,17 +1235,20 @@ void RunEngine::executeModule(const QString& moduleName, ImageData& pipelineData
     if (success) {
         pipelineData = output;
         m_lastControlResult = true;
-        const QMap<QString, QVariant> values = output.allData();
-        if (flowType == ControlFlowType::Conditional || flowType == ControlFlowType::ConditionalElse) {
-            if (values.contains(QStringLiteral("if_result"))) {
-                m_lastControlResult = values.value(QStringLiteral("if_result")).toBool();
-            } else if (values.contains(QStringLiteral("condition_result"))) {
-                m_lastControlResult = values.value(QStringLiteral("condition_result")).toBool();
+        if (flowType != ControlFlowType::Sequential) {
+            const QMap<QString, QVariant> values = output.allData();
+            if (flowType == ControlFlowType::Conditional || flowType == ControlFlowType::ConditionalElse) {
+                if (values.contains(QStringLiteral("if_result"))) {
+                    m_lastControlResult = values.value(QStringLiteral("if_result")).toBool();
+                } else if (values.contains(QStringLiteral("condition_result"))) {
+                    m_lastControlResult = values.value(QStringLiteral("condition_result")).toBool();
+                }
+            } else if (flowType == ControlFlowType::While && values.contains(QStringLiteral("while_result"))) {
+                m_lastControlResult = values.value(QStringLiteral("while_result")).toBool();
+            } else if (flowType == ControlFlowType::StopLoop &&
+                       values.contains(QStringLiteral("stop_while_requested"))) {
+                m_lastControlResult = values.value(QStringLiteral("stop_while_requested")).toBool();
             }
-        } else if (flowType == ControlFlowType::While && values.contains(QStringLiteral("while_result"))) {
-            m_lastControlResult = values.value(QStringLiteral("while_result")).toBool();
-        } else if (flowType == ControlFlowType::StopLoop && values.contains(QStringLiteral("stop_while_requested"))) {
-            m_lastControlResult = values.value(QStringLiteral("stop_while_requested")).toBool();
         }
         {
             QMutexLocker locker(&m_lastOutputMutex);

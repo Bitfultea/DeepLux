@@ -161,9 +161,6 @@ bool FitPlanePlugin::process(const ImageData& input, ImageData& output) {
         emit errorOccurred(tr("高度图须为单通道（%1 通道请先经 3DPreProcessing）").arg(src.channels()));
         return false;
     }
-    cv::Mat height;
-    src.convertTo(height, CV_64F);
-
     // ROI：长边或短边 <=0 为全图；否则旋转矩形（roiAngle 度）
     const bool roiOn = len1 > 0.0 && len2 > 0.0;
     const double theta = angleDeg * M_PI / 180.0;
@@ -171,23 +168,25 @@ bool FitPlanePlugin::process(const ImageData& input, ImageData& output) {
     const double sinT = std::sin(theta);
     const double h1 = len1 / 2.0;
     const double h2 = len2 / 2.0;
-    // 旋转矩形的轴对齐包围盒（与图像求交后作为扫描窗口）
+    // 先求轴对齐包围盒并切片，仅将 ROI 区域转为 CV_64F
     int x0 = 0;
     int y0 = 0;
-    int x1 = height.cols - 1;
-    int y1 = height.rows - 1;
+    int x1 = src.cols - 1;
+    int y1 = src.rows - 1;
     if (roiOn) {
         const double bw = std::abs(h1 * cosT) + std::abs(h2 * sinT);
         const double bh = std::abs(h1 * sinT) + std::abs(h2 * cosT);
         x0 = qMax(0, static_cast<int>(std::floor(roiCx - bw)));
         y0 = qMax(0, static_cast<int>(std::floor(roiCy - bh)));
-        x1 = qMin(height.cols - 1, static_cast<int>(std::ceil(roiCx + bw)));
-        y1 = qMin(height.rows - 1, static_cast<int>(std::ceil(roiCy + bh)));
+        x1 = qMin(src.cols - 1, static_cast<int>(std::ceil(roiCx + bw)));
+        y1 = qMin(src.rows - 1, static_cast<int>(std::ceil(roiCy + bh)));
         if (x1 < x0 || y1 < y0) {
             emit errorOccurred(tr("ROI 与图像无交集"));
             return false;
         }
     }
+    cv::Mat height;
+    src(cv::Rect(x0, y0, x1 - x0 + 1, y1 - y0 + 1)).convertTo(height, CV_64F);
 
     // 阶7 批3复核（P1-1）：无效值契约贯通——输入携带的 height_invalid_value
     // （3DPreProcessing 写出的统一契约）优先于自身参数，直接输入原图时回退参数；
@@ -259,7 +258,21 @@ bool FitPlanePlugin::process(const ImageData& input, ImageData& output) {
     const ImageCoordinateProvenance::Matrix3 provMatrix =
         hasProvenance ? provenance.localToSourceMatrix()
                       : ImageCoordinateProvenance::Matrix3{{1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0}};
+    const bool isAffine = (provMatrix[6] == 0.0 && provMatrix[7] == 0.0 &&
+                           std::abs(provMatrix[8]) > std::numeric_limits<double>::epsilon() * 16.0);
+    const double invDenom = isAffine ? (1.0 / provMatrix[8]) : 1.0;
+    const double ax0 = provMatrix[0] * invDenom * pixelSizeX;
+    const double ax1 = provMatrix[1] * invDenom * pixelSizeX;
+    const double ax2 = provMatrix[2] * invDenom * pixelSizeX;
+    const double ay0 = provMatrix[3] * invDenom * pixelSizeY;
+    const double ay1 = provMatrix[4] * invDenom * pixelSizeY;
+    const double ay2 = provMatrix[5] * invDenom * pixelSizeY;
     const auto toPhysicalXY = [&](int x, int y, double* outX, double* outY) -> bool {
+        if (isAffine) {
+            *outX = ax0 * x + ax1 * y + ax2;
+            *outY = ay0 * x + ay1 * y + ay2;
+            return std::isfinite(*outX) && std::isfinite(*outY);
+        }
         const double denominator = provMatrix[6] * x + provMatrix[7] * y + provMatrix[8];
         if (std::abs(denominator) <= std::numeric_limits<double>::epsilon() * 16.0)
             return false;
@@ -270,8 +283,7 @@ bool FitPlanePlugin::process(const ImageData& input, ImageData& output) {
         return std::isfinite(*outX) && std::isfinite(*outY);
     };
 
-    // 阶7 批3复核（P2-6）：多遍扫描累计正规方程（O(1) 内存，不再按像素分配
-    // Xs/Ys/Zs/A/B），每行检查取消令牌
+    // 阶7 批3复核（P2-6）：多遍扫描累计正规方程（O(1) 内存），每行检查取消令牌
     // Pass 1：有效点数与质心
     qint64 n = 0;
     double sumX = 0.0;
@@ -280,9 +292,9 @@ bool FitPlanePlugin::process(const ImageData& input, ImageData& output) {
         if (isCancellationRequested()) {
             return false;
         }
-        const double* row = height.ptr<double>(y);
+        const double* row = height.ptr<double>(y - y0);
         for (int x = x0; x <= x1; ++x) {
-            if (!inRoi(x, y) || isInvalid(row[x])) {
+            if (!inRoi(x, y) || isInvalid(row[x - x0])) {
                 continue;
             }
             double physicalX = 0.0;
@@ -314,9 +326,10 @@ bool FitPlanePlugin::process(const ImageData& input, ImageData& output) {
         if (isCancellationRequested()) {
             return false;
         }
-        const double* row = height.ptr<double>(y);
+        const double* row = height.ptr<double>(y - y0);
         for (int x = x0; x <= x1; ++x) {
-            if (!inRoi(x, y) || isInvalid(row[x])) {
+            const double val = row[x - x0];
+            if (!inRoi(x, y) || isInvalid(val)) {
                 continue;
             }
             double physicalX = 0.0;
@@ -327,7 +340,7 @@ bool FitPlanePlugin::process(const ImageData& input, ImageData& output) {
             }
             const double dx = physicalX - mx;
             const double dy = physicalY - my;
-            const double zv = row[x] * zScale;
+            const double zv = val * zScale;
             sxx += dx * dx;
             sxy += dx * dy;
             syy += dy * dy;
@@ -383,9 +396,10 @@ bool FitPlanePlugin::process(const ImageData& input, ImageData& output) {
         if (isCancellationRequested()) {
             return false;
         }
-        const double* row = height.ptr<double>(y);
+        const double* row = height.ptr<double>(y - y0);
         for (int x = x0; x <= x1; ++x) {
-            if (!inRoi(x, y) || isInvalid(row[x])) {
+            const double val = row[x - x0];
+            if (!inRoi(x, y) || isInvalid(val)) {
                 continue;
             }
             double physicalX = 0.0;
@@ -394,7 +408,7 @@ bool FitPlanePlugin::process(const ImageData& input, ImageData& output) {
                 emit errorOccurred(tr("像素坐标无法映射到源坐标系"));
                 return false;
             }
-            const double res = row[x] * zScale - (a * physicalX + b * physicalY + c);
+            const double res = val * zScale - (a * physicalX + b * physicalY + c);
             maxRes = qMax(maxRes, res);
             minRes = qMin(minRes, res);
             sumSqRes += res * res;

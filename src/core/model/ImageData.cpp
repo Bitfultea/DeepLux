@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <type_traits>
 
 #ifdef DEEPLUX_HAS_OPENCV
 #include <opencv2/opencv.hpp>
@@ -55,6 +56,58 @@ bool mapPoint(const ImageCoordinateProvenance::Matrix3& matrix, const QPointF& p
     *mapped = QPointF(mappedX, mappedY);
     return true;
 }
+
+#ifdef DEEPLUX_HAS_OPENCV
+template <typename T> cv::Mat normalizeMatTo8U(const cv::Mat& src) {
+    const int rows = src.rows;
+    const int cols = src.cols;
+    const int ch = src.channels();
+    const int rowElems = cols * ch;
+
+    double minVal = std::numeric_limits<double>::infinity();
+    double maxVal = -std::numeric_limits<double>::infinity();
+
+    for (int y = 0; y < rows; ++y) {
+        const T* rowPtr = src.ptr<T>(y);
+        for (int i = 0; i < rowElems; ++i) {
+            const double v = static_cast<double>(rowPtr[i]);
+            if constexpr (std::is_floating_point_v<T>) {
+                if (!std::isfinite(v))
+                    continue;
+            }
+            if (v < minVal)
+                minVal = v;
+            if (v > maxVal)
+                maxVal = v;
+        }
+    }
+
+    if (!std::isfinite(minVal) || !std::isfinite(maxVal)) {
+        return cv::Mat::zeros(rows, cols, CV_8UC(ch));
+    }
+    if (maxVal <= minVal) {
+        const double clamped = std::clamp(minVal, 0.0, 255.0);
+        return cv::Mat(rows, cols, CV_8UC(ch), cv::Scalar::all(clamped));
+    }
+
+    cv::Mat dst(rows, cols, CV_8UC(ch));
+    const double scale = 255.0 / (maxVal - minVal);
+    const double shift = -minVal * scale;
+    for (int y = 0; y < rows; ++y) {
+        const T* srcRow = src.ptr<T>(y);
+        uchar* dstRow = dst.ptr<uchar>(y);
+        for (int i = 0; i < rowElems; ++i) {
+            double v = static_cast<double>(srcRow[i]);
+            if constexpr (std::is_floating_point_v<T>) {
+                if (!std::isfinite(v))
+                    v = 0.0;
+            }
+            dstRow[i] = cv::saturate_cast<uchar>(v * scale + shift);
+        }
+    }
+    return dst;
+}
+#endif
 
 } // namespace
 
@@ -278,8 +331,12 @@ QString ImageData::format() const {
     if (!m_impl->qImage.isNull()) {
         switch (m_impl->qImage.format()) {
         case QImage::Format_Grayscale8:
+        case QImage::Format_Indexed8:
             return "byte";
+        case QImage::Format_RGB888:
         case QImage::Format_RGB32:
+        case QImage::Format_ARGB32:
+        case QImage::Format_ARGB32_Premultiplied:
             return "rgb";
         default:
             return "unknown";
@@ -310,50 +367,57 @@ QImage ImageData::toQImage() const {
         // 统一转为 8-bit 无符号图（安全处理 CV_16U/CV_16S/CV_32S/CV_8S 以及含 NaN/Inf 的浮点图）。
         cv::Mat mat8u;
         const int depth = m_impl->mat.depth();
-        if (depth == CV_8U) {
+        switch (depth) {
+        case CV_8U:
             mat8u = m_impl->mat;
-        } else {
+            break;
+        case CV_8S:
+            mat8u = normalizeMatTo8U<signed char>(m_impl->mat);
+            break;
+        case CV_16U:
+            mat8u = normalizeMatTo8U<quint16>(m_impl->mat);
+            break;
+        case CV_16S:
+            mat8u = normalizeMatTo8U<qint16>(m_impl->mat);
+            break;
+        case CV_32S:
+            mat8u = normalizeMatTo8U<qint32>(m_impl->mat);
+            break;
+        case CV_32F:
+            mat8u = normalizeMatTo8U<float>(m_impl->mat);
+            break;
+        case CV_64F:
+            mat8u = normalizeMatTo8U<double>(m_impl->mat);
+            break;
+        default: {
             cv::Mat work;
             m_impl->mat.convertTo(work, CV_64FC(ch));
-            // 仅基于有限像素求 min/max，并将非有限值清零，避免 NaN/Inf 破坏归一化。
-            double minVal = std::numeric_limits<double>::infinity();
-            double maxVal = -std::numeric_limits<double>::infinity();
-            const int totalElems = work.rows * work.cols * ch;
-            cv::Mat workContig = work.isContinuous() ? work : work.clone();
-            double* ptr = workContig.ptr<double>();
-            for (int i = 0; i < totalElems; ++i) {
-                const double v = ptr[i];
-                if (std::isfinite(v)) {
-                    if (v < minVal)
-                        minVal = v;
-                    if (v > maxVal)
-                        maxVal = v;
-                } else {
-                    ptr[i] = 0.0;
+            mat8u = normalizeMatTo8U<double>(work);
+            break;
+        }
+        }
+
+        if (ch == 1) {
+            QImage out(mat8u.cols, mat8u.rows, QImage::Format_Grayscale8);
+            if (out.isNull())
+                return QImage();
+            if (mat8u.isContinuous() && out.bytesPerLine() == mat8u.cols) {
+                std::memcpy(out.bits(), mat8u.data, static_cast<size_t>(mat8u.rows) * static_cast<size_t>(mat8u.cols));
+            } else {
+                const size_t rowBytes = static_cast<size_t>(mat8u.cols);
+                for (int y = 0; y < mat8u.rows; ++y) {
+                    std::memcpy(out.scanLine(y), mat8u.ptr<uchar>(y), rowBytes);
                 }
             }
-            if (!std::isfinite(minVal) || !std::isfinite(maxVal)) {
-                mat8u = cv::Mat::zeros(m_impl->mat.rows, m_impl->mat.cols, CV_8UC(ch));
-            } else if (maxVal > minVal) {
-                const double scale = 255.0 / (maxVal - minVal);
-                workContig.convertTo(mat8u, CV_8UC(ch), scale, -minVal * scale);
-            } else {
-                const double clamped = std::clamp(minVal, 0.0, 255.0);
-                mat8u = cv::Mat(m_impl->mat.rows, m_impl->mat.cols, CV_8UC(ch), cv::Scalar::all(clamped));
-            }
+            return out;
         }
 
-        cv::Mat rgbMat;
-        if (ch == 1) {
-            cvtColor(mat8u, rgbMat, cv::COLOR_GRAY2RGB);
-        } else if (ch == 3) {
-            cvtColor(mat8u, rgbMat, cv::COLOR_BGR2RGB);
-        } else {
-            cvtColor(mat8u, rgbMat, cv::COLOR_BGRA2RGB);
-        }
-
-        const QImage::Format format = (rgbMat.channels() == 1) ? QImage::Format_Grayscale8 : QImage::Format_RGB888;
-        return QImage(rgbMat.data, rgbMat.cols, rgbMat.rows, rgbMat.step, format).copy();
+        QImage out(mat8u.cols, mat8u.rows, QImage::Format_RGB888);
+        if (out.isNull())
+            return QImage();
+        cv::Mat dst(mat8u.rows, mat8u.cols, CV_8UC3, out.bits(), static_cast<size_t>(out.bytesPerLine()));
+        cv::cvtColor(mat8u, dst, (ch == 3) ? cv::COLOR_BGR2RGB : cv::COLOR_BGRA2RGB);
+        return out;
     }
 #endif
 
@@ -377,7 +441,7 @@ const cv::Mat& ImageData::toMat() const {
 }
 
 bool ImageData::hasMat() const {
-    return m_impl && m_impl->valid && !m_impl->mat.empty();
+    return m_impl && m_impl->valid && (!m_impl->mat.empty() || !m_impl->qImage.isNull());
 }
 
 void ImageData::setMat(const cv::Mat& mat) {
@@ -393,22 +457,16 @@ void ImageData::setQImage(const QImage& image) {
     if (!m_impl)
         m_impl = std::make_unique<Impl>();
     m_impl->qImage = image;
+#ifdef DEEPLUX_HAS_OPENCV
+    m_impl->mat = cv::Mat();
+#endif
 
     if (image.isNull()) {
         m_impl->valid = false;
-#ifdef DEEPLUX_HAS_OPENCV
-        m_impl->mat = cv::Mat();
-#endif
         return;
     }
 
     m_impl->valid = true;
-
-#ifdef DEEPLUX_HAS_OPENCV
-    m_impl->mat = qImageToMat(image);
-#else
-    Q_UNUSED(image);
-#endif
 }
 
 #ifdef DEEPLUX_HAS_OPENCV

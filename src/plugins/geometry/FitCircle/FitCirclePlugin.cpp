@@ -126,31 +126,58 @@ bool FitCirclePlugin::fitCircleRANSAC(const QVector<QPointF>& points, double& ce
 
     auto fitAlgebraic = [](const QVector<QPointF>& fitPoints, double& fittedCenterX, double& fittedCenterY,
                            double& fittedRadius) {
-        cv::Mat A(fitPoints.size(), 3, CV_64FC1);
-        cv::Mat B(fitPoints.size(), 1, CV_64FC1);
-        for (int i = 0; i < fitPoints.size(); ++i) {
-            const double x = fitPoints[i].x();
-            const double y = fitPoints[i].y();
-            A.at<double>(i, 0) = x;
-            A.at<double>(i, 1) = y;
-            A.at<double>(i, 2) = 1;
-            B.at<double>(i, 0) = x * x + y * y;
-        }
-        cv::Mat C;
-        if (!cv::solve(A, B, C, cv::DECOMP_SVD)) {
+        if (fitPoints.size() < 3) {
             return false;
         }
-        fittedCenterX = C.at<double>(0, 0) / 2.0;
-        fittedCenterY = C.at<double>(1, 0) / 2.0;
-        const double radiusSquared = fittedCenterX * fittedCenterX + fittedCenterY * fittedCenterY + C.at<double>(2, 0);
+        double sumX = 0.0;
+        double sumY = 0.0;
+        for (const QPointF& p : fitPoints) {
+            sumX += p.x();
+            sumY += p.y();
+        }
+        const double n = static_cast<double>(fitPoints.size());
+        const double mx = sumX / n;
+        const double my = sumY / n;
+
+        double sxx = 0.0, sxy = 0.0, sx1 = 0.0;
+        double syy = 0.0, sy1 = 0.0;
+        double sxb = 0.0, syb = 0.0, sb1 = 0.0;
+        for (const QPointF& p : fitPoints) {
+            const double x = p.x() - mx;
+            const double y = p.y() - my;
+            const double b = x * x + y * y;
+            sxx += x * x;
+            sxy += x * y;
+            sx1 += x;
+            syy += y * y;
+            sy1 += y;
+            sxb += x * b;
+            syb += y * b;
+            sb1 += b;
+        }
+
+        const cv::Matx33d atA(sxx, sxy, sx1, sxy, syy, sy1, sx1, sy1, n);
+        const cv::Vec3d atB(sxb, syb, sb1);
+        cv::Mat C;
+        if (!cv::solve(cv::Mat(atA), cv::Mat(atB), C, cv::DECOMP_SVD)) {
+            return false;
+        }
+        const double localCx = C.at<double>(0, 0) * 0.5;
+        const double localCy = C.at<double>(1, 0) * 0.5;
+        const double radiusSquared = localCx * localCx + localCy * localCy + C.at<double>(2, 0);
         if (radiusSquared <= 0.0) {
             return false;
         }
+        fittedCenterX = localCx + mx;
+        fittedCenterY = localCy + my;
         fittedRadius = std::sqrt(radiusSquared);
         return std::isfinite(fittedRadius);
     };
 
-    QVector<QPointF> bestInliers;
+    int bestCount = 0;
+    double bestCx = 0.0;
+    double bestCy = 0.0;
+    double bestR = 0.0;
     std::mt19937 random(0xC1AC1Eu);
     std::uniform_int_distribution<int> pick(0, points.size() - 1);
     for (int attempt = 0; attempt < iterations; ++attempt) {
@@ -179,16 +206,41 @@ bool FitCirclePlugin::fitCircleRANSAC(const QVector<QPointF>& points, double& ce
             continue;
         }
 
-        QVector<QPointF> inliers;
+        const double minR = std::max(0.0, candidateRadius - threshold);
+        const double maxR = candidateRadius + threshold;
+        const double minR2 = minR * minR;
+        const double maxR2 = maxR * maxR;
+        int inlierCount = 0;
         for (const QPointF& point : points) {
-            const double residual =
-                std::abs(std::hypot(point.x() - candidateCenterX, point.y() - candidateCenterY) - candidateRadius);
-            if (residual <= threshold) {
-                inliers.append(point);
+            const double dx = point.x() - candidateCenterX;
+            const double dy = point.y() - candidateCenterY;
+            const double d2 = dx * dx + dy * dy;
+            if (d2 >= minR2 && d2 <= maxR2) {
+                ++inlierCount;
             }
         }
-        if (inliers.size() > bestInliers.size()) {
-            bestInliers = inliers;
+        if (inlierCount > bestCount) {
+            bestCount = inlierCount;
+            bestCx = candidateCenterX;
+            bestCy = candidateCenterY;
+            bestR = candidateRadius;
+        }
+    }
+    if (bestCount < 3) {
+        return false;
+    }
+    QVector<QPointF> bestInliers;
+    bestInliers.reserve(bestCount);
+    const double minR = std::max(0.0, bestR - threshold);
+    const double maxR = bestR + threshold;
+    const double minR2 = minR * minR;
+    const double maxR2 = maxR * maxR;
+    for (const QPointF& point : points) {
+        const double dx = point.x() - bestCx;
+        const double dy = point.y() - bestCy;
+        const double d2 = dx * dx + dy * dy;
+        if (d2 >= minR2 && d2 <= maxR2) {
+            bestInliers.append(point);
         }
     }
     if (bestInliers.size() < 3 || !fitAlgebraic(bestInliers, centerX, centerY, radius)) {

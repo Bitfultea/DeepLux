@@ -10,6 +10,7 @@
 #include <QVector>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <opencv2/imgproc.hpp>
 #include <vector>
 
@@ -67,26 +68,61 @@ QImage morphologyPassV(const QImage& gray, int radius, bool dilating) {
         rows[y] = gray.constScanLine(y);
     QImage out(w, h, QImage::Format_Grayscale8);
     const int full = 2 * radius + 1;
-    for (int x = 0; x < w; ++x) {
-        int sum = 0;
-        const int initEnd = qMin(radius, h - 1);
-        for (int y = 0; y <= initEnd; ++y)
-            sum += rows[y][x] ? 1 : 0;
-        for (int y = 0; y < h; ++y) {
-            if (y > 0) {
-                const int add = y + radius;
-                const int rem = y - radius - 1;
-                if (add < h)
-                    sum += rows[add][x] ? 1 : 0;
-                if (rem >= 0)
-                    sum -= rows[rem][x] ? 1 : 0;
+    std::vector<int> colSum(static_cast<size_t>(w), 0);
+    const int initEnd = qMin(radius, h - 1);
+    for (int y = 0; y <= initEnd; ++y) {
+        const uchar* srow = rows[y];
+        for (int x = 0; x < w; ++x)
+            colSum[static_cast<size_t>(x)] += srow[x] ? 1 : 0;
+    }
+    for (int y = 0; y < h; ++y) {
+        if (y > 0) {
+            const int add = y + radius;
+            const int rem = y - radius - 1;
+            if (add < h) {
+                const uchar* addRow = rows[add];
+                for (int x = 0; x < w; ++x)
+                    colSum[static_cast<size_t>(x)] += addRow[x] ? 1 : 0;
             }
-            uchar* orow = out.scanLine(y);
+            if (rem >= 0) {
+                const uchar* remRow = rows[rem];
+                for (int x = 0; x < w; ++x)
+                    colSum[static_cast<size_t>(x)] -= remRow[x] ? 1 : 0;
+            }
+        }
+        uchar* orow = out.scanLine(y);
+        for (int x = 0; x < w; ++x) {
+            const int sum = colSum[static_cast<size_t>(x)];
             const bool set = dilating ? (sum > 0) : (sum == full);
             orow[x] = set ? 255 : 0;
         }
     }
     return out;
+}
+
+bool parseRleHeader(const QString& rle, const QSize& expectedSize, int& w, int& h, qint64& total, QJsonArray& counts) {
+    QJsonParseError parseError;
+    const QJsonDocument doc = QJsonDocument::fromJson(rle.toUtf8(), &parseError);
+    if (parseError.error != QJsonParseError::NoError || !doc.isObject())
+        return false;
+    const QJsonObject obj = doc.object();
+    const QJsonArray size = obj.value(QStringLiteral("size")).toArray();
+    counts = obj.value(QStringLiteral("counts")).toArray();
+    if (size.size() != 2 || !size[0].isDouble() || !size[1].isDouble())
+        return false;
+    const double hd = size[0].toDouble();
+    const double wd = size[1].toDouble();
+    if (!(hd >= 1.0) || !(wd >= 1.0) || hd != std::floor(hd) || wd != std::floor(wd))
+        return false; // 非法/非整数尺寸（NaN 比较为假，一并拒绝）
+    constexpr qint64 kMaxPixels = 64LL * 1024 * 1024;
+    if (hd * wd > double(kMaxPixels))
+        return false;
+    h = int(hd);
+    w = int(wd);
+    if (expectedSize.isValid() && (expectedSize.width() != w || expectedSize.height() != h))
+        return false;
+    total = qint64(h) * w;
+    return true;
 }
 
 } // namespace
@@ -174,33 +210,15 @@ QImage decodeRle(const QString& rle, const QSize& expectedSize, bool* ok) {
     if (ok)
         *ok = false;
 
-    QJsonParseError parseError;
-    const QJsonDocument doc = QJsonDocument::fromJson(rle.toUtf8(), &parseError);
-    if (parseError.error != QJsonParseError::NoError || !doc.isObject())
+    int w = 0;
+    int h = 0;
+    qint64 total = 0;
+    QJsonArray counts;
+    if (!parseRleHeader(rle, expectedSize, w, h, total, counts))
         return fail();
-    const QJsonObject obj = doc.object();
-    const QJsonArray size = obj.value(QStringLiteral("size")).toArray();
-    const QJsonArray counts = obj.value(QStringLiteral("counts")).toArray();
-    if (size.size() != 2 || !size[0].isDouble() || !size[1].isDouble())
-        return fail();
-    const double hd = size[0].toDouble();
-    const double wd = size[1].toDouble();
-    if (!(hd >= 1.0) || !(wd >= 1.0) || hd != std::floor(hd) || wd != std::floor(wd))
-        return fail();                                // 非法/非整数尺寸（NaN 比较为假，一并拒绝）
-    constexpr qint64 kMaxPixels = 64LL * 1024 * 1024; // 与 SAM 响应上限同量级，防损坏会话文件撑爆内存
-    // 批3 复核二轮（P0）：上限判定在 double 阶段先行——超大尺寸（如 1e300）
-    // 先转 int 是未定义行为，不得先转换再检查（乘积溢出为 inf 时同样被拒）
-    if (hd * wd > double(kMaxPixels))
-        return fail();
-    const int h = int(hd);
-    const int w = int(wd);
-    // 批2 复核二轮（P3）：期望尺寸不匹配立即失败，不展开整幅像素
-    if (expectedSize.isValid() && (expectedSize.width() != w || expectedSize.height() != h))
-        return fail();
-    const qint64 total = qint64(h) * w;
 
-    QImage mask(w, h, QImage::Format_Grayscale8);
-    mask.fill(0);
+    // 连续列主序缓冲内 memset 前景游程，最后一次 cv::transpose 写入行主序 QImage，避免逐像素取余与缓存抖动
+    cv::Mat colMajor = cv::Mat::zeros(w, h, CV_8UC1);
     qint64 consumed = 0;
     int value = 0; // counts[0] 为 0 的游程
     for (const QJsonValue& cv : counts) {
@@ -210,15 +228,57 @@ QImage decodeRle(const QString& rle, const QSize& expectedSize, bool* ok) {
         if (!(cd >= 0.0) || cd != std::floor(cd) || cd > double(total))
             return fail();
         const qint64 runLength = qint64(cd);
-        // 批3 复核二轮（P0）：写入前校验剩余容量——旧实现先写像素后累计比较，
-        // {"size":[1,4],"counts":[0,4,0,1]} 会在 x=4 越界写之后才发现溢出
         if (runLength > total - consumed)
             return fail();
-        if (value != 0) {
-            // 列主序：线性索引 k → (x=k/h, y=k%h)，不维护可漂移的光标状态
-            for (qint64 k = consumed; k < consumed + runLength; ++k)
-                mask.scanLine(int(k % h))[int(k / h)] = 255;
+        if (value != 0 && runLength > 0) {
+            std::memset(colMajor.data + consumed, 255, static_cast<size_t>(runLength));
         }
+        consumed += runLength;
+        value = 1 - value;
+    }
+    if (consumed != total)
+        return fail();
+
+    QImage mask(w, h, QImage::Format_Grayscale8);
+    if (mask.isNull())
+        return fail();
+    cv::Mat dst(h, w, CV_8UC1, mask.bits(), static_cast<size_t>(mask.bytesPerLine()));
+    cv::transpose(colMajor, dst);
+    if (ok)
+        *ok = true;
+    return mask;
+}
+
+qint64 rleForegroundCount(const QString& rle, const QSize& expectedSize, bool* ok) {
+    auto fail = [ok]() {
+        if (ok)
+            *ok = false;
+        return qint64(-1);
+    };
+    if (ok)
+        *ok = false;
+
+    int w = 0;
+    int h = 0;
+    qint64 total = 0;
+    QJsonArray counts;
+    if (!parseRleHeader(rle, expectedSize, w, h, total, counts))
+        return fail();
+
+    qint64 consumed = 0;
+    qint64 foreground = 0;
+    int value = 0;
+    for (const QJsonValue& cv : counts) {
+        if (!cv.isDouble())
+            return fail();
+        const double cd = cv.toDouble();
+        if (!(cd >= 0.0) || cd != std::floor(cd) || cd > double(total))
+            return fail();
+        const qint64 runLength = qint64(cd);
+        if (runLength > total - consumed)
+            return fail();
+        if (value != 0)
+            foreground += runLength;
         consumed += runLength;
         value = 1 - value;
     }
@@ -226,7 +286,7 @@ QImage decodeRle(const QString& rle, const QSize& expectedSize, bool* ok) {
         return fail();
     if (ok)
         *ok = true;
-    return mask;
+    return foreground;
 }
 
 QImage dilate(const QImage& binaryMask, int radius) {

@@ -85,11 +85,13 @@ bool LoadPointCloudPlugin::process(const ImageData& input, ImageData& output) {
         }
     }
 
+    const size_t pointCount = cloud.points.size();
+
     // Store point cloud in output
-    MeasurementData::setPointCloud(output, cloud);
+    MeasurementData::setPointCloud(output, std::move(cloud));
 
     // Store metadata in output
-    output.setData("point_count", static_cast<int>(cloud.points.size()));
+    output.setData("point_count", static_cast<int>(pointCount));
     output.setData("point_cloud_path", filePath);
     // 点云坐标尺度（已烘焙进 points）：下游几何模块（FitPlane 等）必须使用同一
     // 尺度才能让计算结果落在点云坐标系里，否则缩放点云后平面会与点云错位。
@@ -97,8 +99,7 @@ bool LoadPointCloudPlugin::process(const ImageData& input, ImageData& output) {
     output.setData(QStringLiteral("point_scale_y"), static_cast<double>(scaleY));
     output.setData(QStringLiteral("point_scale_z"), static_cast<double>(scaleZ));
 
-    Logger::instance().debug(QString("点云已加载: %1 (%2 个点)").arg(filePath).arg(cloud.points.size()),
-                             "LoadPointCloud");
+    Logger::instance().debug(QString("点云已加载: %1 (%2 个点)").arg(filePath).arg(pointCount), "LoadPointCloud");
 
     return true;
 }

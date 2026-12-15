@@ -414,19 +414,38 @@ bool GrabImagePlugin::grabFromFolder(ImageData& output) {
 
 bool GrabImagePlugin::loadImageFile(const QString& filePath, ImageData& output) {
 #ifdef DEEPLUX_HAS_OPENCV
-    const auto attachTiffPointCloud = [&]() {
-        const QString suffix = QFileInfo(filePath).suffix().toLower();
-        if (suffix != QLatin1String("tif") && suffix != QLatin1String("tiff"))
+    const QString suffix = QFileInfo(filePath).suffix().toLower();
+    const bool isTiff = (suffix == QLatin1String("tif") || suffix == QLatin1String("tiff"));
+    const auto attachTiffPointCloud = [&](const cv::Mat* decodedMat) {
+        if (!isTiff)
             return;
         PointCloudData cloud;
         QString error;
-        if (TiffLoader::load(filePath, cloud, error)) {
-            MeasurementData::setPointCloud(output, cloud);
+        const bool ok = decodedMat && !decodedMat->empty()
+                            ? TiffLoader::fromMat(*decodedMat, cloud, error, TiffLoader::Config(), filePath)
+                            : TiffLoader::load(filePath, cloud, error);
+        if (ok) {
+            MeasurementData::setPointCloud(output, std::move(cloud));
         } else {
             Logger::instance().warning(
                 QString("TIFF loaded as 2D image only; height map conversion failed: %1").arg(error), "GrabImage");
         }
     };
+
+    if (isTiff) {
+        cv::Mat mat = cv::imread(filePath.toUtf8().constData(), cv::IMREAD_UNCHANGED);
+        if (!mat.empty()) {
+            output.setMat(mat);
+            attachTiffPointCloud(&mat);
+            Logger::instance().info(QString("加载图像成功(OpenCV TIFF): %1 (%2x%3, type=%4)")
+                                        .arg(filePath)
+                                        .arg(mat.cols)
+                                        .arg(mat.rows)
+                                        .arg(mat.type()),
+                                    "GrabImage");
+            return true;
+        }
+    }
 
     // 使用QImage加载图像（更好地处理各种格式和编码）
     QImage image;
@@ -443,8 +462,8 @@ bool GrabImagePlugin::loadImageFile(const QString& filePath, ImageData& output) 
             emit errorOccurred(QString("无法加载图像: %1\nOpenCV 不支持此格式").arg(filePath));
             return false;
         }
-        output.setMat(mat.clone());
-        attachTiffPointCloud();
+        output.setMat(mat);
+        attachTiffPointCloud(&mat);
         Logger::instance().info(QString("加载图像成功(OpenCV): %1 (%2x%3, type=%4)")
                                     .arg(filePath)
                                     .arg(mat.cols)
@@ -461,7 +480,7 @@ bool GrabImagePlugin::loadImageFile(const QString& filePath, ImageData& output) 
                              "GrabImage");
 
     output.setQImage(image);
-    attachTiffPointCloud();
+    attachTiffPointCloud(nullptr);
     if (!output.isValid()) {
         emit errorOccurred(QString("图像数据无效: %1").arg(filePath));
         return false;

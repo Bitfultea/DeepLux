@@ -496,7 +496,7 @@ void ViewportWidget::updateCanvasStatus() {
         const int y = qRound(m_lastImagePoint.y());
         if (x >= 0 && y >= 0 && x < image.width() && y < image.height()) {
             const QColor pixel = image.pixelColor(x, y);
-            const int gray = image.isGrayscale() ? pixel.red() : qGray(pixel.rgb());
+            const int gray = (image.format() == QImage::Format_Grayscale8) ? pixel.red() : qGray(pixel.rgb());
             m_statusGrayLabel->setText(tr("灰度 %1").arg(gray));
             grayShown = true;
         }
@@ -538,6 +538,7 @@ void ViewportWidget::displayData(const DisplayData& data, bool preserveView) {
         switchTo3D();
         if (m_3dContent) {
             m_3dContent->displayData(data);
+            m_3dDisplayedCloudGeneration = m_cloudGeneration;
         }
         m_contentInfoLabel->setText(tr("%1 点").arg(data.pointCloudData()->size()));
         updateFrameRate();
@@ -573,14 +574,14 @@ QImage ViewportWidget::currentImage() const {
     return m_imageWidget ? m_imageWidget->currentImage() : QImage();
 }
 
-void ViewportWidget::displayImage(const QImage& image, bool preserveView) {
+void ViewportWidget::displayImage(const QImage& image, bool preserveView, const ImageCoordinateProvenance& provenance) {
     advanceContentGeneration();
     ++m_cloudGeneration;
     m_cachedCloudData = DisplayData();
     m_hasCachedCloud = false;
     m_cachedImage = image;
     m_hasCachedImage = true;
-    m_imageCoordinateProvenance = newImageCoordinateSource(image.size());
+    m_imageCoordinateProvenance = provenance.isValid() ? provenance : newImageCoordinateSource(image.size());
     switchTo2D();
     setImageWidgetImage(image, preserveView);
     m_contentInfoLabel->setText(tr("%1 × %2").arg(image.width()).arg(image.height()));
@@ -609,6 +610,7 @@ void ViewportWidget::setDualData(const QImage& image, const DisplayData& cloudDa
         switchTo3D();
         if (m_3dContent) {
             m_3dContent->displayData(cloudData);
+            m_3dDisplayedCloudGeneration = m_cloudGeneration;
         }
         if (cloudData.pointCloudData()) {
             m_contentInfoLabel->setText(tr("%1 点").arg(cloudData.pointCloudData()->size()));
@@ -641,8 +643,10 @@ bool ViewportWidget::setDisplayMode(DisplayMode mode) {
         emit imageDisplayed();
     } else {
         switchTo3D();
-        if (m_3dContent)
+        if (m_3dContent && m_3dDisplayedCloudGeneration != m_cloudGeneration) {
             m_3dContent->displayData(m_cachedCloudData);
+            m_3dDisplayedCloudGeneration = m_cloudGeneration;
+        }
     }
     updateToggleAction();
     return true;
@@ -669,6 +673,7 @@ void ViewportWidget::updateToggleAction() {
 void ViewportWidget::clearDisplay() {
     advanceContentGeneration();
     ++m_cloudGeneration;
+    m_3dDisplayedCloudGeneration = 0;
     if (m_3dContent) {
         m_3dContent->clearDisplay();
     }

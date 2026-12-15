@@ -10,9 +10,11 @@
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QToolButton>
+#include <QVBoxLayout>
 #include <QtTest/QtTest>
 #include <core/base/ModuleBase.h>
 #include <core/manager/PluginManager.h>
+#include <ui/ThemeManager.h>
 #include <ui/widgets/PropertyPanel.h>
 
 using namespace DeepLux;
@@ -240,6 +242,7 @@ private slots:
     void testEditingFinishedCommitsOnce();
     void testNumberMatrixEditsAndViewportPickSignal();
     void testLongLabelAndOptionsUseFullWidthRow();
+    void testCompactInspectorInputsUnderMainWindowTheme();
 };
 
 void TestPropertyPanel::testEditingTextParamUpdatesModuleAndEmitsSignal() {
@@ -698,6 +701,66 @@ void TestPropertyPanel::testLongLabelAndOptionsUseFullWidthRow() {
     QVERIFY(combo != nullptr);
     QVERIFY2(combo->width() > 150,
              qPrintable(QStringLiteral("long-option combo needs full row width, got %1").arg(combo->width())));
+}
+
+void TestPropertyPanel::testCompactInspectorInputsUnderMainWindowTheme() {
+    // 复现真实主窗口层级：MainWindow 全局 QSS 为常规输入框设置 min-height: 32px，
+    // 检查器 PropertyPanel 必须覆写为紧凑高度，且不得让 QDoubleSpinBox 内嵌 QLineEdit 双重撑高。
+    QWidget host;
+    host.setStyleSheet(ThemeManager::styleSheet(false));
+    auto* hostLayout = new QVBoxLayout(&host);
+    hostLayout->setContentsMargins(0, 0, 0, 0);
+
+    auto* panel = new PropertyPanel(&host);
+    panel->applyTheme(false);
+    hostLayout->addWidget(panel);
+
+    PropertyPanelTestModule module;
+    PluginInfo info;
+    info.ui = QJsonObject{
+        {QStringLiteral("parameters"),
+         QJsonObject{
+             {QStringLiteral("textParam"), QJsonObject{{QStringLiteral("label"), QStringLiteral("图像路径")},
+                                                       {QStringLiteral("editor"), QStringLiteral("file")},
+                                                       {QStringLiteral("order"), 1}}},
+             {QStringLiteral("numberParam"),
+              QJsonObject{{QStringLiteral("label"), QStringLiteral("曝光时间")}, {QStringLiteral("order"), 2}}},
+             {QStringLiteral("boolParam"),
+              QJsonObject{{QStringLiteral("label"), QStringLiteral("末尾循环")}, {QStringLiteral("order"), 3}}},
+         }}};
+    panel->setPluginInfo(info);
+    panel->setModule(&module);
+
+    host.resize(300, 420);
+    host.show();
+    QCoreApplication::processEvents();
+
+    auto* lineEdit = panel->findChild<QLineEdit*>(QStringLiteral("ParamEditor_textParam"));
+    auto* spinBox = panel->findChild<QDoubleSpinBox*>(QStringLiteral("ParamEditor_numberParam"));
+    auto* checkBox = panel->findChild<QCheckBox*>(QStringLiteral("ParamEditor_boolParam"));
+    QVERIFY(lineEdit != nullptr);
+    QVERIFY(spinBox != nullptr);
+    QVERIFY(checkBox != nullptr);
+
+    QVERIFY2(lineEdit->height() >= 22 && lineEdit->height() <= 28,
+             qPrintable(QStringLiteral("expected compact QLineEdit height 22..28, got %1").arg(lineEdit->height())));
+    QVERIFY2(
+        spinBox->height() >= 22 && spinBox->height() <= 28,
+        qPrintable(QStringLiteral("expected compact QDoubleSpinBox height 22..28, got %1").arg(spinBox->height())));
+
+    const int gap =
+        spinBox->mapTo(&host, QPoint(0, 0)).y() - (lineEdit->mapTo(&host, QPoint(0, 0)).y() + lineEdit->height());
+    QVERIFY2(gap >= 2 && gap <= 6,
+             qPrintable(QStringLiteral("expected compact vertical gap 2..6px between rows, got %1").arg(gap)));
+
+    PropertyPanelChoiceModule choiceModule;
+    panel->setPluginInfo(PluginInfo{});
+    panel->setModule(&choiceModule);
+    QCoreApplication::processEvents();
+    auto* combo = panel->findChild<QComboBox*>(QStringLiteral("ParamEditor_mode"));
+    QVERIFY(combo != nullptr);
+    QVERIFY2(combo->height() >= 22 && combo->height() <= 28,
+             qPrintable(QStringLiteral("expected compact QComboBox height 22..28, got %1").arg(combo->height())));
 }
 
 QTEST_MAIN(TestPropertyPanel)

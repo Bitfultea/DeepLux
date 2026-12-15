@@ -101,7 +101,7 @@ bool PreProcessing3DPlugin::doValidateParams(const QJsonObject& params, QString&
 
 bool PreProcessing3DPlugin::process(const ImageData& input, ImageData& output) {
     output = input;
-    const bool hasPointCloud = MeasurementData::pointCloud(input, nullptr).has_value();
+    const bool hasPointCloud = MeasurementData::hasPointCloud(input);
     // 阶7 批2 复核沿用：只取一次参数快照，验证与执行复用同一快照
     const QJsonObject params = currentParams();
     QString perr;
@@ -313,7 +313,7 @@ bool PreProcessing3DPlugin::process(const ImageData& input, ImageData& output) {
                 cloud.points.emplace_back(x * downsampleStep * scaleX, y * downsampleStep * scaleY, z);
             }
         }
-        MeasurementData::setPointCloud(output, cloud);
+        MeasurementData::setPointCloud(output, std::move(cloud));
     }
     Logger::instance().debug(QString("3D预处理: valid=%1 filtered=%2 值域[%3,%4]")
                                  .arg(valid)

@@ -73,8 +73,8 @@ public:
     };
 
     NumberMatrixEditor(QList<Column> columns, int minimumRows, int maximumRows, QWidget* parent = nullptr)
-        : QWidget(parent), m_columns(std::move(columns)), m_minimumRows(qMax(1, minimumRows)),
-          m_maximumRows(qMax(m_minimumRows, maximumRows)) {
+        : QWidget(parent), m_columns(std::move(columns)), m_minimumRows(qMax(0, minimumRows)),
+          m_maximumRows(qMax(qMax(1, m_minimumRows), maximumRows)) {
         // 让 PropertyPanel 的错误标记（红色边框样式表）能画出来
         setAttribute(Qt::WA_StyledBackground, true);
         auto* layout = new QVBoxLayout(this);
@@ -235,6 +235,14 @@ private:
         }
 
         m_addButton->setText(tr("+ 添加矩形"));
+        if (m_modelRows.isEmpty()) {
+            auto* emptyHint = new QLabel(tr("尚未设置裁剪区域，可在主视窗框选或点击下方添加"), this);
+            emptyHint->setObjectName(QStringLiteral("NumberMatrixEmptyHint"));
+            emptyHint->setProperty("paramDescription", QStringLiteral("true"));
+            emptyHint->setWordWrap(true);
+            m_rowLayout->addWidget(emptyHint);
+            m_rowWidgets.append(emptyHint);
+        }
         m_rowLayout->addWidget(m_addButton);
         m_addButton->setVisible(m_modelRows.size() < m_maximumRows);
     }
@@ -249,11 +257,12 @@ private:
         if (!current.isEmpty()) {
             appended.append(current.last());
         } else {
-            QJsonArray zeros;
-            for (int k = 0; k < m_columns.size(); ++k) {
-                zeros.append(0.0);
+            QJsonArray defaults;
+            for (const Column& col : m_columns) {
+                const double seed = col.minimum > 0.0 ? qMin(50.0, col.maximum) : 0.0;
+                defaults.append(qBound(col.minimum, seed, col.maximum));
             }
-            appended.append(zeros);
+            appended.append(defaults);
         }
         emit commitRequested(appended);
     }
@@ -294,8 +303,8 @@ void PropertyPanel::setupUi() {
     m_contentWidget->setObjectName("PropertyPanelContent");
     m_contentWidget->setAutoFillBackground(true);
     m_contentLayout = new QVBoxLayout(m_contentWidget);
-    m_contentLayout->setContentsMargins(10, 10, 10, 10);
-    m_contentLayout->setSpacing(6);
+    m_contentLayout->setContentsMargins(8, 6, 8, 8);
+    m_contentLayout->setSpacing(4);
     m_contentLayout->addStretch();
 
     m_scrollArea->setWidget(m_contentWidget);
@@ -412,11 +421,12 @@ void PropertyPanel::loadParams() {
     if (!params.isEmpty()) {
         QGroupBox* paramsGroup = new QGroupBox(tr("参数"));
         QFormLayout* paramsLayout = new QFormLayout(paramsGroup);
+        paramsLayout->setContentsMargins(8, 6, 8, 8);
         paramsLayout->setRowWrapPolicy(QFormLayout::DontWrapRows);
         paramsLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
         paramsLayout->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
         paramsLayout->setHorizontalSpacing(8);
-        paramsLayout->setVerticalSpacing(8);
+        paramsLayout->setVerticalSpacing(4);
 
         const QStringList sortedKeys = sortedParamKeys(params);
 
@@ -898,14 +908,21 @@ void PropertyPanel::applyTheme(bool isDark) {
                           "QWidget#PropertyPanelContent { background-color: %1; }"
                           "QLabel { color: %2; background-color: transparent; }"
                           "QGroupBox { color: %2; border: 1px solid %3; border-radius: 4px; "
-                          "  margin-top: 8px; padding-top: 8px; background-color: %1; }"
+                          "  margin-top: 6px; padding-top: 6px; background-color: %1; }"
                           "QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 4px; }"
+                          // 显式覆写主窗口全局 QSS 的 min-height: 32px，保持检查器表单紧凑，
+                          // 并清零 SpinBox 内部 QLineEdit 的内边距与边框避免双重撑高。
                           "QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox { "
-                          "  background-color: %1; color: %2; border: 1px solid %3; padding: 4px; border-radius: 2px; }"
+                          "  background-color: %1; color: %2; border: 1px solid %3; "
+                          "  min-height: 22px; max-height: 22px; padding: 1px 6px; border-radius: 3px; }"
                           "QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus { "
                           "  border: 1px solid #0078d7; }"
-                          "QCheckBox { color: %2; background-color: transparent; spacing: 6px; }"
-                          "QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid %3; "
+                          "QSpinBox QLineEdit, QDoubleSpinBox QLineEdit { "
+                          "  min-height: 0px; max-height: 22px; padding: 0px; border: none; "
+                          "  background-color: transparent; }"
+                          "QSpinBox QLineEdit:focus, QDoubleSpinBox QLineEdit:focus { border: none; }"
+                          "QCheckBox { color: %2; background-color: transparent; spacing: 6px; min-height: 22px; }"
+                          "QCheckBox::indicator { width: 15px; height: 15px; border: 1px solid %3; "
                           "  border-radius: 3px; background-color: %1; }"
                           "QCheckBox::indicator:checked { background-color: #0078d7; border-color: #0078d7; }"
                           "QWidget#ModuleInfoContainer { background-color: %1; border-top: 1px solid %3; }"

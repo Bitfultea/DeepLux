@@ -177,13 +177,38 @@ QString computeImageHash(const cv::Mat& image) {
 
 // 由二值掩膜导出 bbox（sam_server._mask_to_bbox 口径：[x1,y1,w,h]，w=x2-x1+1）
 QRectF maskToBbox(const cv::Mat& mask) {
-    cv::Mat idx;
-    cv::findNonZero(mask > 0, idx);
-    if (idx.empty())
+    if (mask.empty())
         return QRectF();
-    cv::Rect bb = cv::boundingRect(idx);
-    return QRectF(bb.x, bb.y, bb.width - 1 + 1.0, bb.height - 1 + 1.0);
-    // 注：sam_server 用 xs.max()-xs.min()+1，等价于 boundingRect.width
+    if (mask.type() != CV_8UC1) {
+        cv::Mat idx;
+        cv::findNonZero(mask > 0, idx);
+        if (idx.empty())
+            return QRectF();
+        const cv::Rect bb = cv::boundingRect(idx);
+        return QRectF(bb.x, bb.y, bb.width, bb.height);
+    }
+    int minX = mask.cols;
+    int minY = mask.rows;
+    int maxX = -1;
+    int maxY = -1;
+    for (int y = 0; y < mask.rows; ++y) {
+        const uchar* row = mask.ptr<uchar>(y);
+        for (int x = 0; x < mask.cols; ++x) {
+            if (row[x] != 0) {
+                if (x < minX)
+                    minX = x;
+                if (x > maxX)
+                    maxX = x;
+                if (y < minY)
+                    minY = y;
+                if (y > maxY)
+                    maxY = y;
+            }
+        }
+    }
+    if (maxX < minX || maxY < minY)
+        return QRectF();
+    return QRectF(minX, minY, maxX - minX + 1.0, maxY - minY + 1.0);
 }
 
 // 坐标变换（安装版 apply_coords 口径：纯缩放）
@@ -228,8 +253,7 @@ struct SamOnnxInference::Impl {
     // cancel
     std::atomic<bool> cancelled{false};
 
-    // 预处理：RGB → resize → **先归一化后零填充**（安装版 Sam.preprocess 口径，
-    // P0-1 修正：填充区值为归一化空间的 0 而非 (0-mean)/std≈[-2.118,...]）
+    // 预处理：RGB → resize → **先归一化后零填充**（融合循环直接输出 HWC→NCHW + 0 填充，免 8 个中间大图分配）
     cv::Mat preprocess(const cv::Mat& image, QSize& outInputSize) {
         int h = image.rows, w = image.cols;
         QSize newSize = getPreprocessShape(h, w);
@@ -237,27 +261,30 @@ struct SamOnnxInference::Impl {
 
         cv::Mat resized = SamNativeDetail::resizePillowBilinear(image, cv::Size(newSize.width(), newSize.height()));
 
-        // 先归一化（per-channel (x-mean)/std）
-        cv::Mat resizedf;
-        resized.convertTo(resizedf, CV_32FC3);
-        cv::Mat chs[3];
-        cv::split(resizedf, chs);
-        for (int c = 0; c < 3; ++c)
-            chs[c] = (chs[c] - PIXEL_MEAN[c]) / PIXEL_STD[c];
-        cv::Mat normalized;
-        cv::merge(chs, 3, normalized);
+        constexpr int planeElems = TARGET_SIZE * TARGET_SIZE;
+        cv::Mat blob = cv::Mat::zeros(1, 3 * planeElems, CV_32F);
+        float* dst0 = blob.ptr<float>(0);
+        float* dst1 = dst0 + planeElems;
+        float* dst2 = dst1 + planeElems;
 
-        // 后零填充（归一化空间 0 = 无信息；1024² 底色）
-        cv::Mat padded = cv::Mat::zeros(TARGET_SIZE, TARGET_SIZE, CV_32FC3);
-        normalized.copyTo(padded(cv::Rect(0, 0, newSize.width(), newSize.height())));
+        const float mean0 = static_cast<float>(PIXEL_MEAN[0]);
+        const float mean1 = static_cast<float>(PIXEL_MEAN[1]);
+        const float mean2 = static_cast<float>(PIXEL_MEAN[2]);
+        const float invStd0 = static_cast<float>(1.0 / PIXEL_STD[0]);
+        const float invStd1 = static_cast<float>(1.0 / PIXEL_STD[1]);
+        const float invStd2 = static_cast<float>(1.0 / PIXEL_STD[2]);
 
-        // HWC → NCHW
-        cv::split(padded, chs);
-        cv::Mat blob(1, 3 * TARGET_SIZE * TARGET_SIZE, CV_32F);
-        float* dst = (float*) blob.data;
-        for (int c = 0; c < 3; ++c) {
-            cv::Mat flat = chs[c].reshape(1, 1);
-            std::memcpy(dst + c * TARGET_SIZE * TARGET_SIZE, flat.data, TARGET_SIZE * TARGET_SIZE * sizeof(float));
+        const int rows = std::min(resized.rows, TARGET_SIZE);
+        const int cols = std::min(resized.cols, TARGET_SIZE);
+        for (int y = 0; y < rows; ++y) {
+            const cv::Vec3b* srcRow = resized.ptr<cv::Vec3b>(y);
+            const int rowOffset = y * TARGET_SIZE;
+            for (int x = 0; x < cols; ++x) {
+                const cv::Vec3b& px = srcRow[x];
+                dst0[rowOffset + x] = (static_cast<float>(px[0]) - mean0) * invStd0;
+                dst1[rowOffset + x] = (static_cast<float>(px[1]) - mean1) * invStd1;
+                dst2[rowOffset + x] = (static_cast<float>(px[2]) - mean2) * invStd2;
+            }
         }
         return blob;
     }

@@ -81,8 +81,7 @@ bool MatchingPlugin::process(const ImageData& input, ImageData& output) {
     m_matchThreshold = params["matchThreshold"].toDouble();
     m_maxMatches = params["maxMatches"].toInt();
 
-    // 执行模板匹配
-    m_resultMat = image.clone();
+    // 执行模板匹配（无匹配时不克隆整图）
     const std::vector<MatchResult> matches = matchTemplate(image, m_template, m_matchThreshold);
 
     if (matches.empty()) {
@@ -90,6 +89,7 @@ bool MatchingPlugin::process(const ImageData& input, ImageData& output) {
         return false;
     }
 
+    m_resultMat = image.clone();
     m_matchCount = static_cast<int>(matches.size());
 
     // 绘制匹配结果
@@ -162,27 +162,103 @@ std::vector<MatchingPlugin::MatchResult> MatchingPlugin::matchTemplate(const cv:
     cv::Mat result;
     cv::matchTemplate(gray, templGray, result, cv::TM_CCOEFF_NORMED);
 
-    // 使用minMaxLoc找局部最大值而不是findNonZero
-    while (true) {
-        double minVal, maxVal;
-        cv::Point minLoc, maxLoc;
-        cv::minMaxLoc(result, &minVal, &maxVal, &minLoc, &maxLoc);
+    if (m_maxMatches <= 0) {
+        return results;
+    }
 
-        if (maxVal >= threshold) {
-            results.push_back({cv::Rect(maxLoc.x, maxLoc.y, templ.cols, templ.rows), qBound(0.0, maxVal, 1.0)});
+    if (m_maxMatches == 1 || templ.cols < 4 || templ.rows < 4) {
+        while (true) {
+            double minVal = 0.0, maxVal = 0.0;
+            cv::Point minLoc, maxLoc;
+            cv::minMaxLoc(result, &minVal, &maxVal, &minLoc, &maxLoc);
 
-            // 抑制当前匹配区域的响应值，避免重叠
-            cv::Rect suppressRegion(std::max(0, maxLoc.x - templ.cols / 2), std::max(0, maxLoc.y - templ.rows / 2),
-                                    templ.cols * 2, templ.rows * 2);
-            suppressRegion &= cv::Rect(0, 0, result.cols, result.rows);
-            cv::Mat(result, suppressRegion) = cv::Scalar(0);
-        } else {
-            break;
+            if (maxVal >= threshold) {
+                results.push_back({cv::Rect(maxLoc.x, maxLoc.y, templ.cols, templ.rows), qBound(0.0, maxVal, 1.0)});
+                cv::Rect suppressRegion(std::max(0, maxLoc.x - templ.cols / 2), std::max(0, maxLoc.y - templ.rows / 2),
+                                        templ.cols * 2, templ.rows * 2);
+                suppressRegion &= cv::Rect(0, 0, result.cols, result.rows);
+                cv::Mat(result, suppressRegion) = cv::Scalar(0);
+            } else {
+                break;
+            }
+
+            if (static_cast<int>(results.size()) >= m_maxMatches) {
+                break;
+            }
         }
+        return results;
+    }
 
+    // 单趟分块极大值提取 + 贪心 NMS：每块宽 templ.cols/2、高 templ.rows/2 严格落在抑制框内部，
+    // 每块至多一个极大值能通过 NMS，等价于全图贪心 minMaxLoc 抑制且无需每轮扫描整幅响应图。
+    const int tileW = std::max(1, templ.cols / 2);
+    const int tileH = std::max(1, templ.rows / 2);
+    const int tilesX = (result.cols + tileW - 1) / tileW;
+    const int tilesY = (result.rows + tileH - 1) / tileH;
+    struct Candidate {
+        double score = -1.0;
+        int x = 0;
+        int y = 0;
+        bool valid = false;
+    };
+    std::vector<Candidate> tiles(static_cast<size_t>(tilesX) * static_cast<size_t>(tilesY));
+    const double thresh = threshold;
+    for (int y = 0; y < result.rows; ++y) {
+        const float* row = result.ptr<float>(y);
+        const int ty = y / tileH;
+        const size_t tileRowBase = static_cast<size_t>(ty) * static_cast<size_t>(tilesX);
+        for (int x = 0; x < result.cols; ++x) {
+            const double val = static_cast<double>(row[x]);
+            if (val < thresh) {
+                continue;
+            }
+            Candidate& cell = tiles[tileRowBase + static_cast<size_t>(x / tileW)];
+            if (!cell.valid || val > cell.score) {
+                cell.score = val;
+                cell.x = x;
+                cell.y = y;
+                cell.valid = true;
+            }
+        }
+    }
+
+    std::vector<Candidate> candidates;
+    candidates.reserve(tiles.size() / 4 + 16);
+    for (const Candidate& c : tiles) {
+        if (c.valid) {
+            candidates.push_back(c);
+        }
+    }
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+        if (a.score != b.score)
+            return a.score > b.score;
+        if (a.y != b.y)
+            return a.y < b.y;
+        return a.x < b.x;
+    });
+
+    std::vector<cv::Rect> suppressRects;
+    suppressRects.reserve(static_cast<size_t>(m_maxMatches));
+    for (const Candidate& cand : candidates) {
+        const cv::Point pt(cand.x, cand.y);
+        bool suppressed = false;
+        for (const cv::Rect& sr : suppressRects) {
+            if (sr.contains(pt)) {
+                suppressed = true;
+                break;
+            }
+        }
+        if (suppressed) {
+            continue;
+        }
+        results.push_back({cv::Rect(cand.x, cand.y, templ.cols, templ.rows), qBound(0.0, cand.score, 1.0)});
         if (static_cast<int>(results.size()) >= m_maxMatches) {
             break;
         }
+        cv::Rect suppressRegion(std::max(0, cand.x - templ.cols / 2), std::max(0, cand.y - templ.rows / 2),
+                                templ.cols * 2, templ.rows * 2);
+        suppressRegion &= cv::Rect(0, 0, result.cols, result.rows);
+        suppressRects.push_back(suppressRegion);
     }
     return results;
 }

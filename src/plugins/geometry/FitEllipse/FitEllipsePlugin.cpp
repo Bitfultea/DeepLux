@@ -70,20 +70,33 @@ bool parseParamsStrict(const QJsonObject& params, FitEllipsePlugin::ParsedParams
     return true;
 }
 
-double pointEllipseResidual(const QPointF& p, const FitEllipsePlugin::EllipseResult& e) {
-    // 旋转回椭圆坐标系后的归一化半径偏差（几何近似残差）
-    const double rad = e.phi * M_PI / 180.0;
-    const double cosA = std::cos(rad);
-    const double sinA = std::sin(rad);
-    const double dx = p.x() - e.centerX;
-    const double dy = p.y() - e.centerY;
-    const double xr = dx * cosA + dy * sinA;
-    const double yr = -dx * sinA + dy * cosA;
-    const double a = e.majorR;
-    const double b = e.minorR > 0.0 ? e.minorR : 1e-6;
-    const double rNorm = std::sqrt((xr * xr) / (a * a) + (yr * yr) / (b * b));
-    return std::abs(rNorm - 1.0) * a;
-}
+struct EllipseEval {
+    double cx = 0.0;
+    double cy = 0.0;
+    double cosA = 1.0;
+    double sinA = 0.0;
+    double a = 1.0;
+    double invA2 = 1.0;
+    double invB2 = 1.0;
+
+    explicit EllipseEval(const FitEllipsePlugin::EllipseResult& e) : cx(e.centerX), cy(e.centerY), a(e.majorR) {
+        const double rad = e.phi * M_PI / 180.0;
+        cosA = std::cos(rad);
+        sinA = std::sin(rad);
+        const double b = e.minorR > 0.0 ? e.minorR : 1e-6;
+        invA2 = 1.0 / (a * a);
+        invB2 = 1.0 / (b * b);
+    }
+
+    double residual(const QPointF& p) const {
+        const double dx = p.x() - cx;
+        const double dy = p.y() - cy;
+        const double xr = dx * cosA + dy * sinA;
+        const double yr = -dx * sinA + dy * cosA;
+        const double rNorm = std::sqrt(xr * xr * invA2 + yr * yr * invB2);
+        return std::abs(rNorm - 1.0) * a;
+    }
+};
 
 #ifdef DEEPLUX_HAS_OPENCV
 bool fitEllipseCv(const QVector<QPointF>& points, FitEllipsePlugin::EllipseResult& result) {
@@ -158,51 +171,67 @@ bool FitEllipsePlugin::fitEllipseRobust(const QVector<QPointF>& points, double t
     if (threshold <= 0.0) {
         return fitEllipseCv(uniq, result);
     }
-    // RANSAC 稳健估计：每轮打乱索引取前 5 个唯一点（无带重复随机抽取/逐点查重），
-    // 按阈值统计内点，取最优内点集重拟合；采样次数硬上限并检查取消令牌。
+    // RANSAC 稳健估计：每轮 5 步部分 Fisher-Yates 取 5 个唯一点，
+    // 外提三角/轴参数并原地计数，循环后按最优模型提取内点重拟合。
     const int attempts = qBound(1, iterations, kMaxRansacAttempts);
     std::mt19937 rng(0xE11F5Eu);
-    QVector<int> idx(uniq.size());
+    const int n = uniq.size();
+    QVector<int> idx(n);
     std::iota(idx.begin(), idx.end(), 0);
-    QVector<QPointF> bestInliers;
+    QVector<QPointF> sample(5);
+    int bestCount = 0;
     double bestError = 0.0;
+    EllipseResult bestCandidate;
     for (int attempt = 0; attempt < attempts; ++attempt) {
         if (isCancellationRequested()) {
             return false;
         }
-        std::shuffle(idx.begin(), idx.end(), rng);
-        QVector<QPointF> sample;
         for (int i = 0; i < 5; ++i) {
-            sample.append(uniq[idx[i]]);
+            std::uniform_int_distribution<int> dist(i, n - 1);
+            std::swap(idx[i], idx[dist(rng)]);
+            sample[i] = uniq[idx[i]];
         }
         EllipseResult candidate;
         if (!fitEllipseCv(sample, candidate)) {
             continue;
         }
-        QVector<QPointF> inliers;
+        const EllipseEval eval(candidate);
+        int inlierCount = 0;
         double err = 0.0;
-        for (const QPointF& p : uniq) {
-            const double r = pointEllipseResidual(p, candidate);
+        for (int pi = 0; pi < n; ++pi) {
+            const double r = eval.residual(uniq[pi]);
             if (r <= threshold) {
-                inliers.append(p);
+                ++inlierCount;
                 err += r;
             }
+            if (inlierCount + (n - 1 - pi) < bestCount) {
+                break;
+            }
         }
-        if (inliers.size() > bestInliers.size() ||
-            (inliers.size() == bestInliers.size() && inliers.size() >= 5 && err < bestError)) {
-            bestInliers = inliers;
+        if (inlierCount > bestCount || (inlierCount == bestCount && inlierCount >= 5 && err < bestError)) {
+            bestCount = inlierCount;
             bestError = err;
+            bestCandidate = candidate;
         }
     }
-    if (bestInliers.size() < 5) {
+    if (bestCount < 5) {
         return false; // 失败关闭，不返回被离群点拉偏的结果
     }
-    if (!fitEllipseCv(bestInliers, result)) {
+    QVector<QPointF> bestInliers;
+    bestInliers.reserve(bestCount);
+    const EllipseEval bestEval(bestCandidate);
+    for (const QPointF& p : uniq) {
+        if (bestEval.residual(p) <= threshold) {
+            bestInliers.append(p);
+        }
+    }
+    if (bestInliers.size() < 5 || !fitEllipseCv(bestInliers, result)) {
         return false;
     }
+    const EllipseEval finalEval(result);
     double total = 0.0;
     for (const QPointF& p : bestInliers) {
-        total += pointEllipseResidual(p, result);
+        total += finalEval.residual(p);
     }
     result.error = total / bestInliers.size();
     return true;

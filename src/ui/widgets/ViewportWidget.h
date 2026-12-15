@@ -75,7 +75,8 @@ public:
     void displayData(const DisplayData& data, bool preserveView = false);
 
     // Display image to this viewport (2D mode)
-    void displayImage(const QImage& image, bool preserveView = false);
+    void displayImage(const QImage& image, bool preserveView = false,
+                      const ImageCoordinateProvenance& provenance = ImageCoordinateProvenance());
 
     // Clear the display
     void clearDisplay();
@@ -287,6 +288,7 @@ private:
     QList<QPolygonF> m_regionPolygons;
     // 用单调递增的点云世代号作缓存键，避免裸指针地址 ABA 复用导致的脏缓存命中。
     quint64 m_cloudGeneration = 0;
+    quint64 m_3dDisplayedCloudGeneration = 0;
     QList<QPolygonF> m_regionPolylinesSignature;
     quint64 m_regionPolylinesGeneration = 0;
     mutable std::optional<MeasurementData::RasterGridFit> m_cachedRasterGrid;

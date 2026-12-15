@@ -332,7 +332,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), m_displayManager(
                 IModule* module = m_flowModules.value(moduleName, nullptr);
                 if (out.isValid() && dynamic_cast<IDisplayPort*>(module) &&
                     (m_selectedModuleId.isEmpty() || m_selectedModuleId == moduleName)) {
-                    const auto cloud = MeasurementData::pointCloud(out, nullptr);
+                    const auto cloud = MeasurementData::pointCloudRef(out, nullptr);
                     if (cloud && !cloud->isEmpty()) {
                         const DisplayFrame frame = RunEngine::instance().latestDisplayFrame();
                         const bool hasImageFrame = frame.runId == RunEngine::instance().lastRunId() &&
@@ -384,6 +384,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), m_displayManager(
     // 专门处理（断点文案），这里只处理用户暂停（Agent pause_flow / Service::pauseRun），
     // 做与断点同等的 UI 更新并区分原因，避免 Breakpoint 重复触发或状态被覆盖。
     connect(&RunEngine::instance(), &RunEngine::pauseHit, this, [this](const QString& moduleName, PauseReason reason) {
+        if (reason == PauseReason::UserInput) {
+            handleUserInputPauseHit(moduleName);
+            return;
+        }
         if (reason != PauseReason::User) {
             return;
         }
@@ -695,6 +699,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), m_displayManager(
 }
 
 MainWindow::~MainWindow() {
+    RunEngine::instance().setInteractiveInputPauseEnabled(false);
+    m_pendingUserInputPauseModuleId.clear();
+    m_pendingStepAfterUserInput = false;
     // QWidget 基类会在成员析构之后才清理子视口；必须先在成员仍有效时退出框选。
     endCropRegionPick();
     // 子对象析构顺序可能先释放 DisplayManager，再由 QUndoStack::clear 发 indexChanged；
@@ -1244,6 +1251,8 @@ void MainWindow::onProjectOpened(Project* project) {
     if (!project)
         return;
 
+    m_pendingUserInputPauseModuleId.clear();
+    m_pendingStepAfterUserInput = false;
     RunEngine::instance().stop();
     RunEngine::instance().clearModules();
     setUiRunningState(false, false);
@@ -1420,6 +1429,8 @@ void MainWindow::onProjectClosed() {
         m_flowLayoutCoordinator->setProject(nullptr);
     }
 
+    m_pendingUserInputPauseModuleId.clear();
+    m_pendingStepAfterUserInput = false;
     // RunEngine borrows flow-module pointers; detach them before the controller deletes the modules.
     RunEngine::instance().stop();
     RunEngine::instance().clearModules();
@@ -2705,26 +2716,57 @@ void MainWindow::onLogAdded(const LogEntry& entry) {
         m_logTable->removeRow(0);
     }
 
+    struct CachedLogStyle {
+        bool valid = false;
+        bool isDark = false;
+        int baseFontSize = -1;
+        QString monoFamily;
+        QColor timeColor;
+        QColor red;
+        QColor warn;
+        QColor green;
+        QColor accent;
+        QFont timeFont;
+        QFont levelFont;
+    };
+    static CachedLogStyle s_logStyle;
+    const LayoutMetrics logMetrics = ThemeManager::layoutMetrics();
+    const QString monoFamily = ThemeManager::monoFamily();
+    if (!s_logStyle.valid || s_logStyle.isDark != m_isDarkTheme || s_logStyle.baseFontSize != logMetrics.baseFontSize ||
+        s_logStyle.monoFamily != monoFamily) {
+        const ThemeTokens logTokens = ThemeManager::tokens(m_isDarkTheme);
+        s_logStyle.valid = true;
+        s_logStyle.isDark = m_isDarkTheme;
+        s_logStyle.baseFontSize = logMetrics.baseFontSize;
+        s_logStyle.monoFamily = monoFamily;
+        s_logStyle.timeColor = QColor(logTokens.text3);
+        s_logStyle.red = QColor(logTokens.red);
+        s_logStyle.warn = QColor(logTokens.warn);
+        s_logStyle.green = QColor(logTokens.green);
+        s_logStyle.accent = QColor(logTokens.accent);
+        s_logStyle.timeFont = QFont(monoFamily, logMetrics.baseFontSize - 2);
+        s_logStyle.levelFont = QFont(monoFamily, logMetrics.baseFontSize - 3);
+    }
+
     int row = m_logTable->rowCount();
     m_logTable->insertRow(row);
 
     // 时间
     QTableWidgetItem* timeItem = new QTableWidgetItem(entry.timestamp.toString("hh:mm:ss.zzz"));
-    const ThemeTokens logTokens = ThemeManager::tokens(m_isDarkTheme);
-    timeItem->setForeground(QColor(logTokens.text3));
-    timeItem->setFont(QFont(ThemeManager::monoFamily(), ThemeManager::layoutMetrics().baseFontSize - 2));
+    timeItem->setForeground(s_logStyle.timeColor);
+    timeItem->setFont(s_logStyle.timeFont);
     m_logTable->setItem(row, 0, timeItem);
 
     // 级别：彩色徽标 + 文字级别名，不只依赖颜色。
     QString levelStr = Logger::levelToString(entry.level);
     QTableWidgetItem* levelItem = new QTableWidgetItem(levelStr);
-    const QString levelFg = entry.level == LogLevel::Error     ? logTokens.red
-                            : entry.level == LogLevel::Warning ? logTokens.warn
-                            : entry.level == LogLevel::Success ? logTokens.green
-                                                               : logTokens.accent;
-    levelItem->setForeground(QColor(levelFg));
+    const QColor& levelFg = entry.level == LogLevel::Error     ? s_logStyle.red
+                            : entry.level == LogLevel::Warning ? s_logStyle.warn
+                            : entry.level == LogLevel::Success ? s_logStyle.green
+                                                               : s_logStyle.accent;
+    levelItem->setForeground(levelFg);
     // 底色由 LogLevelBadgeDelegate 画成圆角徽标；整格 setBackground 会铺成方块，破坏行观感。
-    levelItem->setFont(QFont(ThemeManager::monoFamily(), ThemeManager::layoutMetrics().baseFontSize - 3));
+    levelItem->setFont(s_logStyle.levelFont);
     levelItem->setTextAlignment(Qt::AlignCenter);
     m_logTable->setItem(row, 1, levelItem);
 
@@ -2734,8 +2776,16 @@ void MainWindow::onLogAdded(const LogEntry& entry) {
     QTableWidgetItem* msgItem = new QTableWidgetItem(fullMessage);
     m_logTable->setItem(row, 2, msgItem);
 
-    // 自动滚动到最后一行
-    m_logTable->scrollToBottom();
+    // 合并同一事件循环内的滚动请求，避免密集日志逐行触发全表布局
+    if (!m_logScrollPending) {
+        m_logScrollPending = true;
+        QPointer<QTableWidget> tablePtr = m_logTable;
+        QTimer::singleShot(0, this, [this, tablePtr]() {
+            m_logScrollPending = false;
+            if (tablePtr)
+                tablePtr->scrollToBottom();
+        });
+    }
     // 设计稿 .tab .cnt：徽标显示当前列表里的日志条数（过滤掉的不计入）。
     if (m_logCountBadge)
         m_logCountBadge->setText(QString::number(m_logTable->rowCount()));

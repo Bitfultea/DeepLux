@@ -66,6 +66,9 @@ int connectedComponentCount(const QImage& binaryMask, int stopAfter = 0);
 /// 前景像素计数
 qint64 foregroundCount(const QImage& binaryMask);
 
+/// 无需解码整幅掩膜，直接从 RLE 统计前景像素数；损坏或尺寸不匹配时返回 -1 并置 ok=false
+qint64 rleForegroundCount(const QString& rle, const QSize& expectedSize = QSize(), bool* ok = nullptr);
+
 /**
  * 外轮廓追踪（Moore 邻域，Jacob 停机准则 + 步数上限防死循环）：
  * 追踪 raster 序最上最左连通分量的外边界，返回像素中心整数坐标多边形

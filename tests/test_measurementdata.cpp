@@ -14,6 +14,7 @@ private slots:
     void parsePlane3DRejectsDegeneratePlane();
     void closestSegmentPointsUsesTrueNearestPair();
     void pointCloudRoundTripThroughImageData();
+    void pointCloudZeroCopyRefAndMoveSet();
 };
 
 void TestMeasurementData::parsePoint2DRejects3DList() {
@@ -69,6 +70,41 @@ void TestMeasurementData::pointCloudRoundTripThroughImageData() {
     QVERIFY(parsed.has_value());
     QCOMPARE(static_cast<int>(parsed->points.size()), 1);
     QCOMPARE(parsed->points[0].z(), 3.0);
+}
+
+void TestMeasurementData::pointCloudZeroCopyRefAndMoveSet() {
+    MeasurementData::PointCloudRef emptyRef;
+    QVERIFY(!emptyRef);
+    QCOMPARE(emptyRef.get(), nullptr);
+
+    PointCloudData cloud;
+    cloud.points.emplace_back(1.0, 2.0, 3.0);
+    cloud.points.emplace_back(4.0, 5.0, 6.0);
+
+    MeasurementData::PointCloudRef detachedRef;
+    {
+        ImageData image;
+        QVERIFY(!MeasurementData::hasPointCloud(image));
+        MeasurementData::setPointCloud(image, std::move(cloud));
+        QVERIFY(cloud.points.empty());
+        QVERIFY(MeasurementData::hasPointCloud(image));
+
+        const auto ref1 = MeasurementData::pointCloudRef(image, nullptr);
+        const auto ref2 = MeasurementData::pointCloudRef(image, nullptr);
+        QVERIFY(static_cast<bool>(ref1));
+        QVERIFY(static_cast<bool>(ref2));
+        QCOMPARE(ref1.get(), ref2.get());
+        QCOMPARE(ref1->points.size(), size_t(2));
+        QCOMPARE(ref1->points[1].z(), 6.0);
+
+        detachedRef = ref1;
+        image.removeData(QString::fromLatin1(MeasurementKeys::PointCloud));
+        QVERIFY(!MeasurementData::hasPointCloud(image));
+    }
+
+    QVERIFY(static_cast<bool>(detachedRef));
+    QCOMPARE(detachedRef->points.size(), size_t(2));
+    QCOMPARE(detachedRef->points[0].x(), 1.0);
 }
 
 QTEST_MAIN(TestMeasurementData)

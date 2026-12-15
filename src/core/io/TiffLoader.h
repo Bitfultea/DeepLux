@@ -44,6 +44,8 @@ public:
 
     static bool load(const QString& filePath, PointCloudData& outData, QString& errorMsg,
                      const Config& config = Config());
+    static bool fromMat(const cv::Mat& img, PointCloudData& outData, QString& errorMsg, const Config& config = Config(),
+                        const QString& sourceLabel = QString());
 
     /// NoData 检测结果（阶7 批3复核五轮 P1-1：歧义必须显式上报，不得猜测；
     /// 六轮 P2-2：非法阈值独立上报，不与"未检出"混淆）

@@ -134,6 +134,7 @@ public:
     QGraphicsScene* m_scene;
     QMap<QString, FlowNodeItem*> m_nodes;
     QList<FlowConnectionItem*> m_connections;
+    QSet<QString> m_connectionKeys;
 
     QString m_nextNodeId;
     int m_nodeCounter = 0;
@@ -264,6 +265,10 @@ private:
 
     // 结果分组状态与辅助（secondary 输出默认收起，已有连接的强制可见）
     bool m_resultsExpanded = false;
+    mutable QList<PortSpec> m_cachedVisibleOutputSpecs;
+    mutable int m_cachedUnconnectedSecondaryCount = 0;
+    mutable bool m_outputPortCacheDirty = true;
+    void ensureOutputPortCache() const;
     QList<PortSpec> visibleOutputSpecs() const; // 展开=全部；收起=primary/control + 已连接的 secondary
     int unconnectedSecondaryCount() const;      // 未连接的 secondary 数量（决定是否有可展开/收起项）
     int collapsedSecondaryCount() const;        // 当前被收起的 secondary 数量（"+N ▸"的 N）

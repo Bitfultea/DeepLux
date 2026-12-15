@@ -6,7 +6,10 @@
 #include <QVector>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
+#include <utility>
+#include <vector>
 
 namespace DeepLux {
 
@@ -302,11 +305,58 @@ MeasurementSegmentDistance3D MeasurementData::closestPointsBetweenSegments(const
 }
 
 // ---------------------------------------------------------------------------
-// setPointCloud
+// setPointCloud / pointCloud / zero-copy helpers
 // Stores PointCloudData into ImageData metadata under MeasurementKeys::PointCloud.
 // ---------------------------------------------------------------------------
+QVariant MeasurementData::makePointCloudVariant(PointCloudData&& cloud) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    return QVariant::fromValue(std::move(cloud));
+#else
+    QVariant var(qMetaTypeId<PointCloudData>(), nullptr);
+    if (auto* target = static_cast<PointCloudData*>(var.data())) {
+        *target = std::move(cloud);
+    } else {
+        var = QVariant::fromValue(cloud);
+    }
+    return var;
+#endif
+}
+
 void MeasurementData::setPointCloud(ImageData& image, const PointCloudData& cloud) {
     image.setData(QString::fromLatin1(MeasurementKeys::PointCloud), QVariant::fromValue(cloud));
+}
+
+void MeasurementData::setPointCloud(ImageData& image, PointCloudData&& cloud) {
+    image.setData(QString::fromLatin1(MeasurementKeys::PointCloud), makePointCloudVariant(std::move(cloud)));
+}
+
+bool MeasurementData::hasPointCloud(const ImageData& image) {
+    const QVariant var = image.data(QString::fromLatin1(MeasurementKeys::PointCloud));
+    return var.isValid() && (var.userType() == qMetaTypeId<PointCloudData>() || var.canConvert<PointCloudData>());
+}
+
+MeasurementData::PointCloudRef MeasurementData::pointCloudRef(const QVariant& value, QString* error) {
+    if (!value.isValid()) {
+        if (error)
+            *error = QStringLiteral("point_cloud key not found in ImageData metadata");
+        return {};
+    }
+
+    if (value.userType() == qMetaTypeId<PointCloudData>()) {
+        return PointCloudRef(value);
+    }
+
+    if (value.canConvert<PointCloudData>()) {
+        return PointCloudRef(makePointCloudVariant(value.value<PointCloudData>()));
+    }
+
+    if (error)
+        *error = QStringLiteral("point_cloud value is not a PointCloudData");
+    return {};
+}
+
+MeasurementData::PointCloudRef MeasurementData::pointCloudRef(const ImageData& image, QString* error) {
+    return pointCloudRef(image.data(QString::fromLatin1(MeasurementKeys::PointCloud)), error);
 }
 
 // ---------------------------------------------------------------------------
@@ -314,21 +364,11 @@ void MeasurementData::setPointCloud(ImageData& image, const PointCloudData& clou
 // Retrieves PointCloudData from ImageData metadata.
 // ---------------------------------------------------------------------------
 std::optional<PointCloudData> MeasurementData::pointCloud(const ImageData& image, QString* error) {
-    QVariant var = image.data(QString::fromLatin1(MeasurementKeys::PointCloud));
-
-    if (!var.isValid()) {
-        if (error)
-            *error = QStringLiteral("point_cloud key not found in ImageData metadata");
+    const PointCloudRef ref = pointCloudRef(image, error);
+    if (!ref) {
         return std::nullopt;
     }
-
-    if (var.canConvert<PointCloudData>()) {
-        return var.value<PointCloudData>();
-    }
-
-    if (error)
-        *error = QStringLiteral("point_cloud value is not a PointCloudData");
-    return std::nullopt;
+    return *ref;
 }
 
 // ---------------------------------------------------------------------------
@@ -361,46 +401,6 @@ bool MeasurementData::RasterGridFit::index(double x, double y, int* column, int*
     return true;
 }
 
-namespace {
-
-// 单轴求解：已排序的坐标取值去重后恰为 expected 个等间距格点时给出起点与步长。
-bool fitRasterAxis(std::vector<double> sorted, int expected, double* origin, double* step) {
-    if (expected < 2 || sorted.size() < static_cast<size_t>(expected)) {
-        return false;
-    }
-    const double range = sorted.back() - sorted.front();
-    if (!(range > 0.0) || !std::isfinite(range)) {
-        return false;
-    }
-    // 容差取一格的千分之一：相邻格点间距远大于它，同一格点的浮点抖动远小于它。
-    const double tolerance = (range / (expected - 1)) * 1e-3;
-    std::vector<double> unique;
-    unique.reserve(static_cast<size_t>(expected) + 1);
-    unique.push_back(sorted.front());
-    for (const double value : sorted) {
-        if (value - unique.back() > tolerance) {
-            unique.push_back(value);
-        }
-    }
-    if (unique.size() != static_cast<size_t>(expected)) {
-        return false;
-    }
-    const double fittedStep = (unique.back() - unique.front()) / (expected - 1);
-    if (!(fittedStep > 0.0) || !std::isfinite(fittedStep)) {
-        return false;
-    }
-    for (int k = 0; k < expected; ++k) {
-        if (std::abs(unique[static_cast<size_t>(k)] - (unique.front() + k * fittedStep)) > tolerance) {
-            return false;
-        }
-    }
-    *origin = unique.front();
-    *step = fittedStep;
-    return true;
-}
-
-} // namespace
-
 std::optional<MeasurementData::RasterGridFit> MeasurementData::fitRasterGrid(const PointCloudData& cloud,
                                                                              QSize imageSize) {
     const int columns = imageSize.width();
@@ -408,33 +408,100 @@ std::optional<MeasurementData::RasterGridFit> MeasurementData::fitRasterGrid(con
     if (columns < 2 || rows < 2) {
         return std::nullopt;
     }
-    std::vector<double> xs;
-    std::vector<double> ys;
-    xs.reserve(cloud.points.size());
-    ys.reserve(cloud.points.size());
+    const size_t requiredPoints = static_cast<size_t>(columns) * static_cast<size_t>(rows);
+    if (cloud.points.size() < requiredPoints) {
+        return std::nullopt;
+    }
+
+    // 第一遍 O(N)：求有效点的 X/Y 极值与计数，避免对百万点做两次 O(N log N) 全量排序。
+    double minX = std::numeric_limits<double>::infinity();
+    double maxX = -std::numeric_limits<double>::infinity();
+    double minY = std::numeric_limits<double>::infinity();
+    double maxY = -std::numeric_limits<double>::infinity();
+    size_t finiteCount = 0;
     for (const Eigen::Vector3d& point : cloud.points) {
-        if (!point.allFinite()) {
+        const double x = point.x();
+        const double y = point.y();
+        const double z = point.z();
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
             continue;
         }
-        xs.push_back(point.x());
-        ys.push_back(point.y());
+        ++finiteCount;
+        if (x < minX)
+            minX = x;
+        if (x > maxX)
+            maxX = x;
+        if (y < minY)
+            minY = y;
+        if (y > maxY)
+            maxY = y;
     }
     // 每个像素至少要有一个格点，点数少于像素数时不可能覆盖整幅栅格
-    if (xs.size() < static_cast<size_t>(columns) * static_cast<size_t>(rows)) {
+    if (finiteCount < requiredPoints) {
         return std::nullopt;
     }
-    std::sort(xs.begin(), xs.end());
-    std::sort(ys.begin(), ys.end());
+
+    const double rangeX = maxX - minX;
+    const double rangeY = maxY - minY;
+    if (!(rangeX > 0.0) || !std::isfinite(rangeX) || !(rangeY > 0.0) || !std::isfinite(rangeY)) {
+        return std::nullopt;
+    }
+    const double stepX = rangeX / static_cast<double>(columns - 1);
+    const double stepY = rangeY / static_cast<double>(rows - 1);
+    if (!(stepX > 0.0) || !std::isfinite(stepX) || !(stepY > 0.0) || !std::isfinite(stepY)) {
+        return std::nullopt;
+    }
+
+    // 容差取一格的千分之一：相邻格点间距远大于它，同一格点的浮点抖动远小于它。
+    const double tolX = stepX * 1e-3;
+    const double tolY = stepY * 1e-3;
+    const double invStepX = 1.0 / stepX;
+    const double invStepY = 1.0 / stepY;
+
+    // 第二遍 O(N)：验证每个有效点落在等间距格点上，且每一列、每一行至少覆盖一次。
+    std::vector<uint8_t> seenX(static_cast<size_t>(columns), 0);
+    std::vector<uint8_t> seenY(static_cast<size_t>(rows), 0);
+    int uniqueXCount = 0;
+    int uniqueYCount = 0;
+    for (const Eigen::Vector3d& point : cloud.points) {
+        const double x = point.x();
+        const double y = point.y();
+        const double z = point.z();
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
+            continue;
+        }
+        const double fx = (x - minX) * invStepX;
+        const double cx = std::round(fx);
+        const int col = static_cast<int>(cx);
+        if (col < 0 || col >= columns || std::abs(x - (minX + cx * stepX)) > tolX) {
+            return std::nullopt;
+        }
+        const double fy = (y - minY) * invStepY;
+        const double cy = std::round(fy);
+        const int row = static_cast<int>(cy);
+        if (row < 0 || row >= rows || std::abs(y - (minY + cy * stepY)) > tolY) {
+            return std::nullopt;
+        }
+        if (!seenX[static_cast<size_t>(col)]) {
+            seenX[static_cast<size_t>(col)] = 1;
+            ++uniqueXCount;
+        }
+        if (!seenY[static_cast<size_t>(row)]) {
+            seenY[static_cast<size_t>(row)] = 1;
+            ++uniqueYCount;
+        }
+    }
+    if (uniqueXCount != columns || uniqueYCount != rows) {
+        return std::nullopt;
+    }
 
     RasterGridFit grid;
+    grid.originX = minX;
+    grid.originY = minY;
+    grid.stepX = stepX;
+    grid.stepY = stepY;
     grid.columns = columns;
     grid.rows = rows;
-    if (!fitRasterAxis(std::move(xs), columns, &grid.originX, &grid.stepX)) {
-        return std::nullopt;
-    }
-    if (!fitRasterAxis(std::move(ys), rows, &grid.originY, &grid.stepY)) {
-        return std::nullopt;
-    }
     return grid;
 }
 
@@ -477,9 +544,9 @@ std::optional<MeasurementData::RasterPixelBounds> MeasurementData::rasterPixelBo
 }
 
 QList<std::vector<Eigen::Vector3d>> MeasurementData::rasterBoundaryOnSurface(const PointCloudData& cloud,
-                                                                              const RasterGridFit& grid,
-                                                                              const QPolygonF& pixelPolygon,
-                                                                              int boundarySamples) {
+                                                                             const RasterGridFit& grid,
+                                                                             const QPolygonF& pixelPolygon,
+                                                                             int boundarySamples) {
     const int cornerCount = pixelPolygon.size();
     if (cornerCount < 2 || cloud.points.empty()) {
         return {};

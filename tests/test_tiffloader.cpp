@@ -22,6 +22,7 @@ private slots:
     void testConfigNonFiniteRejected();
     void testNoDataGapFloorConfigurable();
     void testAmbiguousNoDataFailsLoad();
+    void testFromMatMatchesLoadAndSinglePassNoData();
 };
 
 void TestTiffLoader::testRgb16TiffKeepsColorDepth() {
@@ -284,6 +285,43 @@ void TestTiffLoader::testAmbiguousNoDataFailsLoad() {
     explicitCfg.invalidValue = 0.0; // 显式哨兵解除歧义
     QVERIFY2(TiffLoader::load(path, data, error, explicitCfg), qPrintable(error));
     QCOMPARE(static_cast<int>(data.points.size()), 50);
+#endif
+}
+
+void TestTiffLoader::testFromMatMatchesLoadAndSinglePassNoData() {
+#ifndef DEEPLUX_HAS_OPENCV
+    QSKIP("OpenCV not available");
+#else
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    const QString path32 = dir.filePath("nodata_reversed.tiff");
+    cv::Mat f32(5, 5, CV_32F);
+    const float noData = -21474836.0f;
+    // 最大值、次小值先出现，哨兵在中间出现，验证单趟极值+次极值统计正确性
+    for (int i = 0; i < 25; ++i) {
+        f32.at<float>(i / 5, i % 5) = (i >= 5 && i < 22) ? noData : static_cast<float>(25 - i);
+    }
+    QVERIFY(cv::imwrite(path32.toStdString(), f32));
+
+    PointCloudData fromDisk;
+    PointCloudData fromMemory;
+    QString error;
+    QVERIFY2(TiffLoader::load(path32, fromDisk, error), qPrintable(error));
+    QVERIFY2(TiffLoader::fromMat(f32, fromMemory, error), qPrintable(error));
+    QCOMPARE(fromMemory.points.size(), fromDisk.points.size());
+    QCOMPARE(fromMemory.points.size(), size_t(8));
+    QCOMPARE(fromMemory.points.front(), fromDisk.points.front());
+    QCOMPARE(fromMemory.points.back(), fromDisk.points.back());
+
+    cv::Mat rgb16(2, 2, CV_16UC3, cv::Scalar(100, 20000, 65535));
+    const QString pathRgb16 = dir.filePath("rgb16_from_mat.tiff");
+    QVERIFY(cv::imwrite(pathRgb16.toStdString(), rgb16));
+    QVERIFY2(TiffLoader::load(pathRgb16, fromDisk, error), qPrintable(error));
+    QVERIFY2(TiffLoader::fromMat(rgb16, fromMemory, error), qPrintable(error));
+    QCOMPARE(fromMemory.points.size(), fromDisk.points.size());
+    QCOMPARE(fromMemory.colors.size(), fromDisk.colors.size());
+    QVERIFY((fromMemory.colors.front() - fromDisk.colors.front()).norm() < 1e-6);
 #endif
 }
 

@@ -10,6 +10,7 @@
 #include <QList>
 #include <QMatrix4x4>
 #include <QOpenGLWidget>
+#include <QPointer>
 #include <QRectF>
 #include <QString>
 #include <QTimer>
@@ -185,6 +186,8 @@ private:
     QPoint m_regionStart;
     QPoint m_regionCurrent;
     QList<std::vector<Eigen::Vector3d>> m_regionPolylines;
+    mutable QPointer<QWidget> m_cachedToolbarParent;
+    mutable QPointer<QWidget> m_cachedViewportToolbar;
 };
 
 } // namespace DeepLux

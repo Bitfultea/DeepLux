@@ -110,13 +110,14 @@ void DisplayManager::displayData(const DisplayData& data, int delayMs, bool pres
     }
 }
 
-void DisplayManager::displayImage(const QImage& image, const QString& viewportId, bool preserveView) {
+void DisplayManager::displayImage(const QImage& image, const QString& viewportId, bool preserveView,
+                                  const ImageCoordinateProvenance& provenance) {
     ViewportWidget* target = findAvailableViewport(viewportId);
     if (!target) {
         qWarning() << "DisplayManager: No available viewport for image";
         return;
     }
-    target->displayImage(image, preserveView);
+    target->displayImage(image, preserveView, provenance);
     emit dataDisplayed(target->viewportId());
 }
 

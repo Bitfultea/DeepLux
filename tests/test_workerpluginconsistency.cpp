@@ -613,6 +613,8 @@ private:
         } else if (name == QStringLiteral("Folder")) {
             params.insert(QStringLiteral("folderPath"), m_tempDir.path());
             params.insert(QStringLiteral("operation"), QStringLiteral("Exists"));
+        } else if (name == QStringLiteral("CropImage")) {
+            params.insert(QStringLiteral("rectangles"), QJsonArray{QJsonArray{160.0, 120.0, 60.0, 40.0, 0.0}});
         } else if (name == QStringLiteral("SaveData")) {
             params.insert(QStringLiteral("filePath"),
                           QDir(m_tempDir.path()).filePath(QStringLiteral("data_%1.json").arg(tag)));

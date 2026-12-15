@@ -128,7 +128,12 @@ bool FitLinePlugin::fitLineRANSAC(const QVector<QPointF>& points, double& rx, do
 #ifdef DEEPLUX_HAS_OPENCV
     QVector<QPointF> fitPoints = points;
     if (method == "RANSAC") {
-        QVector<QPointF> bestInliers;
+        int bestCount = 0;
+        double bestFx = 0.0;
+        double bestFy = 0.0;
+        double bestDx = 0.0;
+        double bestDy = 0.0;
+        double bestScaledThreshold = 0.0;
         std::mt19937 random(0xD33F1u);
         std::uniform_int_distribution<int> pick(0, points.size() - 1);
 
@@ -142,21 +147,36 @@ bool FitLinePlugin::fitLineRANSAC(const QVector<QPointF>& points, double& rx, do
                 continue;
             }
 
-            QVector<QPointF> inliers;
+            const double scaledThreshold = threshold * length;
+            int inlierCount = 0;
             for (const QPointF& point : points) {
-                const double distance = std::abs(dy * (point.x() - first.x()) - dx * (point.y() - first.y())) / length;
-                if (distance <= threshold) {
-                    inliers.append(point);
+                if (std::abs(dy * (point.x() - first.x()) - dx * (point.y() - first.y())) <= scaledThreshold) {
+                    ++inlierCount;
                 }
             }
-            if (inliers.size() > bestInliers.size()) {
-                bestInliers = inliers;
+            if (inlierCount > bestCount) {
+                bestCount = inlierCount;
+                bestFx = first.x();
+                bestFy = first.y();
+                bestDx = dx;
+                bestDy = dy;
+                bestScaledThreshold = scaledThreshold;
+            }
+        }
+        if (bestCount < 2) {
+            return false;
+        }
+        QVector<QPointF> bestInliers;
+        bestInliers.reserve(bestCount);
+        for (const QPointF& point : points) {
+            if (std::abs(bestDy * (point.x() - bestFx) - bestDx * (point.y() - bestFy)) <= bestScaledThreshold) {
+                bestInliers.append(point);
             }
         }
         if (bestInliers.size() < 2) {
             return false;
         }
-        fitPoints = bestInliers;
+        fitPoints = std::move(bestInliers);
     }
 
     cv::Mat pointsMat(fitPoints.size(), 1, CV_32FC2);

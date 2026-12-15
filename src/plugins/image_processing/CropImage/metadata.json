@@ -4,14 +4,15 @@
     "category": "image_processing",
     "version": "1.0.0",
     "author": "DeepLux Team",
-    "description": "旋转矩形数组（1..64 个 [cx,cy,l1,l2,deg]，l1/l2 为半长，旧版 HALCON Length1/Length2 口径）批量裁剪：逐矩形取包含式轴对齐包围盒与图像求交，输出裁剪图组 Table 与计数；outputFirstAsImage 为真时 image 端口输出首个有效裁剪图；全部无交集失败关闭。TIFF 等 2.5D 高度图（图像 + 栅格点云）由 mode 决定点云处理：auto 按输入自动切换 2D/3D，2d 只裁剪图像，3d 要求栅格点云并与图像同步裁剪；实际生效的模式经 crop_mode 输出。矩形数组可在检查器参数区逐项直接编辑，或在主视窗中框选添加",
+    "description": "旋转矩形数组（0..64 个 [cx,cy,l1,l2,deg]，l1/l2 为半长，旧版 HALCON Length1/Length2 口径；默认空，执行时若未设置将提示用户框选）批量裁剪：逐矩形取包含式轴对齐包围盒与图像求交，输出裁剪图组 Table 与计数；outputFirstAsImage 为真时 image 端口输出首个有效裁剪图；全部无交集失败关闭。TIFF 等 2.5D 高度图（图像 + 栅格点云）由 mode 决定点云处理：auto 按输入自动切换 2D/3D，2d 只裁剪图像，3d 要求栅格点云并与图像同步裁剪；实际生效的模式经 crop_mode 输出。矩形数组可在检查器参数区逐项直接编辑，或在主视窗中框选添加",
     "ui": {
         "parameters": {
             "rectangles": {
                 "order": 10,
                 "label": "矩形数组 [[cx,cy,l1,l2,deg],...]（当前输入图像局部像素中心；l1/l2 为像素半长；deg 为度）",
-                "minItems": 1,
+                "minItems": 0,
                 "maxItems": 64,
+                "requiredForExecution": true,
                 "items": {"type": "array", "minItems": 5, "maxItems": 5, "items": {"type": "number"}},
                 "editor": "numberMatrix",
                 "columns": [

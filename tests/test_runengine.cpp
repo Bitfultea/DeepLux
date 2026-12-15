@@ -1073,6 +1073,7 @@ private slots:
     // 阶2: 停止/取消稳定性（≥50 次无偶发失败）
     void testStopStability50Repeats();
     void testParallelBatchExcludesBlockingModules();
+    void testInteractiveUserInputPauseAndResume();
     void init();
     void cleanup();
 
@@ -7353,6 +7354,107 @@ void TestRunEngine::testThrowingModuleFailsCleanlyWithoutDeadlock() {
     QVERIFY(!parResult.success);
     QCOMPARE(parResult.errorCode, ExecError::Processing);
     QCOMPARE(parResult.diagnostics, QStringLiteral("module_exception"));
+    engine.clearModules();
+}
+
+void TestRunEngine::testInteractiveUserInputPauseAndResume() {
+    class FakeCropModule : public ModuleBase {
+    public:
+        explicit FakeCropModule(const QString& instName) {
+            m_moduleId = QStringLiteral("com.deeplux.plugin.cropimage");
+            m_name = QStringLiteral("CropImage");
+            setInstanceName(instName);
+            m_defaultParams =
+                QJsonObject{{QStringLiteral("rectangles"), QJsonArray{}}, {QStringLiteral("outputFirstAsImage"), true}};
+            m_params = m_defaultParams;
+        }
+        int executeCount = 0;
+
+    protected:
+        bool process(const ImageData& input, ImageData& output) override {
+            ++executeCount;
+            output = input;
+            if (currentParams().value(QStringLiteral("rectangles")).toArray().isEmpty()) {
+                emit errorOccurred(QStringLiteral("未设置裁剪区域"));
+                return false;
+            }
+            output.setData(QStringLiteral("cropped"), true);
+            return true;
+        }
+        QWidget* createConfigWidget() override {
+            return nullptr;
+        }
+    };
+
+    resetEngine();
+    RunEngine& engine = RunEngine::instance();
+
+    TestExecutionModule upstream(QStringLiteral("grab_in"));
+    upstream.setInstanceName(QStringLiteral("grab_in"));
+    upstream.outputTag = QStringLiteral("source_frame");
+    QVERIFY(upstream.initialize());
+
+    FakeCropModule crop(QStringLiteral("crop_need_input"));
+    QVERIFY(crop.initialize());
+
+    TestExecutionModule downstream(QStringLiteral("after_crop"));
+    downstream.setInstanceName(QStringLiteral("after_crop"));
+    QVERIFY(downstream.initialize());
+
+    engine.addModule(&upstream);
+    engine.addModule(&crop);
+    engine.addModule(&downstream);
+
+    // 1) 默认关闭交互暂停（CLI/Agent 无人值守模式）：不挂起，执行到空 CropImage 直接失败返回
+    engine.setInteractiveInputPauseEnabled(false);
+    QSignalSpy pauseSpy(&engine, &RunEngine::pauseHit);
+    QSignalSpy finishSpy(&engine, &RunEngine::runFinished);
+    engine.runOnce();
+    QCOMPARE(pauseSpy.count(), 0);
+    QCOMPARE(finishSpy.count(), 1);
+    QCOMPARE(finishSpy.last().first().value<RunResult>().success, false);
+    QVERIFY(!engine.isPaused());
+
+    // 2) 开启 GUI 交互暂停：先运行上游 GrabImage，到达空 CropImage 时以 PauseReason::UserInput 暂停
+    upstream.executeCount = 0;
+    crop.executeCount = 0;
+    downstream.executeCount = 0;
+    pauseSpy.clear();
+    finishSpy.clear();
+    engine.setInteractiveInputPauseEnabled(true);
+    struct ResetFlag {
+        RunEngine& engine;
+        ~ResetFlag() {
+            engine.setInteractiveInputPauseEnabled(false);
+        }
+    } guard{engine};
+
+    engine.runOnce();
+    QCOMPARE(upstream.executeCount, 1);
+    QCOMPARE(crop.executeCount, 0);
+    QCOMPARE(downstream.executeCount, 0);
+    QVERIFY(engine.isPaused());
+    QCOMPARE(engine.pauseReason(), PauseReason::UserInput);
+    QCOMPARE(pauseSpy.count(), 1);
+    QCOMPARE(pauseSpy.first().at(0).toString(), QStringLiteral("crop_need_input"));
+    QCOMPARE(pauseSpy.first().at(1).value<PauseReason>(), PauseReason::UserInput);
+    QCOMPARE(finishSpy.count(), 0);
+
+    // 3) 若未补齐裁剪框就点继续，应再次在 CropImage 边界暂停而不是崩溃或跳过
+    engine.resume();
+    QVERIFY(engine.isPaused());
+    QCOMPARE(engine.pauseReason(), PauseReason::UserInput);
+    QCOMPARE(crop.executeCount, 0);
+
+    // 4) 补齐裁剪框后继续：CropImage 与下游完整执行并成功收尾
+    crop.setParam(QStringLiteral("rectangles"), QVariantList{QVariantList{100.0, 100.0, 40.0, 40.0, 0.0}});
+    engine.resume();
+    QVERIFY(!engine.isPaused());
+    QCOMPARE(crop.executeCount, 1);
+    QCOMPARE(downstream.executeCount, 1);
+    QCOMPARE(finishSpy.count(), 1);
+    QCOMPARE(finishSpy.last().first().value<RunResult>().success, true);
+
     engine.clearModules();
 }
 

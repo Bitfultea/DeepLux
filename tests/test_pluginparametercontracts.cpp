@@ -1332,7 +1332,7 @@ void TestPluginParameterContracts::testNumberMatrixMetadataWellFormed() {
             }
             const int minimumRows = info.value(QStringLiteral("minItems")).toInt(1);
             const int maximumRows = info.value(QStringLiteral("maxItems")).toInt(64);
-            QVERIFY2(minimumRows >= 1 && maximumRows >= minimumRows,
+            QVERIFY2(minimumRows >= 0 && maximumRows >= std::max(1, minimumRows),
                      qPrintable(where + QStringLiteral(": invalid minItems/maxItems")));
         }
     }

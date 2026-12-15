@@ -16,15 +16,21 @@ class Test3DInteraction : public QObject {
 
 private slots:
     void interactionModeKeepsCoarseLodUntilReleased();
+    void draggingWithinBudgetKeepsFullPointDensity();
+    void draggingAboveThresholdUsesGentleInteractionLod();
     void clickingDoesNotChangeLod();
     void currentPointBudgetCapsRenderedCloud();
     void tiffSizedCloudUsesRelativeInitialLod();
     void lodSamplingDistributesOrganizedCloudSpatially();
     void heightRangeUsesFullObjectSpaceData();
     void heightShaderUsesObjectSpaceZ();
+    void blinnPhongFragmentShaderUsesTwoSidedNormalsAndCircularSplats();
     void projectedPickReturnsOriginalWorldPointAfterCameraTransforms();
     void cancelledAndReplacedPointCloudDropsLateRelease();
     void displayDataRefreshesOverlayMatrix();
+    void zoomOutKeepsCloudInsideDynamicFrustum();
+    void middleDragZoomScalesSmoothlyForLargeCloud();
+    void lodLevel0ReusesOriginalWithoutCopyAndLazyEnableWorks();
 };
 
 static PointCloudData makePickCloud(const QVector3D& center) {
@@ -158,7 +164,62 @@ void Test3DInteraction::tiffSizedCloudUsesRelativeInitialLod() {
     renderer.updateLODForDistance(camera.distance());
 
     QCOMPARE(renderer.currentLODLevel(), 0);
-    QCOMPARE(renderer.currentPointCount(), size_t(100000));
+    QCOMPARE(renderer.currentPointCount(), size_t(width * height));
+}
+
+void Test3DInteraction::draggingWithinBudgetKeepsFullPointDensity() {
+    PointCloudData cloud;
+    constexpr int count = 20000;
+    cloud.points.reserve(count);
+    for (int i = 0; i < count; ++i) {
+        cloud.points.emplace_back(static_cast<double>(i % 200), static_cast<double>(i / 200),
+                                  static_cast<double>((i * 13) % 50));
+    }
+
+    Viewport3DContent viewport;
+    viewport.resize(640, 480);
+    viewport.displayData(displayDataForCloud(cloud));
+    QCOMPARE(viewport.currentLODLevel(), 0);
+
+    const QPoint start(200, 200);
+    const QPoint end(280, 240);
+    QMouseEvent press(QEvent::MouseButtonPress, QPointF(start), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&viewport, &press);
+    QMouseEvent move(QEvent::MouseMove, QPointF(end), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&viewport, &move);
+    QTest::qWait(25);
+
+    // 常规点数在交互阈值内：拖动交互期间保持 LOD 0 全密度，不出现肉眼可见的点云抽稀
+    QCOMPARE(viewport.currentLODLevel(), 0);
+
+    QMouseEvent release(QEvent::MouseButtonRelease, QPointF(end), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(&viewport, &release);
+    QCOMPARE(viewport.currentLODLevel(), 0);
+}
+
+void Test3DInteraction::draggingAboveThresholdUsesGentleInteractionLod() {
+    PointCloudGPUBuffer buffer;
+    constexpr int count = 2000;
+    buffer.positions.reserve(count * 3);
+    for (int i = 0; i < count; ++i) {
+        buffer.positions.push_back(static_cast<float>(i % 50));
+        buffer.positions.push_back(static_cast<float>(i / 50));
+        buffer.positions.push_back(static_cast<float>(i % 10));
+    }
+
+    PointCloudRendererOpenGL renderer;
+    renderer.setInteractionLODThreshold(500);
+    renderer.setPointCloud(buffer, true);
+    QCOMPARE(renderer.currentLODLevel(), 0);
+    QCOMPARE(renderer.currentPointCount(), size_t(count));
+
+    renderer.setInteractionActive(true);
+    QCOMPARE(renderer.currentLODLevel(), 1);
+    QCOMPARE(renderer.currentPointCount(), size_t(count / 2));
+
+    renderer.setInteractionActive(false);
+    QCOMPARE(renderer.currentLODLevel(), 0);
+    QCOMPARE(renderer.currentPointCount(), size_t(count));
 }
 
 void Test3DInteraction::lodSamplingDistributesOrganizedCloudSpatially() {
@@ -222,6 +283,12 @@ void Test3DInteraction::heightShaderUsesObjectSpaceZ() {
     const QString shader = QString::fromUtf8(POINT_CLOUD_VERTEX_SHADER);
     QVERIFY(shader.contains("heightColor(aPosition.z)"));
     QVERIFY(!shader.contains("heightColor(worldPos.z)"));
+}
+
+void Test3DInteraction::blinnPhongFragmentShaderUsesTwoSidedNormalsAndCircularSplats() {
+    const QString frag = QString::fromUtf8(POINT_CLOUD_FRAGMENT_SHADER);
+    QVERIFY(frag.contains("gl_PointCoord"));
+    QVERIFY(frag.contains("dot(normal, viewDir) < 0.0"));
 }
 
 void Test3DInteraction::projectedPickReturnsOriginalWorldPointAfterCameraTransforms() {
@@ -343,6 +410,120 @@ void Test3DInteraction::cancelledAndReplacedPointCloudDropsLateRelease() {
     sendPress();
     sendRelease();
     QCOMPARE(pickSpy.count(), 2);
+}
+
+void Test3DInteraction::zoomOutKeepsCloudInsideDynamicFrustum() {
+    const QVector3D bboxMin(0.0f, 0.0f, 0.0f);
+    const QVector3D bboxMax(100.0f, 100.0f, 20.0f);
+    const QVector3D center = (bboxMin + bboxMax) * 0.5f;
+    const float diagonal = (bboxMax - bboxMin).length();
+    const float radius = diagonal * 0.5f;
+
+    CameraController camera;
+    camera.frameData(bboxMin, bboxMax);
+    const QRect viewportRect(0, 0, 800, 600);
+    const auto assertVisible = [&](const QVector3D& pt) {
+        const QMatrix4x4 proj = camera.projectionMatrix(800.0f / 600.0f);
+        const QVector3D projected = pt.project(camera.viewMatrix(), proj, viewportRect);
+        QVERIFY2(std::isfinite(projected.z()) && projected.z() > 0.0f && projected.z() < 1.0f,
+                 qPrintable(QString("point depth clipped: z=%1, dist=%2, near=%3, far=%4")
+                                .arg(projected.z())
+                                .arg(camera.distance())
+                                .arg(camera.nearPlane())
+                                .arg(camera.farPlane())));
+    };
+
+    // 退远超过原先固定远平面 4 * diagonal（连续退远到 10x、30x 初始距离），点云必须仍完整处于视锥内
+    for (int step = 0; step < 8; ++step) {
+        camera.zoom(-5.0f);
+        QVERIFY(camera.farPlane() > camera.distance() + radius);
+        QVERIFY(camera.farPlane() / camera.nearPlane() <= 20000.0f);
+        assertVisible(center);
+        assertVisible(bboxMin);
+        assertVisible(bboxMax);
+    }
+    QVERIFY(camera.distance() > diagonal * 10.0f);
+
+    // 大幅平移后再检验，远裁剪面同样跟随点云距离扩展
+    camera.pan(200.0f, 150.0f);
+    assertVisible(center);
+
+    // 手动覆盖 near/far 仍可生效，reset() 恢复自动裁剪面
+    camera.setNearPlane(1.25f);
+    camera.setFarPlane(250.0f);
+    QCOMPARE(camera.nearPlane(), 1.25f);
+    QCOMPARE(camera.farPlane(), 250.0f);
+    camera.reset();
+    QVERIFY(camera.farPlane() >= diagonal * 4.0f);
+}
+
+void Test3DInteraction::middleDragZoomScalesSmoothlyForLargeCloud() {
+    PointCloudData cloud;
+    cloud.points.emplace_back(0.0, 0.0, 0.0);
+    cloud.points.emplace_back(1000.0, 0.0, 0.0);
+    cloud.points.emplace_back(0.0, 1000.0, 0.0);
+    cloud.points.emplace_back(1000.0, 1000.0, 100.0);
+
+    Viewport3DContent viewport;
+    viewport.resize(800, 600);
+    viewport.displayData(displayDataForCloud(cloud));
+
+    const QVector3D center(500.0f, 500.0f, 50.0f);
+    const auto assertProjectedInside = [&](const QVector3D& pt) {
+        const OverlayProjectionState state = viewport.overlayProjectionState();
+        const QRect rect(QPoint(0, 0), state.viewport);
+        const QVector3D projected = pt.project(state.view, state.projection, rect);
+        QVERIFY(std::isfinite(projected.x()) && std::isfinite(projected.y()) && std::isfinite(projected.z()));
+        QVERIFY(projected.z() > 0.0f && projected.z() < 1.0f);
+    };
+    assertProjectedInside(center);
+
+    // 对大尺度毫米点云中键拖拽后退 40px，不应因距离二次放大导致一步飞出视锥
+    const QPoint start(400, 300);
+    const QPoint end(400, 260);
+    QMouseEvent press(QEvent::MouseButtonPress, QPointF(start), Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
+    QApplication::sendEvent(&viewport, &press);
+    QMouseEvent move(QEvent::MouseMove, QPointF(end), Qt::NoButton, Qt::MiddleButton, Qt::NoModifier);
+    QApplication::sendEvent(&viewport, &move);
+    QTest::qWait(25);
+    QMouseEvent release(QEvent::MouseButtonRelease, QPointF(end), Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(&viewport, &release);
+
+    assertProjectedInside(center);
+    assertProjectedInside(QVector3D(0.0f, 0.0f, 0.0f));
+    assertProjectedInside(QVector3D(1000.0f, 1000.0f, 100.0f));
+}
+
+void Test3DInteraction::lodLevel0ReusesOriginalWithoutCopyAndLazyEnableWorks() {
+    PointCloudGPUBuffer buffer;
+    constexpr size_t count = 5000;
+    buffer.positions.reserve(count * 3);
+    for (size_t i = 0; i < count; ++i) {
+        buffer.positions.push_back(static_cast<float>(i % 100));
+        buffer.positions.push_back(static_cast<float>(i / 100));
+        buffer.positions.push_back(static_cast<float>((i * 7) % 31));
+    }
+
+    LODController controller;
+    controller.setPointBudget(2048);
+
+    PointCloudLODBuffer lod;
+    lod.setData(buffer, controller, false);
+    // 未启用 LOD 时不预先抽稀，所有级别共享 originalBuffer
+    QCOMPARE(lod.getLevel(0), &lod.originalBuffer());
+    QCOMPARE(lod.getLevel(3), &lod.originalBuffer());
+
+    // 显式触发延迟构建后，大于预算的级别生成降采样，未超预算时复用 originalBuffer
+    lod.ensureLODLevels(controller);
+    QCOMPARE(lod.getLevel(0)->pointCount(), size_t(2048));
+    QCOMPARE(lod.getLevel(3)->pointCount(), size_t(256));
+    QVERIFY(lod.getLevel(3) != &lod.originalBuffer());
+
+    controller.setPointBudget(10000);
+    lod.setData(buffer, controller, true);
+    QCOMPARE(lod.getLevel(0), &lod.originalBuffer());
+    QCOMPARE(lod.getLevel(1)->pointCount(), size_t(2500));
+    QCOMPARE(lod.getLevel(3)->pointCount(), size_t(625));
 }
 
 QTEST_MAIN(Test3DInteraction)

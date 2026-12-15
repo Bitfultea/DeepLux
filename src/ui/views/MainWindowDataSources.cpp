@@ -96,6 +96,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QIcon>
+#include <QImageReader>
 #include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -346,7 +347,7 @@ bool MainWindow::displayDataSourceById(const QString& dataSourceId, QString* err
         if (!fileInfo.exists() || !fileInfo.isFile())
             return fail(QStringLiteral("DATA_SOURCE_LOAD_FAILED"));
 
-        if (target->isImage() && QImage(target->filePath).isNull())
+        if (target->isImage() && !QImageReader(target->filePath).canRead())
             return fail(QStringLiteral("DATA_SOURCE_LOAD_FAILED"));
 
         bool imported = false;
@@ -624,13 +625,26 @@ bool MainWindow::importPointCloudFile(const QString& filePath, const QString& ex
     PointCloudData pc;
     QString error;
     bool ok = false;
+#ifdef DEEPLUX_HAS_OPENCV
+    cv::Mat tiffMat;
+#endif
 
     if (ext == "ply") {
         ok = PlyLoader::load(filePath, pc, error);
     } else if (ext == "tif" || ext == "tiff") {
         TiffLoader::Config cfg;
         cfg.step = (fileInfo.size() > LARGE_TIFF_THRESHOLD) ? TIFF_STEP_LARGE : TIFF_STEP_NORMAL;
+#ifdef DEEPLUX_HAS_OPENCV
+        tiffMat = cv::imread(filePath.toStdString(), cv::IMREAD_UNCHANGED);
+        if (tiffMat.empty()) {
+            error = QString("Cannot open TIFF file: %1").arg(filePath);
+            ok = false;
+        } else {
+            ok = TiffLoader::fromMat(tiffMat, pc, error, cfg, filePath);
+        }
+#else
         ok = TiffLoader::load(filePath, pc, error, cfg);
+#endif
     } else {
         Logger::instance().error(tr("不支持的点云格式：%1").arg(ext), "System");
         return false;
@@ -683,8 +697,8 @@ bool MainWindow::importPointCloudFile(const QString& filePath, const QString& ex
     QImage previewImage;
     if (ext == "tif" || ext == "tiff") {
 #ifdef DEEPLUX_HAS_OPENCV
-        cv::Mat mat = cv::imread(filePath.toStdString(), cv::IMREAD_UNCHANGED);
-        Logger::instance().info(QString("[imp3D] cv::imread: empty=%1, type=%2, channels=%3")
+        const cv::Mat& mat = tiffMat;
+        Logger::instance().info(QString("[imp3D] tiffMat: empty=%1, type=%2, channels=%3")
                                     .arg(mat.empty() ? "true" : "false")
                                     .arg(mat.type())
                                     .arg(mat.channels()),

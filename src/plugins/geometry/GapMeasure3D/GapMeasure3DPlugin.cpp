@@ -147,16 +147,13 @@ bool GapMeasure3DPlugin::process(const ImageData& input, ImageData& output) {
         emit errorOccurred(tr("高度图须为单通道（%1 通道请先经 3DPreProcessing）").arg(src.channels()));
         return false;
     }
-    cv::Mat height;
-    src.convertTo(height, CV_64F);
-
-    // 截面窗口（轴对齐矩形，与图像求交）
+    // 截面窗口（轴对齐矩形，与图像求交后再转 CV_64F）
     const int xStart = roiCx - roiLength / 2;
     const int yStart = roiCy - roiRows / 2;
     const int xs = qMax(0, xStart);
-    const int xe = qMin(height.cols - 1, xStart + roiLength - 1);
+    const int xe = qMin(src.cols - 1, xStart + roiLength - 1);
     const int ys = qMax(0, yStart);
-    const int ye = qMin(height.rows - 1, yStart + roiRows - 1);
+    const int ye = qMin(src.rows - 1, yStart + roiRows - 1);
     if (xe < xs || ye < ys) {
         emit errorOccurred(tr("截面 ROI 与图像无交集"));
         return false;
@@ -166,6 +163,8 @@ bool GapMeasure3DPlugin::process(const ImageData& input, ImageData& output) {
         emit errorOccurred(tr("截面有效长度不足（%1<%2）").arg(m).arg(kMinProfileSamples));
         return false;
     }
+    cv::Mat height;
+    src(cv::Rect(xs, ys, m, ye - ys + 1)).convertTo(height, CV_64F);
 
     // 阶7 批3复核（P1-1）：无效值契约贯通——输入携带的 height_invalid_value
     // （3DPreProcessing 统一契约）优先于自身参数；浮点高度图叠加 TiffLoader
@@ -219,31 +218,34 @@ bool GapMeasure3DPlugin::process(const ImageData& input, ImageData& output) {
         }
     }
 
-    // 行均值提取截面轮廓：跳过非有限与无效值；整列无效记 NaN
+    // 行主序累计截面列均值：跳过非有限与无效值；整列无效记 NaN
     const double nan = std::nan("");
-    QVector<double> z(m, nan);
-    for (int xi = 0; xi < m; ++xi) {
-        double sum = 0.0;
-        int cnt = 0;
-        for (int y = ys; y <= ye; ++y) {
-            const double v = height.at<double>(y, xs + xi);
+    QVector<double> colSum(m, 0.0);
+    QVector<int> colCnt(m, 0);
+    for (int y = 0; y < height.rows; ++y) {
+        const double* row = height.ptr<double>(y);
+        for (int xi = 0; xi < m; ++xi) {
+            const double v = row[xi];
             if (!std::isfinite(v) || v == invalidQ || (noData.has_value() && v == *noData)) {
                 continue;
             }
-            sum += v;
-            ++cnt;
+            colSum[xi] += v;
+            ++colCnt[xi];
         }
-        if (cnt > 0) {
-            z[xi] = sum / cnt * zScale;
+    }
+    QVector<double> z(m, nan);
+    for (int xi = 0; xi < m; ++xi) {
+        if (colCnt[xi] > 0) {
+            z[xi] = colSum[xi] / colCnt[xi] * zScale;
         }
     }
 
-    // 中值平滑（窗口内有限值的中位数）。阶7 批3复核（P1-3）：无效位置原样保留
-    // NaN，不得用邻域补洞——否则会在缺失条带处伪造出不存在的下降/上升沿
+    // 中值平滑（窗口内有限值的中位数）。阶7 批3复核（P1-3）：无效位置原样保留 NaN。
     if (medianSize >= 3) {
         const int half = medianSize / 2;
         QVector<double> med(m, nan);
         QVector<double> win;
+        win.reserve(medianSize);
         for (int i = 0; i < m; ++i) {
             if (!std::isfinite(z[i])) {
                 continue;
@@ -255,17 +257,22 @@ bool GapMeasure3DPlugin::process(const ImageData& input, ImageData& output) {
                 }
             }
             if (!win.isEmpty()) {
-                std::sort(win.begin(), win.end());
-                med[i] = win[win.size() / 2];
+                auto midIt = win.begin() + win.size() / 2;
+                std::nth_element(win.begin(), midIt, win.end());
+                med[i] = *midIt;
             }
         }
-        z = med;
+        z = std::move(med);
     }
 
-    // 高斯平滑（仅对有限值卷积并按有效权重归一）。阶7 批3复核（P1-3）：
-    // 中心为无效位置的输出保持 NaN（不补洞），缺失条带继续作为区域分隔
+    // 高斯平滑（预计算 1D 高斯核，仅对有限值卷积并按有效权重归一）。
     if (smoothSigma > 0.0) {
         const int radius = qMax(1, static_cast<int>(std::ceil(3.0 * smoothSigma)));
+        const double invTwoSigmaSq = 1.0 / (2.0 * smoothSigma * smoothSigma);
+        std::vector<double> kernel(static_cast<size_t>(radius) + 1);
+        for (int d = 0; d <= radius; ++d) {
+            kernel[static_cast<size_t>(d)] = std::exp(-static_cast<double>(d * d) * invTwoSigmaSq);
+        }
         QVector<double> sm(m, nan);
         for (int i = 0; i < m; ++i) {
             if (!std::isfinite(z[i])) {
@@ -277,8 +284,7 @@ bool GapMeasure3DPlugin::process(const ImageData& input, ImageData& output) {
                 if (!std::isfinite(z[k])) {
                     continue;
                 }
-                const double d = k - i;
-                const double w = std::exp(-(d * d) / (2.0 * smoothSigma * smoothSigma));
+                const double w = kernel[static_cast<size_t>(std::abs(k - i))];
                 acc += w * z[k];
                 wsum += w;
             }
@@ -286,7 +292,7 @@ bool GapMeasure3DPlugin::process(const ImageData& input, ImageData& output) {
                 sm[i] = acc / wsum;
             }
         }
-        z = sm;
+        z = std::move(sm);
     }
 
     // 边缘剔除后的搜索范围

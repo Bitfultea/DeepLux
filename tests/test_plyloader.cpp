@@ -18,6 +18,7 @@ private slots:
     void testMalformedNonVertexElementIsRejected();
     void testFloat32OverflowIsRejected();
     void testTrailingElementPayloadMustBeComplete();
+    void testLargeAsciiAndBinaryWithNormalsAndTrailingFace();
 };
 
 void TestPlyLoader::testAsciiRgbPropertiesPopulateColors() {
@@ -181,6 +182,76 @@ void TestPlyLoader::testTrailingElementPayloadMustBeComplete() {
     QVERIFY(!PlyLoader::load(truncatedPath, data, error));
     QVERIFY(error.contains(QStringLiteral("truncated")) || error.contains(QStringLiteral("malformed")));
     QVERIFY(data.points.empty());
+}
+
+void TestPlyLoader::testLargeAsciiAndBinaryWithNormalsAndTrailingFace() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    constexpr int count = 5000;
+
+    const QString asciiPath = dir.filePath(QStringLiteral("large_ascii.ply"));
+    {
+        QFile file(asciiPath);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QByteArray buf;
+        buf.reserve(count * 48);
+        buf += "ply\r\nformat ascii 1.0\r\n"
+               "element vertex 5000\r\n"
+               "property float x\r\nproperty float y\r\nproperty float z\r\n"
+               "property float nx\r\nproperty float ny\r\nproperty float nz\r\n"
+               "property uchar red\r\nproperty uchar green\r\nproperty uchar blue\r\n"
+               "element face 1\r\n"
+               "property list uchar int vertex_indices\r\n"
+               "end_header\r\n";
+        for (int i = 0; i < count; ++i) {
+            buf += QByteArray("+") + QByteArray::number(i * 0.5, 'f', 2) + " " + QByteArray::number(-i * 0.25, 'f', 2) +
+                   " +1.50 0 0 1 " + QByteArray::number(i % 256) + " 128 255\r\n";
+        }
+        buf += "3 0 1 2\r\n";
+        QCOMPARE(file.write(buf), qint64(buf.size()));
+    }
+
+    PointCloudData asciiCloud;
+    QString error;
+    QVERIFY2(PlyLoader::load(asciiPath, asciiCloud, error), qPrintable(error));
+    QCOMPARE(static_cast<int>(asciiCloud.points.size()), count);
+    QVERIFY(asciiCloud.hasNormals());
+    QVERIFY(asciiCloud.hasColors());
+    QCOMPARE(asciiCloud.points[1234].x(), 1234 * 0.5);
+    QCOMPARE(asciiCloud.points[1234].y(), -1234 * 0.25);
+    QCOMPARE(asciiCloud.points[1234].z(), 1.5);
+    QCOMPARE(asciiCloud.normals[1234].z(), 1.0);
+    QVERIFY(qAbs(asciiCloud.colors[1234].x() - ((1234 % 256) / 255.0)) < 1e-6);
+    QCOMPARE(asciiCloud.colors[1234].z(), 1.0);
+
+    const QString binPath = dir.filePath(QStringLiteral("large_binary.ply"));
+    {
+        QFile file(binPath);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("ply\nformat binary_little_endian 1.0\n"
+                   "element vertex 5000\n"
+                   "property float x\nproperty float y\nproperty float z\n"
+                   "property float nx\nproperty float ny\nproperty float nz\n"
+                   "property uchar red\nproperty uchar green\r\nproperty uchar blue\n"
+                   "element face 1\nproperty list uchar int vertex_indices\nend_header\n");
+        QDataStream stream(&file);
+        stream.setByteOrder(QDataStream::LittleEndian);
+        stream.setFloatingPointPrecision(QDataStream::SinglePrecision);
+        for (int i = 0; i < count; ++i) {
+            stream << static_cast<float>(i * 0.5f) << static_cast<float>(-i * 0.25f) << 1.5f << 0.0f << 0.0f << 1.0f
+                   << static_cast<quint8>(i % 256) << static_cast<quint8>(128) << static_cast<quint8>(255);
+        }
+        stream << static_cast<quint8>(3) << qint32(0) << qint32(1) << qint32(2);
+    }
+
+    PointCloudData binCloud;
+    QVERIFY2(PlyLoader::load(binPath, binCloud, error), qPrintable(error));
+    QCOMPARE(static_cast<int>(binCloud.points.size()), count);
+    QVERIFY(binCloud.hasNormals());
+    QVERIFY(binCloud.hasColors());
+    QCOMPARE(binCloud.points[4321], asciiCloud.points[4321]);
+    QCOMPARE(binCloud.normals[4321], asciiCloud.normals[4321]);
+    QVERIFY((binCloud.colors[4321] - asciiCloud.colors[4321]).norm() < 1e-6);
 }
 
 QTEST_MAIN(TestPlyLoader)

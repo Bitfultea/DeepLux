@@ -269,6 +269,7 @@ protected:
     QPointer<QLabel> m_logCountBadge;
     QComboBox* m_logFilterCombo = nullptr;
     int m_logFilterLevel = 0; // 0=全部, 1=Debug, 2=Info, 3=Warning, 4=Error
+    bool m_logScrollPending = false;
 
     // 终端面板（Tab 方案）
     QTabWidget* m_logTerminalTabs = nullptr;
@@ -354,8 +355,10 @@ protected:
     void refreshMeasurementOverlay(const QJsonObject& params, int visibleSteps);
     void refreshMeasurementOverlay3D(const QJsonObject& params, int visibleSteps);
     void updateMeasurementResultOnOverlay();
-    // CropImage 视窗框选会话：检查器「在主视窗中框选」启动；选中矩形写回 rectangles。
-    void beginCropRegionPick(const QString& instanceId);
+    // CropImage 视窗框选会话：检查器「在主视窗中框选」或运行遇到空裁剪框时自动启动；选中矩形写回 rectangles。
+    void handleUserInputPauseHit(const QString& moduleName);
+    bool isAwaitingUserInputPause(const QString& instanceId) const;
+    void beginCropRegionPick(const QString& instanceId, bool forPausedRun = false);
     void endCropRegionPick(const QString& message = QString());
     void handleCropRegionSelected(const QRectF& rect, bool isRasterBounds);
     void handleCropRegionEdited(int index, const QPolygonF& imagePolygon);
@@ -392,6 +395,8 @@ protected:
     QHash<QString, MeasurementViewportSnapshot> m_pendingMeasurementViewports;
     QString m_pendingMeasurementCycleSessionId;
     quint64 m_measurementPickContinuationGeneration = 0;
+    QString m_pendingUserInputPauseModuleId;
+    bool m_pendingStepAfterUserInput = false;
 
     // 快速测量（无需流程）
     bool m_quickMeasureActive = false;

@@ -847,7 +847,16 @@ private slots:
         QString error;
         QVERIFY(plugin.validateParams(cropParams(QJsonArray{QJsonValue(rect(0, 0, 10, 10, 0))}), error));
         QVERIFY(!plugin.validateParams(QJsonObject{{"rectangles", 42}, {"outputFirstAsImage", true}}, error)); // 非数组
-        QVERIFY(!plugin.validateParams(cropParams(QJsonArray{}), error)); // 空数组
+        // 空数组为默认未配置态，允许通过参数校验；真正执行时拒绝并提示用户配置裁剪区域
+        QVERIFY(plugin.validateParams(cropParams(QJsonArray{}), error));
+        {
+            CropImagePlugin emptyCrop;
+            QVERIFY(emptyCrop.initialize());
+            QVERIFY(emptyCrop.currentParams().value(QStringLiteral("rectangles")).toArray().isEmpty());
+            ImageData input(makePatternImage(640, 480));
+            ImageData out;
+            QVERIFY2(!emptyCrop.execute(input, out), "empty rectangles must fail at execution time");
+        }
         QJsonArray tooMany;
         for (int i = 0; i < 65; ++i) {
             tooMany.append(rect(0, 0, 10, 10, 0));

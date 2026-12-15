@@ -99,13 +99,14 @@ QJsonObject CocoExporter::toJson(const AnnotationSession& session, const QString
                 QStringLiteral("annotations[%1]（id=%2）外接矩形包含非有限值，无法导出 COCO").arg(i).arg(obj.id));
         }
 
-        // area 口径链：RLE 像素数（精确）→ polygon shoelace → bbox 面积
+        // area 口径链：RLE 像素数（精确，免整图解码）→ polygon shoelace → bbox 面积
         double area = -1.0;
         if (!obj.maskRle.isEmpty()) {
             bool ok = false;
-            const QImage mask = MaskOps::decodeRle(obj.maskRle, QSize(session.imageWidth, session.imageHeight), &ok);
-            if (ok)
-                area = double(MaskOps::foregroundCount(mask));
+            const qint64 fg =
+                MaskOps::rleForegroundCount(obj.maskRle, QSize(session.imageWidth, session.imageHeight), &ok);
+            if (ok && fg >= 0)
+                area = double(fg);
         }
         if (area < 0.0)
             area = polygonArea(obj.polygon);

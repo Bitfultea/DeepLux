@@ -100,17 +100,33 @@ public:
     }
 
     /**
-     * @brief 设置近平面
+     * @brief 设置近平面（调用后关闭自动裁剪面计算，直到下一次 frameData/reset）
      */
     void setNearPlane(float near) {
         m_near = near;
+        m_autoClipPlanes = false;
     }
 
     /**
-     * @brief 设置远平面
+     * @brief 获取近平面
+     */
+    float nearPlane() const {
+        return m_near;
+    }
+
+    /**
+     * @brief 设置远平面（调用后关闭自动裁剪面计算，直到下一次 frameData/reset）
      */
     void setFarPlane(float far) {
         m_far = far;
+        m_autoClipPlanes = false;
+    }
+
+    /**
+     * @brief 获取远平面
+     */
+    float farPlane() const {
+        return m_far;
     }
 
     /**
@@ -122,6 +138,7 @@ public:
 
 private:
     void updateEyeFromAngles();
+    void updateClipPlanes();
 
     QVector3D m_center{0, 0, 0}; // 观察目标中心
     QVector3D m_eye{0, 0, 5};    // 相机位置
@@ -138,6 +155,8 @@ private:
     QVector3D m_framedCenter{0, 0, 0};
     float m_framedDistance = 5.0f;
     float m_framedFar = 1000.0f;
+    float m_sceneRadius = 2.5f;
+    bool m_autoClipPlanes = true;
 };
 
 } // namespace DeepLux

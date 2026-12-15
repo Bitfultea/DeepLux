@@ -252,6 +252,7 @@ private:
     bool m_collapsed = false;
     bool m_dirty = false;
     bool m_isDarkTheme = false;
+    int m_lastStatusBadgeState = -1;
     LayoutMode m_layoutMode = LayoutMode::Docked;
     bool m_userOverrideMode = false;
     QPointer<QWidget> m_originalParent;

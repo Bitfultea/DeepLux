@@ -4,6 +4,7 @@
 
 #include <QImage>
 #include <QList>
+#include <QPixmap>
 #include <QPointF>
 #include <QPolygonF>
 #include <QRectF>
@@ -137,6 +138,7 @@ private:
     void resetRegionEdit();
 
     QImage m_image;
+    QPixmap m_cachedPixmap;
     ImageCoordinateProvenance m_coordinateProvenance;
     bool m_hasImage = false;
     int m_imageWidth = 0;

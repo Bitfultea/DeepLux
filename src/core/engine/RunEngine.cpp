@@ -896,7 +896,7 @@ bool RunEngine::resumeExpected(const RunResumeSnapshot& expected, const QJsonObj
     if (expected.state != RunState::Paused)
         return false;
 
-    bool pausedAtBreakpoint = false;
+    bool hasPausedSegment = false;
     bool deferred = false;
     int generation = 0;
     {
@@ -911,7 +911,9 @@ bool RunEngine::resumeExpected(const RunResumeSnapshot& expected, const QJsonObj
         } else if (runMode() == RunMode::RunCycle || m_runId != expected.runId || expected.runId.isEmpty()) {
             return false;
         }
-        pausedAtBreakpoint = m_pausedAtBreakpoint && !m_pauseResumeModule.isEmpty();
+        hasPausedSegment = !m_pauseResumeModule.isEmpty() &&
+                           (m_pauseReason == PauseReason::Breakpoint || m_pauseReason == PauseReason::User ||
+                            m_pauseReason == PauseReason::UserInput);
         if (m_pausedAgentFolderDeleteConfirmationRequired) {
             const QString authorizationId =
                 agentFolderAuthorization.value(QStringLiteral("executionAuthorizationId")).toString();
@@ -920,7 +922,7 @@ bool RunEngine::resumeExpected(const RunResumeSnapshot& expected, const QJsonObj
                 agentFolderAuthorization.value(QStringLiteral("callId")).toString().isEmpty())
                 return false;
         }
-        if (!pausedAtBreakpoint) {
+        if (!hasPausedSegment) {
             if (m_pausedAgentFolderDeleteConfirmationRequired) {
                 if (runMode() == RunMode::RunCycle)
                     m_cycleAgentFolderDeleteAuthorization = agentFolderAuthorization;
@@ -940,7 +942,7 @@ bool RunEngine::resumeExpected(const RunResumeSnapshot& expected, const QJsonObj
         }
     }
 
-    if (pausedAtBreakpoint) {
+    if (hasPausedSegment) {
         // tryBeginForRun 再次在同一生命周期锁内验证 session/run/epoch 后才取得执行权。
         return executeRun(RunIntent::Resume, expected.sessionId, expected.runId, expected.lifecycleGeneration,
                           agentFolderAuthorization);
@@ -1016,7 +1018,8 @@ bool RunEngine::tryBeginForRun(RunIntent intent, bool& resuming, QString& resume
     // 后台执行（设计 §5.3）：暂停上下文可由断点或用户暂停建立；恢复时按原因决定是否
     // 跳过一次断点（m_skipBreakpointOnce 只对 Breakpoint 设置，保证下游模块恰执行一次）。
     const bool paused = !m_pauseResumeModule.isEmpty() &&
-                        (m_pauseReason == PauseReason::Breakpoint || m_pauseReason == PauseReason::User);
+                        (m_pauseReason == PauseReason::Breakpoint || m_pauseReason == PauseReason::User ||
+                         m_pauseReason == PauseReason::UserInput);
     bool fresh = false;
     switch (intent) {
     case RunIntent::Single:
@@ -1566,22 +1569,60 @@ bool RunEngine::refreshCycleProjectSnapshot(const QString& sessionId, Project* p
         (state() != RunState::Running && state() != RunState::Paused))
         return false;
     QMutexLocker observationLocker(&m_runObservationMutex);
+    const QByteArray digest = projectDigest(project);
     if (!m_cycleSessionObservation.runId.isEmpty() && m_cycleSessionObservation.runId == sessionId) {
         m_cycleSessionObservation.project = project;
-        m_cycleSessionObservation.projectFingerprint = projectDigest(project);
+        m_cycleSessionObservation.projectFingerprint = digest;
     }
     if (m_runObservation.sessionId == sessionId) {
         m_runObservation.project = project;
-        m_runObservation.projectFingerprint = projectDigest(project);
+        m_runObservation.projectFingerprint = digest;
     }
     m_loadedProject = project;
-    m_loadedProjectFingerprint = projectDigest(project);
+    m_loadedProjectFingerprint = digest;
     return true;
 }
 
 PauseReason RunEngine::pauseReason() const {
     QMutexLocker locker(&m_lifecycleMutex);
     return m_pauseReason;
+}
+
+void RunEngine::setInteractiveInputPauseEnabled(bool enabled) {
+    m_interactiveInputPauseEnabled.store(enabled, std::memory_order_release);
+}
+
+bool RunEngine::isInteractiveInputPauseEnabled() const {
+    return m_interactiveInputPauseEnabled.load(std::memory_order_acquire);
+}
+
+bool RunEngine::nextStepModuleNeedsUserInput(QString* moduleName) const {
+    if (moduleName) {
+        moduleName->clear();
+    }
+    QString candidate;
+    {
+        QMutexLocker locker(&m_lifecycleMutex);
+        candidate = m_stepCurrentModuleName;
+    }
+    if (candidate.isEmpty()) {
+        QReadLocker locker(&m_moduleLock);
+        if (m_modules.isEmpty()) {
+            return false;
+        }
+        candidate = m_executionOrder.isEmpty() ? runtimeModuleName(m_modules.first()) : m_executionOrder.first();
+    }
+    if (candidate.isEmpty() || isModuleDisabled(candidate)) {
+        return false;
+    }
+    ModuleBase* module = getModule(candidate);
+    if (!moduleNeedsUserInput(module)) {
+        return false;
+    }
+    if (moduleName) {
+        *moduleName = candidate;
+    }
+    return true;
 }
 
 void RunEngine::requestCancellation() {

@@ -1,5 +1,6 @@
 #include "CameraController.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace DeepLux {
@@ -30,11 +31,14 @@ void CameraController::pan(float deltaX, float deltaY) {
     QVector3D offset = right * deltaX * scale + up * deltaY * scale;
     m_center += offset;
     m_eye += offset;
+    updateClipPlanes();
 }
 
 void CameraController::zoom(float delta) {
     m_distance *= std::exp(-delta * 0.1f);
-    m_distance = std::max(0.1f, std::min(m_framedFar * 2.0f, m_distance));
+    const float minDistance = std::max(m_sceneRadius * 0.002f, 0.001f);
+    const float maxDistance = std::max(m_framedFar * 50.0f, 100000.0f);
+    m_distance = std::clamp(m_distance, minDistance, maxDistance);
     updateEyeFromAngles();
 }
 
@@ -44,6 +48,7 @@ void CameraController::reset() {
     m_distance = m_framedDistance;
     m_center = m_framedCenter;
     m_far = m_framedFar;
+    m_autoClipPlanes = true;
     updateEyeFromAngles();
 }
 
@@ -66,34 +71,27 @@ void CameraController::frameData(const QVector3D& bboxMin, const QVector3D& bbox
         m_framedCenter = QVector3D(0, 0, 0);
         m_framedDistance = 5.0f;
         m_framedFar = 1000.0f;
+        m_sceneRadius = 2.5f;
         m_azimuth = 0.0f;
         m_elevation = 0.0f;
+        m_autoClipPlanes = true;
         updateEyeFromAngles();
         return;
     }
     float diagonal = size.length();
+    m_sceneRadius = std::max(diagonal * 0.5f, 1e-4f);
     m_center = (bboxMin + bboxMax) * 0.5f;
     float fovRad = m_fov * static_cast<float>(M_PI) / 180.0f;
     m_distance = (diagonal * 0.5f) / std::tan(fovRad * 0.5f) * 0.7f;
-    if (m_distance < 0.5f)
-        m_distance = 0.5f;
-    if (m_distance > 5000.0f)
-        m_distance = 5000.0f;
-    m_far = diagonal * 4.0f;
-    if (m_far < 10.0f)
-        m_far = 10.0f;
-    if (m_far > 50000.0f)
-        m_far = 50000.0f;
-    m_near = diagonal * 0.0005f;
-    if (m_near < 0.001f)
-        m_near = 0.001f;
-    if (m_near > 10.0f)
-        m_near = 10.0f;
+    const float minFrameDist = std::min(0.5f, m_sceneRadius * 0.25f);
+    const float maxFrameDist = std::max(5000.0f, m_sceneRadius * 10.0f);
+    m_distance = std::clamp(m_distance, minFrameDist, maxFrameDist);
     m_framedCenter = m_center;
     m_framedDistance = m_distance;
-    m_framedFar = m_far;
+    m_framedFar = std::max(diagonal * 4.0f, 10.0f);
     m_azimuth = 0.0f;
     m_elevation = 0.0f;
+    m_autoClipPlanes = true;
     updateEyeFromAngles();
 }
 
@@ -122,6 +120,25 @@ void CameraController::updateEyeFromAngles() {
     } else {
         m_up = QVector3D(0, 1, 0);
     }
+
+    updateClipPlanes();
+}
+
+void CameraController::updateClipPlanes() {
+    if (!m_autoClipPlanes) {
+        return;
+    }
+
+    const float distToCloud = (m_eye - m_framedCenter).length();
+    const float maxSceneDist = std::max(m_distance, distToCloud) + m_sceneRadius;
+    m_far = std::max({m_framedFar, maxSceneDist * 2.0f, 10.0f});
+
+    // 远平面随相机拉远动态扩展，同时按比例抬高近平面以维持 24-bit 深度缓冲精度且不裁切前景
+    const float targetNear = std::max(m_far * 1e-4f, m_distance * 1e-3f);
+    const float frontClearance =
+        distToCloud > m_sceneRadius * 1.05f ? (distToCloud - m_sceneRadius) * 0.5f : m_distance * 0.1f;
+    const float maxSafeNear = std::min(m_distance * 0.1f, frontClearance);
+    m_near = std::clamp(targetNear, 1e-4f, std::max(maxSafeNear, 1e-4f));
 }
 
 } // namespace DeepLux

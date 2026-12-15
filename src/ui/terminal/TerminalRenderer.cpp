@@ -88,49 +88,109 @@ void TerminalRenderer::clearSelection() {
 }
 
 void TerminalRenderer::paintEvent(QPaintEvent* event) {
-    Q_UNUSED(event)
     if (!m_screen)
         return;
 
     QPainter p(this);
     p.setFont(m_font);
 
-    int rows = m_screen->rows();
-    int cols = m_screen->cols();
+    const int rows = m_screen->rows();
+    const int cols = m_screen->cols();
+    const QRect dirtyRect = event ? event->rect().intersected(rect()) : rect();
 
-    // 绘制背景
-    p.fillRect(rect(), m_defaultBg);
+    // 仅重绘脏区域
+    p.fillRect(dirtyRect, m_defaultBg);
 
-    // 绘制选中区域背景
     if (m_selection.active) {
         drawSelection(p);
     }
 
-    // 绘制每个单元格
-    int scrollbackSize = m_screen->scrollbackSize();
-    for (int r = 0; r < rows; ++r) {
-        for (int c = 0; c < cols; ++c) {
-            Cell cell;
-            if (m_scrollOffset > 0 && scrollbackSize > 0) {
-                // 从 scrollback 中取行
-                int sbIndex = scrollbackSize - m_scrollOffset + r;
-                if (sbIndex >= 0 && sbIndex < scrollbackSize) {
-                    const QVector<Cell>& line = m_screen->scrollbackLine(sbIndex);
-                    if (c < line.size()) {
-                        cell = line[c];
-                    }
-                } else if (sbIndex >= scrollbackSize) {
-                    // 超出 scrollback 的部分显示当前 screen
-                    int screenRow = sbIndex - scrollbackSize;
-                    if (screenRow >= 0 && screenRow < rows) {
-                        cell = m_screen->cellAt(screenRow, c);
-                    }
-                }
-            } else {
-                cell = m_screen->cellAt(r, c);
+    const int scrollbackSize = m_screen->scrollbackSize();
+    const auto cellFor = [&](int r, int c) -> Cell {
+        if (m_scrollOffset > 0 && scrollbackSize > 0) {
+            const int sbIndex = scrollbackSize - m_scrollOffset + r;
+            if (sbIndex >= 0 && sbIndex < scrollbackSize) {
+                const QVector<Cell>& line = m_screen->scrollbackLine(sbIndex);
+                if (c < line.size())
+                    return line[c];
+                return Cell{};
             }
-            drawCell(p, r, c, cell);
+            const int screenRow = sbIndex - scrollbackSize;
+            if (screenRow >= 0 && screenRow < rows)
+                return m_screen->cellAt(screenRow, c);
+            return Cell{};
         }
+        return m_screen->cellAt(r, c);
+    };
+
+    const int firstRow = (m_cellHeight > 0) ? qMax(0, dirtyRect.top() / m_cellHeight) : 0;
+    const int lastRow = (m_cellHeight > 0) ? qMin(rows - 1, dirtyRect.bottom() / m_cellHeight) : (rows - 1);
+    const int firstCol = (m_cellWidth > 0) ? qMax(0, dirtyRect.left() / m_cellWidth - 1) : 0;
+    const int lastCol = (m_cellWidth > 0) ? qMin(cols - 1, dirtyRect.right() / m_cellWidth + 1) : (cols - 1);
+
+    for (int r = firstRow; r <= lastRow; ++r) {
+        if (m_selection.active) {
+            for (int c = firstCol; c <= lastCol; ++c) {
+                drawCell(p, r, c, cellFor(r, c));
+            }
+            continue;
+        }
+
+        // 无选区时合并同行同色连续 ASCII 单元格，消除逐字符 save/setClipRect/drawText 开销
+        const int rowY = r * m_cellHeight;
+        int runStart = -1;
+        QColor runBg;
+        QColor runFg;
+        QString runText;
+        bool runHasInk = false;
+
+        const auto flushRun = [&]() {
+            if (runStart < 0)
+                return;
+            const int runCols = runText.size();
+            const int x = runStart * m_cellWidth;
+            const int w = runCols * m_cellWidth;
+            if (runBg != m_defaultBg) {
+                p.fillRect(x, rowY, w, m_cellHeight, runBg);
+            }
+            if (runHasInk) {
+                p.setPen(runFg);
+                p.drawText(x, rowY, w, m_cellHeight, Qt::AlignLeft | Qt::AlignVCenter, runText);
+            }
+            runStart = -1;
+            runText.clear();
+            runHasInk = false;
+        };
+
+        for (int c = firstCol; c <= lastCol; ++c) {
+            const Cell cell = cellFor(r, c);
+            const ushort code = cell.character.unicode();
+            const bool batchable = !cell.isWide && (code == 0 || (code >= 0x20 && code <= 0x7E));
+            if (!batchable) {
+                flushRun();
+                drawCell(p, r, c, cell);
+                continue;
+            }
+            const QColor bg = resolveBackground(cell.attrs);
+            const QColor fg = resolveForeground(cell.attrs);
+            const QChar ch = (code == 0) ? QChar(' ') : cell.character;
+            const bool hasInk = (ch != QChar(' '));
+            if (runStart >= 0 && bg == runBg && (!hasInk || !runHasInk || fg == runFg)) {
+                if (hasInk && !runHasInk) {
+                    runFg = fg;
+                    runHasInk = true;
+                }
+                runText.append(ch);
+            } else {
+                flushRun();
+                runStart = c;
+                runBg = bg;
+                runFg = fg;
+                runHasInk = hasInk;
+                runText.append(ch);
+            }
+        }
+        flushRun();
     }
 
     // 绘制光标（仅在未滚动时）

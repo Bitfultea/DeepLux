@@ -6,7 +6,11 @@
 #include "manager/PluginManager.h"
 #include "model/Project.h"
 
+#include <QHash>
+#include <QJsonArray>
 #include <QJsonObject>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QSemaphore>
 #include <QSet>
 #include <QThread>
@@ -121,6 +125,78 @@ inline QSet<QString> bypassableOutputPorts(const QList<PortSpec>& inPorts, const
             if (in.id == out.id && portTypesCompatible(in.type, out.type))
                 r.insert(out.id);
     return r;
+}
+
+// 检查模块是否存在声明了 requiredForExecution=true 且当前为空的交互输入参数。
+// 若插件元数据未加载（例如测试直接构造 CropImagePlugin），回退检查其已知必填数组参数。
+inline bool moduleNeedsUserInput(ModuleBase* module) {
+    if (!module) {
+        return false;
+    }
+    const QString rtId = runtimePluginId(module);
+    const QString modId = module->moduleId();
+    const QString cacheKey = rtId + QLatin1Char('\x1f') + modId;
+
+    struct CacheState {
+        QMutex mutex;
+        int pluginCount = -1;
+        QHash<QString, QStringList> requiredKeysByPlugin;
+    };
+    static CacheState cache;
+
+    QStringList requiredKeys;
+    const int currentPluginCount = PluginManager::instance().availableModules().size();
+    {
+        QMutexLocker locker(&cache.mutex);
+        if (cache.pluginCount != currentPluginCount) {
+            cache.requiredKeysByPlugin.clear();
+            cache.pluginCount = currentPluginCount;
+        }
+        auto it = cache.requiredKeysByPlugin.constFind(cacheKey);
+        if (it != cache.requiredKeysByPlugin.constEnd()) {
+            requiredKeys = *it;
+        } else {
+            locker.unlock();
+            PluginInfo info = PluginManager::instance().pluginInfo(rtId);
+            QJsonObject uiParams = info.ui.value(QStringLiteral("parameters")).toObject();
+            if (uiParams.isEmpty()) {
+                info = PluginManager::instance().pluginInfo(modId);
+                uiParams = info.ui.value(QStringLiteral("parameters")).toObject();
+            }
+            if (!uiParams.isEmpty()) {
+                for (auto pit = uiParams.constBegin(); pit != uiParams.constEnd(); ++pit) {
+                    const QJsonObject meta = pit.value().toObject();
+                    if (meta.value(QStringLiteral("requiredForExecution")).toBool(false)) {
+                        requiredKeys.append(pit.key());
+                    }
+                }
+            } else if (modId == QLatin1String("com.deeplux.plugin.cropimage")) {
+                requiredKeys.append(QStringLiteral("rectangles"));
+            }
+            locker.relock();
+            if (cache.pluginCount == currentPluginCount) {
+                cache.requiredKeysByPlugin.insert(cacheKey, requiredKeys);
+            }
+        }
+    }
+
+    if (requiredKeys.isEmpty()) {
+        return false;
+    }
+    const QJsonObject current = module->currentParams();
+    for (const QString& key : requiredKeys) {
+        const QJsonValue value = current.value(key);
+        if (value.isUndefined() || value.isNull()) {
+            return true;
+        }
+        if (value.isArray() && value.toArray().isEmpty()) {
+            return true;
+        }
+        if (value.isString() && value.toString().trimmed().isEmpty()) {
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace DeepLux::RunEngineDetail

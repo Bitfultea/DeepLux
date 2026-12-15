@@ -1317,6 +1317,23 @@ bool MainWindow::resolveCropInput(const QString& instanceId, QString* upstreamId
         fromId = connection.fromModuleId;
         break;
     }
+    if (fromId.isEmpty()) {
+        // 无显式连线（按流程树顺序执行）时，向前查找最近产生有效图像输出的上游模块。
+        const QList<ModuleInstance> modules = project->modules();
+        int selfIndex = -1;
+        for (int i = 0; i < modules.size(); ++i) {
+            if (modules[i].id == instanceId) {
+                selfIndex = i;
+                break;
+            }
+        }
+        for (int i = selfIndex - 1; i >= 0; --i) {
+            if (RunEngine::instance().moduleOutput(modules[i].id).isValid()) {
+                fromId = modules[i].id;
+                break;
+            }
+        }
+    }
     if (fromId.isEmpty())
         return false;
     ImageData candidate = RunEngine::instance().moduleOutput(fromId);
@@ -1379,10 +1396,53 @@ bool MainWindow::cropPickValid() const {
     return identity.imageCacheKey == m_cropRegionPick.imageCacheKey && identity.cloudData == m_cropRegionPick.cloudData;
 }
 
+bool MainWindow::isAwaitingUserInputPause(const QString& instanceId) const {
+    if (instanceId.isEmpty() || m_pendingUserInputPauseModuleId != instanceId)
+        return false;
+    if (m_pendingStepAfterUserInput)
+        return true;
+    RunEngine& engine = RunEngine::instance();
+    return engine.isPaused() && engine.pauseReason() == PauseReason::UserInput;
+}
+
+void MainWindow::handleUserInputPauseHit(const QString& moduleName) {
+    m_pendingUserInputPauseModuleId = moduleName;
+    m_currentExecutingName = moduleName;
+    if (!m_pendingStepAfterUserInput) {
+        m_runStatePaused = true;
+        updateBreakpointRunControls(true);
+        updateRunStateChip();
+    }
+    selectModule(moduleName, true, true);
+
+    Project* project = ProjectManager::instance().currentProject();
+    const auto instance = project ? project->moduleById(moduleName) : std::nullopt;
+    const bool isCrop = instance && isCropImageInstance(*instance);
+
+    if (QTreeWidgetItem* item = m_processTreeController ? m_processTreeController->instanceItem(moduleName) : nullptr) {
+        m_currentExecutingItem = item;
+        setProcessItemStatus(item, QStringLiteral("paused"), isCrop ? tr("等待框选区域") : tr("等待用户输入"));
+    }
+    if (m_runStatusLabel) {
+        m_runStatusLabel->setText(tr("等待用户输入：%1").arg(moduleName));
+    }
+
+    if (isCrop) {
+        Logger::instance().info(tr("流程等待用户输入：%1 尚未设置裁剪区域，请在主视窗框选裁剪框").arg(moduleName),
+                                "Run");
+        beginCropRegionPick(moduleName, /*forPausedRun=*/true);
+    } else {
+        Logger::instance().info(tr("流程等待用户输入：%1 缺少必填参数，请配置后点击继续").arg(moduleName), "Run");
+        statusBar()->showMessage(tr("流程已暂停：%1 需要用户输入，请在右侧检查器配置后点击「继续」").arg(moduleName),
+                                 0);
+    }
+}
+
 void MainWindow::onViewportInputRequested(const QString& instanceId, const QString& key) {
     if (key != QLatin1String("rectangles"))
         return;
-    if (rejectBusyFlowEdit(tr("视窗框选裁剪区域")))
+    const bool forPausedRun = isAwaitingUserInputPause(instanceId);
+    if (!forPausedRun && rejectBusyFlowEdit(tr("视窗框选裁剪区域")))
         return;
     Project* project = ProjectManager::instance().currentProject();
     const auto instance = project ? project->moduleById(instanceId) : std::nullopt;
@@ -1392,7 +1452,7 @@ void MainWindow::onViewportInputRequested(const QString& instanceId, const QStri
         endCropRegionPick();
     if (m_selectedModuleId != instanceId)
         selectModule(instanceId, true);
-    beginCropRegionPick(instanceId);
+    beginCropRegionPick(instanceId, forPausedRun);
 }
 
 ViewportWidget* MainWindow::pickableViewportForCrop(QString* reason) const {
@@ -1416,8 +1476,8 @@ ViewportWidget* MainWindow::pickableViewportForCrop(QString* reason) const {
     return nullptr;
 }
 
-void MainWindow::beginCropRegionPick(const QString& instanceId) {
-    if (rejectBusyFlowEdit(tr("视窗框选裁剪区域")))
+void MainWindow::beginCropRegionPick(const QString& instanceId, bool forPausedRun) {
+    if (!forPausedRun && rejectBusyFlowEdit(tr("视窗框选裁剪区域")))
         return;
     endCropRegionPick();
 
@@ -1434,7 +1494,14 @@ void MainWindow::beginCropRegionPick(const QString& instanceId) {
         QString reason;
         viewport = pickableViewportForCrop(&reason);
         if (!viewport) {
-            QMessageBox::information(this, tr("视窗框选"), reason);
+            if (forPausedRun) {
+                statusBar()->showMessage(
+                    tr("流程已暂停：%1 尚未设置裁剪区域且暂无可框选图像，请在检查器添加矩形后点击「继续」")
+                        .arg(instanceId),
+                    0);
+            } else {
+                QMessageBox::information(this, tr("视窗框选"), reason);
+            }
             return;
         }
         upstreamId.clear();
@@ -1443,7 +1510,12 @@ void MainWindow::beginCropRegionPick(const QString& instanceId) {
     viewport->setDisplayMode(ViewportWidget::DisplayMode::Auto2D);
     QString reason;
     if (!viewport->canStartRegionSelect(&reason)) {
-        QMessageBox::information(this, tr("视窗框选"), reason.isEmpty() ? tr("当前显示不支持框选") : reason);
+        const QString msg = reason.isEmpty() ? tr("当前显示不支持框选") : reason;
+        if (forPausedRun) {
+            statusBar()->showMessage(tr("流程已暂停：%1（%2），请在检查器配置后点击「继续」").arg(instanceId, msg), 0);
+        } else {
+            QMessageBox::information(this, tr("视窗框选"), msg);
+        }
         return;
     }
     viewport->setFocus();
@@ -1481,7 +1553,10 @@ void MainWindow::beginCropRegionPick(const QString& instanceId) {
     m_cropRegionPick.connections << connect(escapeShortcut, &QShortcut::activated, this,
                                             [this]() { endCropRegionPick(tr("已结束视窗框选")); });
 
-    statusBar()->showMessage(tr("空白处拖拽新增；框内拖拽移动，角点拖拽缩放；Esc 结束框选"), 0);
+    statusBar()->showMessage(forPausedRun
+                                 ? tr("流程已暂停等待输入：请在主视窗拖拽框选裁剪区域（完成后自动继续，Esc 退出框选）")
+                                 : tr("空白处拖拽新增；框内拖拽移动，角点拖拽缩放；Esc 结束框选"),
+                             0);
 }
 
 void MainWindow::endCropRegionPick(const QString& message) {
@@ -1524,8 +1599,32 @@ void MainWindow::handleCropRegionSelected(const QRectF& rect, bool isRasterBound
     // 2D 视图：半长取拖动宽高的一半（floor/ceil 恰好覆盖拖动范围）；
     // 3D 视图：regionSelected 已是栅格像素包围盒，同样折算成中心 + 半长。
     rectangles.append(QJsonArray{rect.center().x(), rect.center().y(), rect.width() / 2.0, rect.height() / 2.0, 0.0});
-    pushParamCommand(m_cropRegionPick.instanceId, QStringLiteral("rectangles"), rectangles.toVariantList());
+    const QString pickedInstanceId = m_cropRegionPick.instanceId;
+    pushParamCommand(pickedInstanceId, QStringLiteral("rectangles"), rectangles.toVariantList());
     updateCropRegionOverlay();
+
+    if (isAwaitingUserInputPause(pickedInstanceId)) {
+        const bool resumeAsStep = m_pendingStepAfterUserInput;
+        m_pendingUserInputPauseModuleId.clear();
+        m_pendingStepAfterUserInput = false;
+        endCropRegionPick(tr("已框选裁剪区域，继续运行流程"));
+        updateBreakpointRunControls(false);
+        Logger::instance().info(tr("裁剪区域已输入，继续运行流程"), "Run");
+        QTimer::singleShot(0, this, [this, resumeAsStep]() {
+            if (resumeAsStep) {
+                onStepRun();
+                return;
+            }
+            FlowExecutionService& service = FlowExecutionService::instance();
+            if (service.isActive() && service.state() == FlowExecutionService::State::Paused) {
+                service.continueRun();
+            } else if (RunEngine::instance().isPaused()) {
+                RunEngine::instance().resume();
+            }
+        });
+        return;
+    }
+
     statusBar()->showMessage(
         tr("已添加裁剪矩形（%1）%2").arg(rectangles.size()).arg(isRasterBounds ? tr(" · 3D 栅格包围盒") : QString()),
         3000);
@@ -1647,10 +1746,9 @@ void MainWindow::updateMeasurementResultOnOverlay() {
         return;
     }
 
-    // 拟合模块（Plane3D 输出）的 3D 叠加不依赖测量输入：与测量结果取自同一帧快照，
-    // 先于测量支路判定应用；下方测量支路的任何清除都不得抹掉它（清除后重新应用）。
+    // 拟合模块（Plane3D 输出）的 3D 叠加不依赖测量输入：与测量结果取自同一帧快照；
+    // 清除分支内先清除再调用一次 applyFitResult()，非清除分支只调用一次，避免每帧重复两次。
     auto applyFitResult = [this, &snapshot]() { updateFitResultOverlay3D(snapshot); };
-    applyFitResult();
     auto clearOverlays = [this, &applyFitResult]() {
         clearMeasurementOverlays();
         applyFitResult();
@@ -1668,6 +1766,7 @@ void MainWindow::updateMeasurementResultOnOverlay() {
         clearOverlays();
         return;
     }
+    applyFitResult();
 
     // 某测量输入的全部下游模块（含直接/间接连接，不含自身）
     auto downstreamOf = [&currentProject](const QString& inputId) {

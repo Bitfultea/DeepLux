@@ -24,7 +24,8 @@ public:
      * @brief 设置原始数据，自动生成各级 LOD
      * @param original 原始全分辨率数据
      */
-    void setData(const PointCloudGPUBuffer& original, const LODController& controller);
+    void setData(const PointCloudGPUBuffer& original, const LODController& controller, bool generateLevels = true);
+    void ensureLODLevels(const LODController& controller);
 
     /**
      * @brief 获取指定 LOD 级别的缓冲区
@@ -89,10 +90,12 @@ private:
      * @param targetCount 目标点数
      */
     PointCloudGPUBuffer downsample(const PointCloudGPUBuffer& input, size_t targetCount,
-                                   const std::vector<std::pair<uint64_t, size_t>>& spatialOrder) const;
+                                   const std::vector<std::pair<uint32_t, size_t>>& spatialOrder) const;
 
     PointCloudGPUBuffer m_originalBuffer;
     std::array<PointCloudGPUBuffer, LODController::MAX_LOD_LEVELS> m_lodLevels;
+    std::array<bool, LODController::MAX_LOD_LEVELS> m_usesOriginal{};
+    bool m_lodLevelsGenerated = false;
     int m_currentLevel = 0;
     bool m_dirty = true;
 };

@@ -1,12 +1,44 @@
 #include "PointCloudLODBuffer.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <utility>
 
 namespace DeepLux {
+
+namespace {
+
+void radixSortMorton30(std::vector<std::pair<uint32_t, size_t>>& items) {
+    if (items.size() <= 1) {
+        return;
+    }
+    constexpr size_t kRadixBuckets = 1024;
+    constexpr uint32_t kMask = 0x3FFu;
+    std::vector<std::pair<uint32_t, size_t>> scratch(items.size());
+    std::array<size_t, kRadixBuckets> counts{};
+
+    for (int shift = 0; shift < 30; shift += 10) {
+        counts.fill(0);
+        for (const auto& entry : items) {
+            ++counts[(entry.first >> shift) & kMask];
+        }
+        size_t offset = 0;
+        for (size_t b = 0; b < kRadixBuckets; ++b) {
+            const size_t c = counts[b];
+            counts[b] = offset;
+            offset += c;
+        }
+        for (const auto& entry : items) {
+            scratch[counts[(entry.first >> shift) & kMask]++] = entry;
+        }
+        items.swap(scratch);
+    }
+}
+
+} // namespace
 
 PointCloudLODBuffer::PointCloudLODBuffer() {
     // 初始化所有 LOD 缓冲区为干净状态
@@ -15,14 +47,23 @@ PointCloudLODBuffer::PointCloudLODBuffer() {
     }
 }
 
-void PointCloudLODBuffer::setData(const PointCloudGPUBuffer& original, const LODController& controller) {
+void PointCloudLODBuffer::setData(const PointCloudGPUBuffer& original, const LODController& controller,
+                                  bool generateLevels) {
     m_originalBuffer = original;
     for (auto& level : m_lodLevels)
         level.clear();
+    m_usesOriginal.fill(false);
+    m_lodLevelsGenerated = false;
     m_currentLevel = 0;
     m_dirty = true;
 
-    if (original.isValid()) {
+    if (generateLevels && original.isValid()) {
+        generateLODLevels(controller);
+    }
+}
+
+void PointCloudLODBuffer::ensureLODLevels(const LODController& controller) {
+    if (!m_lodLevelsGenerated && m_originalBuffer.isValid()) {
         generateLODLevels(controller);
     }
 }
@@ -31,7 +72,9 @@ const PointCloudGPUBuffer* PointCloudLODBuffer::getLevel(int level) const {
     if (level < 0 || level >= LODController::MAX_LOD_LEVELS) {
         return nullptr;
     }
-
+    if (!m_lodLevelsGenerated || m_usesOriginal[level]) {
+        return &m_originalBuffer;
+    }
     return &m_lodLevels[level];
 }
 
@@ -43,7 +86,9 @@ void PointCloudLODBuffer::setCurrentLevel(int level) {
     if (m_currentLevel != level) {
         m_currentLevel = level;
         // 标记当前级别缓冲区需要上传
-        m_lodLevels[level].dirty = true;
+        if (m_lodLevelsGenerated && !m_usesOriginal[level]) {
+            m_lodLevels[level].dirty = true;
+        }
     }
 }
 
@@ -52,6 +97,8 @@ void PointCloudLODBuffer::clear() {
     for (auto& level : m_lodLevels) {
         level.clear();
     }
+    m_usesOriginal.fill(false);
+    m_lodLevelsGenerated = false;
     m_currentLevel = 0;
     m_dirty = true;
 }
@@ -66,8 +113,23 @@ size_t PointCloudLODBuffer::currentPointCount() const {
 }
 
 void PointCloudLODBuffer::generateLODLevels(const LODController& controller) {
-    size_t originalCount = m_originalBuffer.pointCount();
+    const size_t originalCount = m_originalBuffer.pointCount();
     if (originalCount == 0) {
+        m_lodLevelsGenerated = true;
+        return;
+    }
+
+    bool needsDownsample = false;
+    std::array<size_t, LODController::MAX_LOD_LEVELS> targetCounts{};
+    for (int level = 0; level < LODController::MAX_LOD_LEVELS; ++level) {
+        targetCounts[level] = controller.getTargetPointCount(originalCount, level);
+        m_usesOriginal[level] = (originalCount <= targetCounts[level]);
+        if (!m_usesOriginal[level]) {
+            needsDownsample = true;
+        }
+    }
+    if (!needsDownsample) {
+        m_lodLevelsGenerated = true;
         return;
     }
 
@@ -90,17 +152,17 @@ void PointCloudLODBuffer::generateLODLevels(const LODController& controller) {
     }
 
     const auto spreadBits = [](uint32_t value) {
-        uint64_t bits = value & 0x3ffu;
+        uint32_t bits = value & 0x3ffu;
         bits = (bits | (bits << 16)) & 0x030000FFu;
         bits = (bits | (bits << 8)) & 0x0300F00Fu;
         bits = (bits | (bits << 4)) & 0x030C30C3u;
         bits = (bits | (bits << 2)) & 0x09249249u;
         return bits;
     };
-    std::vector<std::pair<uint64_t, size_t>> orderedPoints;
+    std::vector<std::pair<uint32_t, size_t>> orderedPoints;
     orderedPoints.reserve(originalCount);
     for (size_t i = 0; i < originalCount; ++i) {
-        uint64_t key = 0;
+        uint32_t key = 0;
         for (size_t axis = 0; axis < 3; ++axis) {
             const float extent = maximum[axis] - minimum[axis];
             const float value = m_originalBuffer.positions[i * 3 + axis];
@@ -110,19 +172,21 @@ void PointCloudLODBuffer::generateLODLevels(const LODController& controller) {
         }
         orderedPoints.emplace_back(key, i);
     }
-    std::sort(orderedPoints.begin(), orderedPoints.end());
+    radixSortMorton30(orderedPoints);
 
-    // 生成各级空间均匀的降采样数据，最细层也遵守点数预算。
+    // 仅生成实际需要降采样的层级，未超预算的层级直接零拷贝共享 m_originalBuffer。
     for (int level = 0; level < LODController::MAX_LOD_LEVELS; ++level) {
-        const size_t targetCount = controller.getTargetPointCount(originalCount, level);
-        m_lodLevels[level] = downsample(m_originalBuffer, targetCount, orderedPoints);
-        m_lodLevels[level].dirty = true;
+        if (!m_usesOriginal[level]) {
+            m_lodLevels[level] = downsample(m_originalBuffer, targetCounts[level], orderedPoints);
+            m_lodLevels[level].dirty = true;
+        }
     }
+    m_lodLevelsGenerated = true;
 }
 
 PointCloudGPUBuffer
 PointCloudLODBuffer::downsample(const PointCloudGPUBuffer& input, size_t targetCount,
-                                const std::vector<std::pair<uint64_t, size_t>>& spatialOrder) const {
+                                const std::vector<std::pair<uint32_t, size_t>>& spatialOrder) const {
     PointCloudGPUBuffer output;
     size_t originalCount = input.pointCount();
 

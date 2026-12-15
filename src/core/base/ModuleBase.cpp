@@ -221,8 +221,9 @@ ExecutionResult ModuleBase::execute(const PortValueMap& inputs, PortValueMap& ou
         }
     }
 
-    // 让旧 process(ImageData, ImageData) 插件也能读取端口化调用的命名输入。
-    for (auto it = effectiveInputs.constBegin(); it != effectiveInputs.constEnd(); ++it) {
+    // 让旧 process(ImageData, ImageData) 插件也能读取端口化调用的命名输入（仅同步显式传入的端口，避免全量重插元数据导致
+    // QMap detach）。
+    for (auto it = inputs.constBegin(); it != inputs.constEnd(); ++it) {
         if (it.key() != QLatin1String("image"))
             input.setData(it.key(), it.value());
     }
@@ -296,12 +297,7 @@ QJsonObject ModuleBase::defaultParams() const {
 
 QJsonObject ModuleBase::currentParams() const {
     QMutexLocker locker(&m_paramsMutex);
-    // Create a deep copy of the QJsonObject to avoid COW shared data issues
-    QJsonObject copy;
-    for (auto it = m_params.begin(); it != m_params.end(); ++it) {
-        copy[it.key()] = QJsonValue::fromVariant(it.value().toVariant());
-    }
-    return copy;
+    return m_params;
 }
 
 void ModuleBase::setParams(const QJsonObject& params) {

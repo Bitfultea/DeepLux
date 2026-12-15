@@ -30,7 +30,8 @@ public:
 
 private:
     static bool parseHeader(QTextStream& stream, QList<Element>& elements, bool& isBinary, QString& errorMsg);
-    static bool parseAscii(QTextStream& stream, const QList<Element>& elements, PointCloudData& out, QString& errorMsg);
+    static bool parseAscii(QFile& file, qint64 dataStart, const QList<Element>& elements, PointCloudData& out,
+                           QString& errorMsg);
     static bool parseBinary(QFile& file, qint64 dataStart, const QList<Element>& elements, PointCloudData& out,
                             QString& errorMsg);
 };

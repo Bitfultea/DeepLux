@@ -204,7 +204,8 @@ void AgentMessageBubble::renderReasoning() {
     const QString title = m_reasoningStreaming ? tr("思考中…") : tr("已思考（%1 字）").arg(m_reasoningText.size());
     m_reasoningToggle->setText(title);
     m_reasoningToggle->setToolTip(tr("展开/收起推理过程"));
-    m_reasoningLabel->setText(m_reasoningText);
+    if (m_reasoningToggle->isChecked())
+        m_reasoningLabel->setText(m_reasoningText);
 }
 
 void AgentMessageBubble::setImages(const QList<QPixmap>& images) {
@@ -275,6 +276,8 @@ QString AgentMessageBubble::markdownToHtml(const QString& md, bool isDark) {
 }
 
 QString AgentMessageBubble::markdownToHtml(const QString& md, bool isDark, const QColor& textColor) {
+    if (md.isEmpty())
+        return QString();
     const ChatTheme theme = isDark ? ChatTheme::dark() : ChatTheme::light();
     QTextDocument document;
     QFont font = QApplication::font();

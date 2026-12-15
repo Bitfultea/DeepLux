@@ -769,19 +769,24 @@ void ModuleInspectorPanel::setModule(IModule* module, const QString& instanceId,
 void ModuleInspectorPanel::setOutput(const ImageData& output, bool success, int elapsedMs) {
     setDirty(false);
     const ThemeTokens tokens = ThemeManager::tokens(m_isDarkTheme);
-    const LayoutMetrics metrics = ThemeManager::layoutMetrics();
-    const QString badge = QStringLiteral("border-radius: %1px; padding: 1px 6px; font-size: %2px; font-weight: 600;")
-                              .arg(metrics.badgeRadius)
-                              .arg(metrics.baseFontSize);
-    if (success) {
-        // 文案 + 颜色双重编码，灰度下仍可辨认。
-        m_statusLabel->setText(tr("成功"));
-        m_statusLabel->setStyleSheet(
-            QStringLiteral("color: %1; background-color: %2; %3").arg(tokens.green, tokens.greenDim, badge));
-    } else {
-        m_statusLabel->setText(tr("失败"));
-        m_statusLabel->setStyleSheet(
-            QStringLiteral("color: %1; background-color: %2; %3").arg(tokens.red, tokens.redDim, badge));
+    const int statusState = success ? 1 : 0;
+    if (m_lastStatusBadgeState != statusState) {
+        const LayoutMetrics metrics = ThemeManager::layoutMetrics();
+        const QString badge =
+            QStringLiteral("border-radius: %1px; padding: 1px 6px; font-size: %2px; font-weight: 600;")
+                .arg(metrics.badgeRadius)
+                .arg(metrics.baseFontSize);
+        if (success) {
+            // 文案 + 颜色双重编码，灰度下仍可辨认。
+            m_statusLabel->setText(tr("成功"));
+            m_statusLabel->setStyleSheet(
+                QStringLiteral("color: %1; background-color: %2; %3").arg(tokens.green, tokens.greenDim, badge));
+        } else {
+            m_statusLabel->setText(tr("失败"));
+            m_statusLabel->setStyleSheet(
+                QStringLiteral("color: %1; background-color: %2; %3").arg(tokens.red, tokens.redDim, badge));
+        }
+        m_lastStatusBadgeState = statusState;
     }
     m_elapsedLabel->setText(tr("%1 ms").arg(elapsedMs));
 
@@ -930,6 +935,7 @@ void ModuleInspectorPanel::setLayoutMode(LayoutMode mode) {
 
 void ModuleInspectorPanel::applyTheme(bool isDark) {
     m_isDarkTheme = isDark;
+    m_lastStatusBadgeState = -1;
     updateBottomIcons();
     const ThemeTokens tokens = ThemeManager::tokens(isDark);
     const LayoutMetrics metrics = ThemeManager::layoutMetrics();
@@ -1034,11 +1040,11 @@ void ModuleInspectorPanel::refreshFromModule() {
 
 void ModuleInspectorPanel::refreshResults(const ImageData& output) {
     clearResultCards();
-    if (!output.isValid() || !m_resultsLayout) {
+    const QMap<QString, QVariant> all = output.allData();
+    if ((!output.isValid() && all.isEmpty()) || !m_resultsLayout) {
         return;
     }
 
-    const QMap<QString, QVariant> all = output.allData();
     const QJsonObject uiResults = m_currentInfo.ui.value("results").toObject();
 
     // 根据 ui.results 中的 order 字段排序
@@ -1095,7 +1101,7 @@ void ModuleInspectorPanel::refreshResults(const ImageData& output) {
         addField(tr("图像尺寸"), tr("%1 × %2").arg(output.width()).arg(output.height()));
         addField(tr("通道数"), QString::number(output.channels()));
 
-        const auto cloud = MeasurementData::pointCloud(output, nullptr);
+        const auto cloud = MeasurementData::pointCloudRef(output, nullptr);
         if (cloud) {
             addField(tr("3D 点数"), QString::number(cloud->points.size()));
             Eigen::Vector3d minimum;

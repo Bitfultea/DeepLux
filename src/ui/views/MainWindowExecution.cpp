@@ -163,12 +163,12 @@ void MainWindow::displayImage(const ImageData& image, const QString& label, cons
     } requestScope{&m_displayRequestModuleId};
     m_displayRequestModuleId = moduleId;
     // 如果 ImageData 元数据中包含 PointCloudData，走 3D 显示路径（不参与 2D 测量叠加绑定）
-    auto cloud = MeasurementData::pointCloud(image, nullptr);
+    const auto cloud = MeasurementData::pointCloudRef(image, nullptr);
     if (cloud && !cloud->isEmpty()) {
         m_displayingModuleId.clear();
         m_displayingImage2D = false;
         DisplayData data;
-        data.variant() = std::move(*cloud);
+        data.variant() = *cloud;
         data.setTimestamp(QDateTime::currentMSecsSinceEpoch());
         if (m_displayManager) {
             const QImage preview = image.toQImage();
@@ -454,6 +454,11 @@ void MainWindow::onRunOnce() {
             showGuiPermissionDenied(this, tr("继续运行"));
             return;
         }
+        if (!m_pendingUserInputPauseModuleId.isEmpty()) {
+            endCropRegionPick();
+            m_pendingUserInputPauseModuleId.clear();
+            m_pendingStepAfterUserInput = false;
+        }
         updateBreakpointRunControls(false);
         if (service.isActive())
             service.continueRun();
@@ -496,6 +501,11 @@ void MainWindow::onRunCycle() {
         if (!guiUserHasPermission(permission)) {
             showGuiPermissionDenied(this, tr("继续运行"));
             return;
+        }
+        if (!m_pendingUserInputPauseModuleId.isEmpty()) {
+            endCropRegionPick();
+            m_pendingUserInputPauseModuleId.clear();
+            m_pendingStepAfterUserInput = false;
         }
         updateBreakpointRunControls(false);
         if (service.isActive())
@@ -566,6 +576,13 @@ void MainWindow::onStepRun() {
         return;
     }
 
+    QString inputModuleId;
+    if (RunEngine::instance().nextStepModuleNeedsUserInput(&inputModuleId)) {
+        m_pendingStepAfterUserInput = true;
+        handleUserInputPauseHit(inputModuleId);
+        return;
+    }
+
     ++m_measurementPickContinuationGeneration;
     setUiRunningState(true, false);
     setStepMode(true);
@@ -578,6 +595,8 @@ void MainWindow::onStepRun() {
 }
 
 void MainWindow::onStop() {
+    m_pendingUserInputPauseModuleId.clear();
+    m_pendingStepAfterUserInput = false;
     endCropRegionPick();
     ++m_measurementPickContinuationGeneration;
     if (m_displayManager) {
@@ -607,6 +626,7 @@ bool MainWindow::startRunThroughService(bool cycleMode) {
     }
     // 后台执行（设计 §7.1/§7.5）：UI 是显示消费者，窗口可见时开启帧捕获（最小化/不可见关闭）。
     updateDisplayCaptureForVisibility();
+    RunEngine::instance().setInteractiveInputPauseEnabled(true);
     if (m_imageCoalescer) {
         m_imageCoalescer->clearPending();
     }
@@ -620,6 +640,8 @@ bool MainWindow::startRunThroughService(bool cycleMode) {
 }
 
 void MainWindow::finishRunUi() {
+    m_pendingUserInputPauseModuleId.clear();
+    m_pendingStepAfterUserInput = false;
     // 设计 §7.3：job 停止后不再接受迟到帧；待渲染帧在 jobFinished 前已 flush，这里清空残留。
     if (m_imageCoalescer) {
         m_imageCoalescer->clearPending();
@@ -661,14 +683,12 @@ void MainWindow::renderDisplayFrame(const DisplayFrame& frame) {
         if (frame.hasSnapshot()) {
             const QVariant pointCloudValue =
                 frame.moduleDataSnapshot.value(frame.moduleId).value(QString::fromLatin1(MeasurementKeys::PointCloud));
-            if (pointCloudValue.canConvert<PointCloudData>()) {
-                PointCloudData cloud = pointCloudValue.value<PointCloudData>();
-                if (!cloud.isEmpty()) {
-                    DisplayData cloudData;
-                    cloudData.variant() = std::move(cloud);
-                    m_displayManager->displayDualData(frame.image, cloudData, 0, /*preserveView=*/true);
-                    displayedDualData = true;
-                }
+            const auto cloud = MeasurementData::pointCloudRef(pointCloudValue, nullptr);
+            if (cloud && !cloud->isEmpty()) {
+                DisplayData cloudData;
+                cloudData.variant() = *cloud;
+                m_displayManager->displayDualData(frame.image, cloudData, 0, /*preserveView=*/true);
+                displayedDualData = true;
             }
         }
         if (displayedDualData) {
@@ -677,11 +697,8 @@ void MainWindow::renderDisplayFrame(const DisplayFrame& frame) {
             return;
         }
         // 后台/周期刷新保留用户缩放与 ROI（设计 §7.4）。
-        ImageData image(frame.image);
-        image.setCoordinateProvenance(frame.coordinateProvenance);
-        DisplayData display(image);
-        display.setViewportId(frame.viewportId);
-        m_displayManager->displayData(display, 0, /*preserveView=*/true);
+        m_displayManager->displayImage(frame.image, frame.viewportId, /*preserveView=*/true,
+                                       frame.coordinateProvenance);
     }
     // 同步显示（delayMs=0），此刻视口内容已是这一帧：菜单的可见项与视口里实际显示的点云一致。
     updateRenderModeComboForViewports();

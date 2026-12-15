@@ -3,6 +3,7 @@
 #include <QDebug>
 #include <QLineF>
 #include <QMouseEvent>
+#include <QPaintEvent>
 #include <QPainter>
 #include <QStyle>
 #include <QStyleOption>
@@ -35,6 +36,7 @@ void HImageWidget::setImage(const QImage& image, const ImageCoordinateProvenance
     cancelPendingPointerInput(preserveView);
     const bool hadImage = m_hasImage;
     m_image = image;
+    m_cachedPixmap = QPixmap();
     m_hasImage = !image.isNull();
     m_coordinateProvenance = m_hasImage && provenance.isValid() ? provenance : ImageCoordinateProvenance();
 
@@ -61,6 +63,7 @@ void HImageWidget::clearImage() {
     cancelPendingPointerInput();
     const bool hadImage = m_hasImage;
     m_image = QImage();
+    m_cachedPixmap = QPixmap();
     m_coordinateProvenance = ImageCoordinateProvenance();
     m_hasImage = false;
     m_imageWidth = 0;
@@ -259,10 +262,9 @@ QRectF HImageWidget::imageRectInWidget() const {
 }
 
 void HImageWidget::paintEvent(QPaintEvent* event) {
-    Q_UNUSED(event)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, m_zoom < 1.0);
     painter.setRenderHint(QPainter::TextAntialiasing);
 
     painter.fillRect(rect(), palette().color(QPalette::Window));
@@ -272,9 +274,25 @@ void HImageWidget::paintEvent(QPaintEvent* event) {
     style()->drawPrimitive(QStyle::PE_Widget, &option, &painter, this);
 
     if (m_hasImage) {
-        // 绘制图像
-        QRectF targetRect = QRectF(m_offset, QSizeF(m_imageWidth * m_zoom, m_imageHeight * m_zoom));
-        painter.drawImage(targetRect, m_image, QRectF(0, 0, m_imageWidth, m_imageHeight));
+        // 按视口可见脏区域裁切源矩形，并用原生 QPixmap 缓存加速绘制。
+        const QRectF fullTarget = imageRectInWidget();
+        const QRectF clipRect = event ? QRectF(event->rect()).intersected(QRectF(rect())) : QRectF(rect());
+        const QRectF visibleTarget = fullTarget.intersected(clipRect);
+        if (!visibleTarget.isEmpty() && m_imageWidth > 0 && m_imageHeight > 0) {
+            if (m_cachedPixmap.isNull()) {
+                m_cachedPixmap = QPixmap::fromImage(m_image);
+            }
+            const QRectF sourceRect =
+                m_inverseTransform.mapRect(visibleTarget).intersected(QRectF(0.0, 0.0, m_imageWidth, m_imageHeight));
+            if (!sourceRect.isEmpty()) {
+                const QRectF snappedTarget = m_transform.mapRect(sourceRect);
+                if (!m_cachedPixmap.isNull()) {
+                    painter.drawPixmap(snappedTarget, m_cachedPixmap, sourceRect);
+                } else {
+                    painter.drawImage(snappedTarget, m_image, sourceRect);
+                }
+            }
+        }
 
         // 绘制 ROI
         painter.setPen(QPen(Qt::green, 1));
