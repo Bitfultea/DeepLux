@@ -2,6 +2,7 @@
 
 #include <Eigen/Core>
 #include <array>
+#include <cstddef>
 #include <functional>
 #include <string>
 #include <vector>
@@ -12,6 +13,49 @@ namespace Hymson3DAdapter {
 struct HymsonStatus {
     bool ok = false;
     std::string error;
+};
+
+struct RasterMetadata {
+    size_t width = 0;
+    size_t height = 0;
+    double scaleX = 1.0;
+    double scaleY = 1.0;
+    double scaleZ = 1.0;
+};
+
+struct PointCloudView {
+    const Eigen::Vector3d* points = nullptr;
+    size_t pointCount = 0;
+
+    const Eigen::Vector3d* normals = nullptr;
+    size_t normalCount = 0;
+
+    const Eigen::Vector3d* colors = nullptr;
+    size_t colorCount = 0;
+
+    const float* intensities = nullptr;
+    size_t intensityCount = 0;
+
+    const int* labels = nullptr;
+    size_t labelCount = 0;
+
+    RasterMetadata raster;
+
+    bool empty() const {
+        return points == nullptr || pointCount == 0;
+    }
+    bool hasNormals() const {
+        return normals != nullptr && pointCount > 0 && normalCount == pointCount;
+    }
+    bool hasColors() const {
+        return colors != nullptr && pointCount > 0 && colorCount == pointCount;
+    }
+    bool hasIntensities() const {
+        return intensities != nullptr && pointCount > 0 && intensityCount == pointCount;
+    }
+    bool hasLabels() const {
+        return labels != nullptr && pointCount > 0 && labelCount == pointCount;
+    }
 };
 
 struct HymsonPointCloudBuffer {
@@ -66,9 +110,9 @@ bool isHymson3DAvailable();
 // Level matches spdlog levels: 0=trace, 1=debug, 2=info, 3=warn, 4=err, 5=critical.
 void installHymsonLogBridge(std::function<void(int level, const std::string& message)> callback);
 
-PlanarDegreeResult runPlanarDegree(const std::vector<Eigen::Vector3d>& points, const PlanarDegreeOptions& options);
+PlanarDegreeResult runPlanarDegree(const PointCloudView& input, const PlanarDegreeOptions& options);
 
-DefectDetectionResult runSmoothSurfaceDefectDetection(const HymsonPointCloudBuffer& input,
+DefectDetectionResult runSmoothSurfaceDefectDetection(const PointCloudView& input,
                                                       const DefectDetectionOptions& options);
 
 } // namespace Hymson3DAdapter

@@ -37,7 +37,7 @@ bool installPlugin(const QString& pluginRoot, const QString& name, const QString
     return QFile::copy(metaSrc, dir.filePath(QStringLiteral("metadata.json"))) && QFile::copy(libSrc, destLib);
 }
 
-ImageData makeSyntheticPlanarCloud(bool withBumpAndDent) {
+ImageData makeSyntheticPlanarCloud(bool withBumpAndDent, const Eigen::Vector3d& offset = Eigen::Vector3d::Zero()) {
     PointCloudData cloud;
     const int n = 20;
     cloud.points.reserve(static_cast<size_t>(n * n));
@@ -49,7 +49,8 @@ ImageData makeSyntheticPlanarCloud(bool withBumpAndDent) {
             } else if (withBumpAndDent && x == 14 && y == 14) {
                 z = -0.15;
             }
-            cloud.points.emplace_back(static_cast<double>(x) * 0.1, static_cast<double>(y) * 0.1, z);
+            cloud.points.emplace_back(offset.x() + static_cast<double>(x) * 0.1,
+                                      offset.y() + static_cast<double>(y) * 0.1, offset.z() + z);
         }
     }
     ImageData data;
@@ -227,6 +228,55 @@ private slots:
         QVERIFY(!result.success);
         QCOMPARE(errSpy.count(), 1);
         QVERIFY(errSpy.takeFirst().at(0).toString().contains(QStringLiteral("HymsonVision3D SDK 未启用")));
+#endif
+    }
+
+    void testPlanarDegreeLargeCoordinateOffsetAndNoColorFastPath() {
+        auto planarModule = PluginManager::instance().createManagedModule(QStringLiteral("HymsonPlanarDegree"));
+        QVERIFY(planarModule != nullptr);
+        QVERIFY(planarModule->initialize());
+
+        // 工程级大世界坐标偏移，用于验证 PointCloudView 零拷贝路径、RANSAC 内点精修与 double 精度保持
+        const Eigen::Vector3d worldOffset(1000000.0, 2000000.0, 50000.0);
+        const ImageData largeInput = makeSyntheticPlanarCloud(/*withBumpAndDent=*/true, worldOffset);
+        PortValueMap inputs;
+        inputs.insert(QStringLiteral("image"), QVariant::fromValue(largeInput));
+        PortValueMap outputs;
+        ExecutionContext ctx;
+
+#ifdef TEST_HYMSON3D_ENABLED
+        QJsonObject params = planarModule->defaultParams();
+        params[QStringLiteral("useRansac")] = true;
+        params[QStringLiteral("ransacDistanceThreshold")] = 0.02;
+        params[QStringLiteral("ransacIterations")] = 200;
+        params[QStringLiteral("toleranceThreshold")] = 0.5;
+        params[QStringLiteral("colorizeByDeviation")] = false;
+        planarModule->setParams(params);
+
+        const ExecutionResult planarResult = planarModule->execute(inputs, outputs, ctx);
+        QVERIFY2(planarResult.success, qPrintable(planarResult.userMessage));
+        const double pv = outputs.value(QStringLiteral("planar_degree")).toDouble();
+        QVERIFY2(pv >= 0.39 && pv <= 0.41, qPrintable(QStringLiteral("Large-offset RANSAC PV drift: %1").arg(pv)));
+        QCOMPARE(outputs.value(QStringLiteral("pass")).toBool(), true);
+
+        // DefectDetection 对同样大偏移点云走 to_pcl_pointcloud_centered 路径不应崩溃或精度退化失败
+        auto defectModule = PluginManager::instance().createManagedModule(QStringLiteral("DefectDetection"));
+        QVERIFY(defectModule != nullptr);
+        QVERIFY(defectModule->initialize());
+        QJsonObject defectParams = defectModule->defaultParams();
+        defectParams[QStringLiteral("debugMode")] = false;
+        defectParams[QStringLiteral("radius")] = 0.25;
+        defectModule->setParams(defectParams);
+
+        PortValueMap defectOutputs;
+        const ExecutionResult defectResult = defectModule->execute(inputs, defectOutputs, ctx);
+        QVERIFY2(defectResult.success, qPrintable(defectResult.userMessage));
+        QVERIFY(defectOutputs.contains(QStringLiteral("has_defects")));
+#else
+        QSignalSpy errSpy(planarModule.get(), &IModule::errorOccurred);
+        const ExecutionResult result = planarModule->execute(inputs, outputs, ctx);
+        QVERIFY(!result.success);
+        QCOMPARE(errSpy.count(), 1);
 #endif
     }
 

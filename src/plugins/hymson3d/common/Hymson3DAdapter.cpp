@@ -11,6 +11,7 @@
 #include "3D/KDtree.h"
 #include "3D/Plane.h"
 #include "3D/PointCloud.h"
+#include "3D/PointCloudView.h"
 #include "DefectDetection.h"
 #include "Distance.h"
 #include "Logger.h"
@@ -22,6 +23,7 @@ namespace Hymson3DAdapter {
 
 namespace {
 
+#ifdef DEEPLUX_HAS_HYMSON3D
 Eigen::Vector3d deviationToHeatColor(double signedDist, double halfTolerance) {
     // Blue (-halfTol) -> Green (0) -> Red (+halfTol)
     const double scale = (halfTolerance > 1e-12) ? halfTolerance : 1.0;
@@ -32,6 +34,7 @@ Eigen::Vector3d deviationToHeatColor(double signedDist, double halfTolerance) {
     const double u = -t;
     return Eigen::Vector3d(0.0, 1.0 - u, u);
 }
+#endif
 
 } // namespace
 
@@ -53,47 +56,74 @@ void installHymsonLogBridge(std::function<void(int level, const std::string& mes
 #endif
 }
 
-PlanarDegreeResult runPlanarDegree(const std::vector<Eigen::Vector3d>& points, const PlanarDegreeOptions& options) {
+PlanarDegreeResult runPlanarDegree(const PointCloudView& input, const PlanarDegreeOptions& options) {
     PlanarDegreeResult result;
 #ifndef DEEPLUX_HAS_HYMSON3D
-    (void) points;
+    (void) input;
     (void) options;
     result.status.ok = false;
     result.status.error = "HymsonVision3D SDK 未启用";
     return result;
 #else
-    if (points.size() < 3) {
+    if (input.empty() || input.pointCount < 3) {
         result.status.ok = false;
         result.status.error = "输入点云有效点数不足 3 个，无法计算平面度";
         return result;
     }
 
     try {
-        // Filter non-finite points defensively before passing to HymsonVision3D
-        hymson3d::geometry::PointCloud cloud;
-        cloud.points_.reserve(points.size());
+        // Fast zero-copy check: if all points are finite, bind input.points directly without copying.
+        bool allFinite = true;
         Eigen::Vector3d centroid = Eigen::Vector3d::Zero();
-        for (const Eigen::Vector3d& pt : points) {
-            if (pt.allFinite()) {
-                cloud.points_.push_back(pt);
-                centroid += pt;
+        for (size_t i = 0; i < input.pointCount; ++i) {
+            const Eigen::Vector3d& pt = input.points[i];
+            if (!pt.allFinite()) {
+                allFinite = false;
+                break;
             }
+            centroid += pt;
         }
-        if (cloud.points_.size() < 3) {
-            result.status.ok = false;
-            result.status.error = "过滤非有限值后有效点数不足 3 个";
-            return result;
+
+        std::vector<Eigen::Vector3d> filteredPoints;
+        hymson3d::geometry::PointCloudView view;
+        view.raster.width = input.raster.width;
+        view.raster.height = input.raster.height;
+        view.raster.scale_x = input.raster.scaleX;
+        view.raster.scale_y = input.raster.scaleY;
+        view.raster.scale_z = input.raster.scaleZ;
+
+        if (allFinite) {
+            centroid /= static_cast<double>(input.pointCount);
+            view.points = input.points;
+            view.point_count = input.pointCount;
+        } else {
+            centroid = Eigen::Vector3d::Zero();
+            filteredPoints.reserve(input.pointCount);
+            for (size_t i = 0; i < input.pointCount; ++i) {
+                const Eigen::Vector3d& pt = input.points[i];
+                if (pt.allFinite()) {
+                    filteredPoints.push_back(pt);
+                    centroid += pt;
+                }
+            }
+            if (filteredPoints.size() < 3) {
+                result.status.ok = false;
+                result.status.error = "过滤非有限值后有效点数不足 3 个";
+                return result;
+            }
+            centroid /= static_cast<double>(filteredPoints.size());
+            view.points = filteredPoints.data();
+            view.point_count = filteredPoints.size();
         }
-        centroid /= static_cast<double>(cloud.points_.size());
 
         hymson3d::core::PlaneDetection planeDetector;
         hymson3d::geometry::Plane::Ptr plane;
         if (options.useRansac) {
             const double distThresh = (options.ransacDistanceThreshold > 0.0) ? options.ransacDistanceThreshold : 0.01;
             const int iters = std::max(1, options.ransacIterations);
-            plane = planeDetector.fit_a_plane_ransc(cloud, distThresh, 3, iters);
+            plane = planeDetector.fit_a_plane_ransc(view, distThresh, 3, iters);
         } else {
-            plane = planeDetector.fit_a_plane(cloud);
+            plane = planeDetector.fit_a_plane(view);
         }
 
         if (!plane) {
@@ -129,7 +159,7 @@ PlanarDegreeResult runPlanarDegree(const std::vector<Eigen::Vector3d>& points, c
         const Eigen::Vector3d p2 = planeOrigin - basisU;
         const Eigen::Vector3d p3 = planeOrigin + basisV;
         result.planeSamplePoints = {p1.x(), p1.y(), p1.z(), p2.x(), p2.y(), p2.z(), p3.x(), p3.y(), p3.z()};
-        result.pointCount = static_cast<int>(cloud.points_.size());
+        result.pointCount = static_cast<int>(view.point_count);
 
         const double tol = (options.toleranceThreshold > 0.0) ? options.toleranceThreshold : 0.1;
         const double halfTol = tol * 0.5;
@@ -140,12 +170,16 @@ PlanarDegreeResult runPlanarDegree(const std::vector<Eigen::Vector3d>& points, c
         int inliers = 0;
 
         if (options.colorizeByDeviation) {
-            result.coloredCloud.points = cloud.points_;
-            result.coloredCloud.colors.resize(cloud.points_.size());
+            if (filteredPoints.empty()) {
+                result.coloredCloud.points.assign(view.points, view.points + view.point_count);
+            } else {
+                result.coloredCloud.points = std::move(filteredPoints);
+            }
+            result.coloredCloud.colors.resize(view.point_count);
         }
 
-        for (size_t i = 0; i < cloud.points_.size(); ++i) {
-            const double signedDist = hymson3d::core::feature::point_to_plane_signed_distance(cloud.points_[i], *plane);
+        for (size_t i = 0; i < view.point_count; ++i) {
+            const double signedDist = hymson3d::core::feature::point_to_plane_signed_distance(view.points[i], *plane);
             if (!std::isfinite(signedDist)) {
                 if (options.colorizeByDeviation) {
                     result.coloredCloud.colors[i] = Eigen::Vector3d(0.5, 0.5, 0.5);
@@ -176,7 +210,7 @@ PlanarDegreeResult runPlanarDegree(const std::vector<Eigen::Vector3d>& points, c
         result.maxPositiveDeviation = maxPos;
         result.maxNegativeDeviation = minNeg;
         result.planarDegree = maxPos - minNeg;
-        result.rmsDeviation = std::sqrt(sumSq / static_cast<double>(cloud.points_.size()));
+        result.rmsDeviation = std::sqrt(sumSq / static_cast<double>(view.point_count));
         result.inlierCount = inliers;
         result.pass = (result.planarDegree <= tol);
         result.status.ok = true;
@@ -193,7 +227,7 @@ PlanarDegreeResult runPlanarDegree(const std::vector<Eigen::Vector3d>& points, c
 #endif
 }
 
-DefectDetectionResult runSmoothSurfaceDefectDetection(const HymsonPointCloudBuffer& input,
+DefectDetectionResult runSmoothSurfaceDefectDetection(const PointCloudView& input,
                                                       const DefectDetectionOptions& options) {
     DefectDetectionResult result;
 #ifndef DEEPLUX_HAS_HYMSON3D
@@ -203,7 +237,7 @@ DefectDetectionResult runSmoothSurfaceDefectDetection(const HymsonPointCloudBuff
     result.status.error = "HymsonVision3D SDK 未启用，缺陷检测不可用";
     return result;
 #else
-    if (input.points.empty()) {
+    if (input.empty()) {
         result.status.ok = false;
         result.status.error = "输入中未找到有效点云数据";
         return result;
@@ -211,13 +245,21 @@ DefectDetectionResult runSmoothSurfaceDefectDetection(const HymsonPointCloudBuff
 
     try {
         auto cloud = std::make_shared<hymson3d::geometry::PointCloud>();
-        cloud->points_.reserve(input.points.size());
-        const bool hasNormals = (input.normals.size() == input.points.size());
-        const bool hasColors = (input.colors.size() == input.points.size());
-        const bool hasIntensities = (input.intensities.size() == input.points.size());
-        const bool hasLabels = (input.labels.size() == input.points.size());
+        cloud->points_.reserve(input.pointCount);
+        const bool hasNormals = input.hasNormals();
+        const bool hasColors = input.hasColors();
+        const bool hasIntensities = input.hasIntensities();
+        const bool hasLabels = input.hasLabels();
 
-        for (size_t i = 0; i < input.points.size(); ++i) {
+        hymson3d::geometry::RasterMetadata rasterMeta;
+        rasterMeta.width = input.raster.width;
+        rasterMeta.height = input.raster.height;
+        rasterMeta.scale_x = input.raster.scaleX;
+        rasterMeta.scale_y = input.raster.scaleY;
+        rasterMeta.scale_z = input.raster.scaleZ;
+        cloud->SetRasterMetadata(rasterMeta);
+
+        for (size_t i = 0; i < input.pointCount; ++i) {
             if (!input.points[i].allFinite()) {
                 continue;
             }

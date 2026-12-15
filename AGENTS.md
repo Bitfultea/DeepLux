@@ -34,7 +34,7 @@ cmake --build build --target sync-plugins
 Windows（MSVC）的构建、插件同步、CTest 与 windeployqt 打包流程见
 [docs/windows-build.md](docs/windows-build.md)。
 
-Launch the app or CLI from the build output, for example `./build/bin/DeepLux --gui` or `./scripts/deeplux help`. OpenCV is required. Native SAM is enabled by default and requires the ONNX Runtime SDK; pass `-DDEEPLUX_NATIVE_SAM=OFF` to build without it. Halcon Runtime and camera SDKs are optional.
+Launch the app or CLI from the build output, for example `./build/bin/DeepLux --gui` or `./scripts/deeplux help`. OpenCV is required. Native SAM is enabled by default and requires the ONNX Runtime SDK; pass `-DDEEPLUX_NATIVE_SAM=OFF` to build without it. HymsonVision3D is enabled by default (`-DENABLE_HYMSON3D=ON`) and auto-discovered from `external/HymsonVision3D`, `../HymsonVision3D`, or `-DHYMSON3D_ROOT=<path>`; pass `-DENABLE_HYMSON3D=OFF` to build without it. Halcon Runtime and camera SDKs are optional.
 
 ## Coding Style & Naming Conventions
 

@@ -422,6 +422,9 @@ target_compile_definitions(test_agent_core_plugins_g8 PRIVATE
 add_dependencies(test_agent_core_plugins_g8 PLCReadPlugin MathPlugin CreateStringPlugin SplitStringPlugin StrFormatPlugin
                  SystemTimePlugin WriteTextPlugin TimeSlicePlugin ConditionPlugin DelayPlugin DataCheckPlugin
                  TableOutPutPlugin SaveDataPlugin DefectDetectionPlugin LoadPointCloudPlugin)
+if(ENABLE_HYMSON3D)
+    target_compile_definitions(test_agent_core_plugins_g8 PRIVATE TEST_HYMSON3D_ENABLED=1)
+endif()
 add_test(NAME test_agent_core_plugins_g8 COMMAND test_agent_core_plugins_g8)
 set_tests_properties(test_agent_core_plugins_g8 PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=${DEEPLUX_TEST_QPA_PLATFORM}"

@@ -691,12 +691,30 @@ private slots:
                      .toString(),
                  QStringLiteral("connected"));
 
-        const QJsonObject configured =
-            actor.executeTool(QStringLiteral("set_module_params"),
-                              QJsonObject{{QStringLiteral("instanceId"), instanceId},
-                                          {QStringLiteral("values"), QJsonObject{{QStringLiteral("radius"), 0.08}}}});
+        const QJsonObject configured = actor.executeTool(
+            QStringLiteral("set_module_params"),
+            QJsonObject{{QStringLiteral("instanceId"), instanceId},
+                        {QStringLiteral("values"),
+                         QJsonObject{{QStringLiteral("radius"), 0.25}, {QStringLiteral("debugMode"), false}}}});
         QCOMPARE(configured.value(QStringLiteral("status")).toString(), QStringLiteral("params_set"));
 
+#ifdef TEST_HYMSON3D_ENABLED
+        const QJsonObject runResult = runToTerminal(actor);
+        QCOMPARE(runResult.value(QStringLiteral("status")).toString(), QStringLiteral("completed"));
+        const QString runId = runResult.value(QStringLiteral("runId")).toString();
+        const QJsonObject hasDefects = actor.executeTool(QStringLiteral("get_module_output"),
+                                                         QJsonObject{{QStringLiteral("runId"), runId},
+                                                                     {QStringLiteral("instanceId"), instanceId},
+                                                                     { QStringLiteral("key"),
+                                                                       QStringLiteral("has_defects") }});
+        const QJsonObject defectCount = actor.executeTool(QStringLiteral("get_module_output"),
+                                                          QJsonObject{{QStringLiteral("runId"), runId},
+                                                                      {QStringLiteral("instanceId"), instanceId},
+                                                                      { QStringLiteral("key"),
+                                                                        QStringLiteral("defect_count") }});
+        QVERIFY(hasDefects.value(QStringLiteral("value")).isBool());
+        QVERIFY(defectCount.value(QStringLiteral("value")).isDouble());
+#else
         const QJsonObject failedRun = runToTerminal(actor);
         QCOMPARE(failedRun.value(QStringLiteral("status")).toString(), QStringLiteral("failed"));
         const QJsonObject error = failedRun.value(QStringLiteral("lastError")).toObject();
@@ -708,6 +726,7 @@ private slots:
         QVERIFY(std::any_of(pluginLogs.cbegin(), pluginLogs.cend(), [](const LogEntry& entry) {
             return entry.message == QStringLiteral("HymsonVision3D SDK 未启用，缺陷检测不可用");
         }));
+#endif
     }
 
     void testAgentConfiguresWriteTextAndPropagatesOpenFailure() {

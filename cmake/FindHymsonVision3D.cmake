@@ -33,6 +33,13 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/external/HymsonVision3D")
         "${CMAKE_SOURCE_DIR}/external/HymsonVision3D"
     )
 endif()
+if(EXISTS "${CMAKE_SOURCE_DIR}/../HymsonVision3D")
+    list(APPEND _hymson_search_roots
+        "${CMAKE_SOURCE_DIR}/../HymsonVision3D/install_cpu"
+        "${CMAKE_SOURCE_DIR}/../HymsonVision3D/install"
+        "${CMAKE_SOURCE_DIR}/../HymsonVision3D"
+    )
+endif()
 
 # 1. Try Config-mode package first if already on CMAKE_PREFIX_PATH or inside _hymson_search_roots
 find_package(HymsonVision3D CONFIG QUIET
@@ -73,6 +80,9 @@ if(HYMSON3D_ROOT)
 endif()
 if(EXISTS "${CMAKE_SOURCE_DIR}/external/HymsonVision3D")
     list(APPEND _hymson_src_candidates "${CMAKE_SOURCE_DIR}/external/HymsonVision3D")
+endif()
+if(EXISTS "${CMAKE_SOURCE_DIR}/../HymsonVision3D")
+    list(APPEND _hymson_src_candidates "${CMAKE_SOURCE_DIR}/../HymsonVision3D")
 endif()
 
 find_path(HYMSON3D_SOURCE_DIR

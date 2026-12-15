@@ -116,12 +116,27 @@ bool DefectDetectionPlugin::process(const ImageData& input, ImageData& output) {
     }
 
     const QJsonObject params = currentParams();
-    Hymson3DAdapter::HymsonPointCloudBuffer buffer;
-    buffer.points = cloudPtr->points;
-    buffer.normals = cloudPtr->normals;
-    buffer.colors = cloudPtr->colors;
-    buffer.intensities = cloudPtr->intensities;
-    buffer.labels = cloudPtr->labels;
+    Hymson3DAdapter::PointCloudView cloudView;
+    cloudView.points = cloudPtr->points.empty() ? nullptr : cloudPtr->points.data();
+    cloudView.pointCount = cloudPtr->points.size();
+    cloudView.normals = cloudPtr->normals.empty() ? nullptr : cloudPtr->normals.data();
+    cloudView.normalCount = cloudPtr->normals.size();
+    cloudView.colors = cloudPtr->colors.empty() ? nullptr : cloudPtr->colors.data();
+    cloudView.colorCount = cloudPtr->colors.size();
+    cloudView.intensities = cloudPtr->intensities.empty() ? nullptr : cloudPtr->intensities.data();
+    cloudView.intensityCount = cloudPtr->intensities.size();
+    cloudView.labels = cloudPtr->labels.empty() ? nullptr : cloudPtr->labels.data();
+    cloudView.labelCount = cloudPtr->labels.size();
+    cloudView.raster.width = input.isValid() ? static_cast<size_t>(input.width()) : 0;
+    cloudView.raster.height = input.isValid() ? static_cast<size_t>(input.height()) : 0;
+    const auto readScale = [&input](const char* key) {
+        bool ok = false;
+        const double v = input.data(QLatin1String(key)).toDouble(&ok);
+        return (ok && std::isfinite(v) && v > 0.0) ? v : 1.0;
+    };
+    cloudView.raster.scaleX = readScale("point_scale_x");
+    cloudView.raster.scaleY = readScale("point_scale_y");
+    cloudView.raster.scaleZ = readScale("point_scale_z");
 
     Hymson3DAdapter::DefectDetectionOptions options;
     options.normalDegree = static_cast<float>(params["longNormalDegree"].toDouble(30.0));
@@ -132,7 +147,7 @@ bool DefectDetectionPlugin::process(const ImageData& input, ImageData& output) {
     options.debugMode = params["debugMode"].toBool(false);
 
     Hymson3DAdapter::DefectDetectionResult algoResult =
-        Hymson3DAdapter::runSmoothSurfaceDefectDetection(buffer, options);
+        Hymson3DAdapter::runSmoothSurfaceDefectDetection(cloudView, options);
     if (!algoResult.status.ok) {
         const QString errMsg = QString::fromStdString(algoResult.status.error);
         emit errorOccurred(errMsg);

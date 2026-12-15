@@ -69,7 +69,7 @@ jobs:
             libssl-dev pkg-config cmake build-essential
 
       - name: Configure
-        run: cmake -S . -B build -DBUILD_TESTS=ON -DDEEPLUX_NATIVE_SAM=OFF
+        run: cmake -S . -B build -DBUILD_TESTS=ON -DDEEPLUX_NATIVE_SAM=OFF -DENABLE_HYMSON3D=OFF
 
       - name: Build
         run: cmake --build build -j$(nproc)
@@ -141,7 +141,7 @@ jobs:
       - name: Install vcpkg deps
         run: vcpkg install eigen3 opencv4 --triplet x64-windows
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DBUILD_TESTS=OFF -DDEEPLUX_NATIVE_SAM=OFF
+        run: cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DBUILD_TESTS=OFF -DDEEPLUX_NATIVE_SAM=OFF -DENABLE_HYMSON3D=OFF
       - name: Build
         run: cmake --build build --config Release -j
       - name: Verify plugin ABI exports
@@ -178,7 +178,7 @@ jobs:
         shell: pwsh
         run: Add-Content -Path $env:GITHUB_PATH -Value 'C:\vcpkg\installed\x64-windows\bin'
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DBUILD_TESTS=ON -DDEEPLUX_NATIVE_SAM=OFF -DDEEPLUX_TEST_QPA_PLATFORM=offscreen
+        run: cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DBUILD_TESTS=ON -DDEEPLUX_NATIVE_SAM=OFF -DENABLE_HYMSON3D=OFF -DDEEPLUX_TEST_QPA_PLATFORM=offscreen
       - name: Build
         run: cmake --build build --config Release --parallel
       - name: Isolate plugin data directory
@@ -245,7 +245,7 @@ jobs:
             libeigen3-dev libopencv-dev libssl-dev pkg-config cmake build-essential xvfb
       - name: Configure with ASan and UBSan
         run: >-
-          cmake -S . -B build -DBUILD_TESTS=ON -DDEEPLUX_NATIVE_SAM=OFF
+          cmake -S . -B build -DBUILD_TESTS=ON -DDEEPLUX_NATIVE_SAM=OFF -DENABLE_HYMSON3D=OFF
           -DUSE_QT6=OFF
           -DDEEPLUX_TEST_QPA_PLATFORM=xcb
           -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
@@ -295,7 +295,7 @@ jobs:
       - name: Configure with TSan
         id: configure-tsan
         run: >-
-          cmake -S . -B build -DBUILD_TESTS=ON -DDEEPLUX_NATIVE_SAM=OFF
+          cmake -S . -B build -DBUILD_TESTS=ON -DDEEPLUX_NATIVE_SAM=OFF -DENABLE_HYMSON3D=OFF
           -DCMAKE_BUILD_TYPE=RelWithDebInfo
           -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer"
           -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"
@@ -371,7 +371,7 @@ jobs:
             libssl-dev pkg-config cmake build-essential xvfb
 
       - name: Configure
-        run: cmake -S . -B build -DBUILD_TESTS=ON -DDEEPLUX_TEST_QPA_PLATFORM=xcb -DDEEPLUX_NATIVE_SAM=OFF
+        run: cmake -S . -B build -DBUILD_TESTS=ON -DDEEPLUX_TEST_QPA_PLATFORM=xcb -DDEEPLUX_NATIVE_SAM=OFF -DENABLE_HYMSON3D=OFF
 
       - name: Build
         run: cmake --build build -j$(nproc)

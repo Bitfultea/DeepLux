@@ -23,8 +23,9 @@ flowchart LR
 关键边界约定：
 1. **HymsonVision3D 绝不反向依赖 Qt 或 DeepLux**；
 2. **`Hymson3DAdapter.h` 与插件头/源文件隔离**：插件不直接 `#include` 任何 HymsonVision3D 头文件，`Hymson3DAdapter.cpp` 不包含任何 Qt 头文件；
-3. **异常与边界防火墙**：所有算法调用包裹在 `Hymson3DAdapter.cpp` 的 `try/catch` 与点数/法向/通道完备性校验中，通过 `HymsonStatus` 返回错误文本；
-4. **日志统一桥接**：通过 `installHymsonLogBridge()` 将 `HymsonVision3D` 内部 `spdlog` 日志注入 `DeepLux::Logger`。
+3. **只读零拷贝与栅格元数据对齐**：跨层传递点云优先使用 `PointCloudView`（指针+计数 + 显式 `RasterMetadata`），避免整云拷贝与跨 DLL STL/CRT ABI 风险；文件 IO 与物理尺度标定（`scaleX/Y/Z`）统一收口在 DeepLux `PlyLoader` / `TiffLoader`；
+4. **大坐标精度与异常防火墙**：`HymsonVision3D` 内核转换至 PCL（`float`）前统一通过 `to_pcl_pointcloud_centered` 做 `double` 质心平移；所有算法调用包裹在 `Hymson3DAdapter.cpp` 的 `try/catch` 与非有限点/通道完备性校验中，通过 `HymsonStatus` 返回错误文本；
+5. **日志统一桥接**：通过 `installHymsonLogBridge()` 将 `HymsonVision3D` 内部 `spdlog` 日志注入 `DeepLux::Logger`。
 
 ---
 
@@ -63,20 +64,17 @@ cmake --install /home/charles/Data/Repo/HymsonVision3D/build_cpu
 ### 2.3 在 DeepLux 中启用
 
 DeepLux 通过 [cmake/FindHymsonVision3D.cmake](file:///home/charles/Data/Repo/DeepLux/cmake/FindHymsonVision3D.cmake) 查找 SDK，优先级如下：
-1. 标准 CMake Config 包（`${HYMSON3D_ROOT}/install_cpu`、`${HYMSON3D_ROOT}/install` 或 `CMAKE_PREFIX_PATH`）；
-2. 回退探测 `${HYMSON3D_ROOT}` 或 `external/HymsonVision3D` 的源码与构建目录。
+1. 标准 CMake Config 包（`${HYMSON3D_ROOT}/install_cpu`、`${HYMSON3D_ROOT}/install`、`external/HymsonVision3D/install*`、`../HymsonVision3D/install*` 或 `CMAKE_PREFIX_PATH`）；
+2. 回退探测 `${HYMSON3D_ROOT}`、`external/HymsonVision3D` 或 `../HymsonVision3D` 的源码与构建目录。
 
 常用配置：
 
 ```bash
-# 方式 A：默认构建（无 Hymson3D 依赖，插件仍可加载并提示 SDK 未启用）
-cmake -S . -B build -DBUILD_TESTS=ON -DENABLE_HYMSON3D=OFF -DONNXRUNTIME_DIR=/path/to/onnxruntime
+# 默认启用 HymsonVision3D（ENABLE_HYMSON3D=ON）；如本机未配置 SDK 可传 -DHYMSON3D_ROOT=<path>
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON -DONNXRUNTIME_DIR=/path/to/onnxruntime
 
-# 方式 B：启用 HymsonVision3D（可传 -DHYMSON3D_ROOT 复用本地联调仓库）
-cmake -S . -B build_hymson3d -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON \
-      -DENABLE_HYMSON3D=ON \
-      -DHYMSON3D_ROOT=/home/charles/Data/Repo/HymsonVision3D \
-      -DONNXRUNTIME_DIR=/path/to/onnxruntime
+# 可选关闭 HymsonVision3D（插件仍可加载并在执行时提示 SDK 未启用）
+cmake -S . -B build -DBUILD_TESTS=ON -DENABLE_HYMSON3D=OFF -DONNXRUNTIME_DIR=/path/to/onnxruntime
 ```
 
 ---
@@ -86,7 +84,7 @@ cmake -S . -B build_hymson3d -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON \
 参考实现位于 [src/plugins/hymson3d/PlanarDegree/](file:///home/charles/Data/Repo/DeepLux/src/plugins/hymson3d/PlanarDegree)：
 
 1. **算法封装（[Hymson3DAdapter.cpp](file:///home/charles/Data/Repo/DeepLux/src/plugins/hymson3d/common/Hymson3DAdapter.cpp)）**：
-   - 接收 `const std::vector<Eigen::Vector3d>& points` 与 `PlanarDegreeOptions`，过滤非有限点；
+   - 接收非拥有只读零拷贝视图 `const PointCloudView&` 与 `PlanarDegreeOptions`，过滤非有限点；
    - 调用 `hymson3d::core::PlaneDetection::fit_a_plane` / `fit_a_plane_ransc` 与 `point_to_plane_signed_distance`；
    - 将点到平面有符号偏差映射为蓝→绿→红 RGB 偏差热力图点云，并导出平面度 `PV`、`RMS`、合格判定及符合 DeepLux `Plane3D`（3 点 9 数值）契约的平面采样点。
 2. **数据与端口流转（[PlanarDegreePlugin.cpp](file:///home/charles/Data/Repo/DeepLux/src/plugins/hymson3d/PlanarDegree/PlanarDegreePlugin.cpp)）**：

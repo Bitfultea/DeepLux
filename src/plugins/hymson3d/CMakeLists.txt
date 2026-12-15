@@ -1,6 +1,6 @@
 # HymsonVision3D algorithm plugins
 
-option(ENABLE_HYMSON3D "Enable HymsonVision3D algorithm plugins" OFF)
+option(ENABLE_HYMSON3D "Enable HymsonVision3D algorithm plugins" ON)
 
 if(ENABLE_HYMSON3D)
     list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")

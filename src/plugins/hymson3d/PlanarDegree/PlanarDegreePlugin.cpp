@@ -141,7 +141,21 @@ bool PlanarDegreePlugin::process(const ImageData& input, ImageData& output) {
     options.ransacIterations = params.value(QStringLiteral("ransacIterations")).toInt(100);
     options.colorizeByDeviation = params.value(QStringLiteral("colorizeByDeviation")).toBool(true);
 
-    Hymson3DAdapter::PlanarDegreeResult algoResult = Hymson3DAdapter::runPlanarDegree(cloudRef->points, options);
+    Hymson3DAdapter::PointCloudView cloudView;
+    cloudView.points = cloudRef->points.data();
+    cloudView.pointCount = cloudRef->points.size();
+    cloudView.raster.width = input.isValid() ? static_cast<size_t>(input.width()) : 0;
+    cloudView.raster.height = input.isValid() ? static_cast<size_t>(input.height()) : 0;
+    const auto readScale = [&input](const char* key) {
+        bool ok = false;
+        const double v = input.data(QLatin1String(key)).toDouble(&ok);
+        return (ok && std::isfinite(v) && v > 0.0) ? v : 1.0;
+    };
+    cloudView.raster.scaleX = readScale("point_scale_x");
+    cloudView.raster.scaleY = readScale("point_scale_y");
+    cloudView.raster.scaleZ = readScale("point_scale_z");
+
+    Hymson3DAdapter::PlanarDegreeResult algoResult = Hymson3DAdapter::runPlanarDegree(cloudView, options);
     if (!algoResult.status.ok) {
         const QString message = QString::fromStdString(algoResult.status.error);
         emit errorOccurred(message);
