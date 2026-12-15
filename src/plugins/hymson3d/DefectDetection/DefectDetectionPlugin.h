@@ -4,10 +4,6 @@
 #include "core/display/DisplayData.h"
 #include "core/display/IDisplayPort.h"
 
-#ifdef DEEPLUX_HAS_HYMSON3D
-#include "plugins/hymson3d/common/PointCloudConverter.h"
-#endif
-
 namespace DeepLux {
 
 class DEEPLUX_PLUGIN_API DefectDetectionPlugin : public ModuleBase, public IDisplayPort {
@@ -20,19 +16,19 @@ public:
     ~DefectDetectionPlugin() override;
 
     QString moduleId() const override {
-        return "com.deeplux.plugin.defectdetection";
+        return QStringLiteral("com.deeplux.plugin.defectdetection");
     }
     QString name() const override {
         return tr("缺陷检测");
     }
     QString category() const override {
-        return "hymson3d";
+        return QStringLiteral("hymson3d");
     }
     QString version() const override {
-        return "1.0.0";
+        return QStringLiteral("1.0.0");
     }
     QString author() const override {
-        return "DeepLux Team";
+        return QStringLiteral("DeepLux Team");
     }
     QString description() const override {
         return tr("基于HymsonVision3D的点云缺陷检测");
@@ -53,17 +49,6 @@ protected:
     IModule* cloneImpl() const override;
 
 private:
-    // 缺陷检测参数
-    float m_longNormalDegree = 30.0f;
-    float m_longCurvatureThreshold = 0.02f;
-    float m_rcornerNormalDegree = 30.0f;
-    float m_rcornerCurvatureThreshold = 0.02f;
-    float m_heightThreshold = 0.0f;
-    float m_radius = 0.08f;
-    size_t m_minPoints = 5;
-    size_t m_minDefectsSize = 500;
-    bool m_debugMode = false;
-
     // 检测结果
     PointCloudData m_defectData;
     bool m_hasDefects = false;

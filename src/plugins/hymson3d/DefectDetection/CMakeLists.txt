@@ -10,15 +10,19 @@ set(PLUGIN_HEADERS
 
 add_library(DefectDetectionPlugin SHARED ${PLUGIN_SOURCES} ${PLUGIN_HEADERS})
 
-target_link_libraries(DefectDetectionPlugin PRIVATE deeplux_core Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Gui Qt${QT_VERSION_MAJOR}::Widgets)
+target_link_libraries(DefectDetectionPlugin PRIVATE
+    deeplux_core
+    hymson3d_bridge
+    Qt${QT_VERSION_MAJOR}::Core
+    Qt${QT_VERSION_MAJOR}::Gui
+    Qt${QT_VERSION_MAJOR}::Widgets
+)
 
-# HymsonVision3D dependency (optional)
-# Note: HymsonVision3D headers have complex internal dependencies that require
-#       proper SDK installation. For now, build in demo mode without direct includes.
-if(HymsonVision3D_FOUND AND FALSE)  # Disabled until proper SDK setup
-    target_compile_definitions(DefectDetectionPlugin PRIVATE DEEPLUX_HAS_HYMSON3D)
-    target_include_directories(DefectDetectionPlugin PRIVATE ${HYMSON3D_INCLUDE_DIRS})
-    target_link_libraries(DefectDetectionPlugin PRIVATE ${HYMSON3D_LIBRARIES})
+if(ENABLE_HYMSON3D AND HymsonVision3D_FOUND AND HYMSON3D_RUNTIME_LIB_DIRS)
+    set_target_properties(DefectDetectionPlugin PROPERTIES
+        BUILD_RPATH "${HYMSON3D_RUNTIME_LIB_DIRS}"
+        INSTALL_RPATH "$ORIGIN;${HYMSON3D_RUNTIME_LIB_DIRS}"
+    )
     message(STATUS "HymsonVision3D: Enabled for DefectDetectionPlugin")
 else()
     message(STATUS "HymsonVision3D: Not found, DefectDetectionPlugin running in demo mode")

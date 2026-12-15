@@ -2,13 +2,46 @@
 
 #include "core/common/ConfigWidgetHelper.h"
 #include "core/common/Logger.h"
+#include "core/geometry/MeasurementData.h"
+#include "plugins/hymson3d/common/Hymson3DAdapter.h"
 
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QPointer>
 #include <QVBoxLayout>
+#include <cmath>
+#include <mutex>
 
 namespace DeepLux {
+
+namespace {
+
+void ensureDefectHymsonLogBridge() {
+    static std::once_flag s_once;
+    std::call_once(s_once, []() {
+        Hymson3DAdapter::installHymsonLogBridge([](int level, const std::string& message) {
+            const QString qmsg = QString::fromStdString(message);
+            const QString tag = QStringLiteral("HymsonVision3D");
+            switch (level) {
+            case 0:
+            case 1:
+                Logger::instance().debug(qmsg, tag);
+                break;
+            case 2:
+                Logger::instance().info(qmsg, tag);
+                break;
+            case 3:
+                Logger::instance().warning(qmsg, tag);
+                break;
+            default:
+                Logger::instance().error(qmsg, tag);
+                break;
+            }
+        });
+    });
+}
+
+} // namespace
 
 DefectDetectionPlugin::DefectDetectionPlugin(QObject* parent) : ModuleBase(parent), m_hasDefects(false) {
     m_moduleId = "com.deeplux.plugin.defectdetection";
@@ -36,6 +69,7 @@ bool DefectDetectionPlugin::initialize() {
     if (!ModuleBase::initialize()) {
         return false;
     }
+    ensureDefectHymsonLogBridge();
     qDebug() << "DefectDetectionPlugin initialized";
     Logger::instance().info("缺陷检测插件已初始化", "DefectDetection");
     return true;
@@ -48,38 +82,32 @@ void DefectDetectionPlugin::shutdown() {
 }
 
 bool DefectDetectionPlugin::process(const ImageData& input, ImageData& output) {
-#ifdef DEEPLUX_HAS_HYMSON3D
-    // 获取参数
-    float longNormalDegree = m_params["longNormalDegree"].toDouble();
-    float longCurvatureThreshold = m_params["longCurvatureThreshold"].toDouble();
-    float rcornerNormalDegree = m_params["rcornerNormalDegree"].toDouble();
-    float rcornerCurvatureThreshold = m_params["rcornerCurvatureThreshold"].toDouble();
-    float heightThreshold = m_params["heightThreshold"].toDouble();
-    float radius = m_params["radius"].toDouble();
-    size_t minPoints = m_params["minPoints"].toInteger();
-    size_t minDefectsSize = m_params["minDefectsSize"].toInteger();
-    m_debugMode = m_params["debugMode"].toBool();
+    m_defectData.clear();
+    m_hasDefects = false;
 
-    Q_UNUSED(rcornerNormalDegree);
-    Q_UNUSED(rcornerCurvatureThreshold);
-    Q_UNUSED(minPoints);
+    if (!Hymson3DAdapter::isHymson3DAvailable()) {
+        const QString message = tr("HymsonVision3D SDK 未启用，缺陷检测不可用");
+        emit errorOccurred(message);
+        Logger::instance().warning(message, "DefectDetection");
+        return false;
+    }
 
-    PointCloudData inputCloud;
-    const QVariant pointCloudValue =
-        input.hasData("point_cloud") ? input.data("point_cloud") : input.data("pointCloud");
-    if (pointCloudValue.canConvert<PointCloudData>()) {
-        inputCloud = pointCloudValue.value<PointCloudData>();
-    } else {
+    QString cloudError;
+    const auto cloudRef = MeasurementData::pointCloudRef(input, &cloudError);
+    PointCloudData fallbackCloud;
+    const PointCloudData* cloudPtr = cloudRef ? &(*cloudRef) : nullptr;
+    if (!cloudPtr || cloudPtr->isEmpty()) {
         const QVariant displayValue = input.data("display_data");
         if (displayValue.canConvert<DisplayData>()) {
             const DisplayData displayData = displayValue.value<DisplayData>();
             if (const PointCloudData* cloud = displayData.pointCloudData()) {
-                inputCloud = *cloud;
+                fallbackCloud = *cloud;
+                cloudPtr = &fallbackCloud;
             }
         }
     }
 
-    if (inputCloud.isEmpty()) {
+    if (!cloudPtr || cloudPtr->isEmpty()) {
         Logger::instance().error("输入中未找到有效点云数据", "DefectDetection");
         output = input;
         output.setData("has_defects", false);
@@ -87,36 +115,43 @@ bool DefectDetectionPlugin::process(const ImageData& input, ImageData& output) {
         return false;
     }
 
-    // 转换为 HymsonVision3D 点云
-    auto cloud = PointCloudConverter::toHymsonCloud(inputCloud);
+    const QJsonObject params = currentParams();
+    Hymson3DAdapter::HymsonPointCloudBuffer buffer;
+    buffer.points = cloudPtr->points;
+    buffer.normals = cloudPtr->normals;
+    buffer.colors = cloudPtr->colors;
+    buffer.intensities = cloudPtr->intensities;
+    buffer.labels = cloudPtr->labels;
 
-    // 设置 KDTree 搜索参数
-    hymson3d::geometry::KDTreeSearchParamRadius searchParam;
-    searchParam.radius = radius;
+    Hymson3DAdapter::DefectDetectionOptions options;
+    options.normalDegree = static_cast<float>(params["longNormalDegree"].toDouble(30.0));
+    options.curvatureThreshold = static_cast<float>(params["longCurvatureThreshold"].toDouble(0.02));
+    options.heightThreshold = static_cast<float>(params["heightThreshold"].toDouble(0.0));
+    options.radius = static_cast<float>(params["radius"].toDouble(0.08));
+    options.minDefectsSize = params["minDefectsSize"].toInt(500);
+    options.debugMode = params["debugMode"].toBool(false);
 
-    // 执行缺陷检测
-    std::vector<hymson3d::geometry::PointCloud::Ptr> defectClouds;
-    hymson3d::pipeline::DefectDetection::detect_smooth_surface_dll(cloud, searchParam, longNormalDegree,
-                                                                   longCurvatureThreshold, minDefectsSize,
-                                                                   heightThreshold, defectClouds, m_debugMode);
-
-    // 合并缺陷点云
-    m_defectData.clear();
-    for (const auto& defectCloud : defectClouds) {
-        auto data = PointCloudConverter::fromHymsonCloud(defectCloud);
-        m_defectData.points.insert(m_defectData.points.end(), data.points.begin(), data.points.end());
-        m_defectData.normals.insert(m_defectData.normals.end(), data.normals.begin(), data.normals.end());
-        m_defectData.colors.insert(m_defectData.colors.end(), data.colors.begin(), data.colors.end());
-        m_defectData.intensities.insert(m_defectData.intensities.end(), data.intensities.begin(),
-                                        data.intensities.end());
+    Hymson3DAdapter::DefectDetectionResult algoResult =
+        Hymson3DAdapter::runSmoothSurfaceDefectDetection(buffer, options);
+    if (!algoResult.status.ok) {
+        const QString errMsg = QString::fromStdString(algoResult.status.error);
+        emit errorOccurred(errMsg);
+        Logger::instance().error(errMsg, "DefectDetection");
+        output = input;
+        output.setData("has_defects", false);
+        output.setData("defect_count", 0);
+        return false;
     }
 
-    // 为缺陷点添加标签
-    m_defectData.labels.assign(m_defectData.points.size(), 1); // 1 = 缺陷
+    m_defectData.points = std::move(algoResult.defectCloud.points);
+    m_defectData.normals = std::move(algoResult.defectCloud.normals);
+    m_defectData.colors = std::move(algoResult.defectCloud.colors);
+    m_defectData.intensities = std::move(algoResult.defectCloud.intensities);
+    m_defectData.labels = std::move(algoResult.defectCloud.labels);
 
     m_hasDefects = !m_defectData.isEmpty();
     output = input;
-    output.setData("defect_point_cloud", QVariant::fromValue(m_defectData));
+    output.setData("defect_point_cloud", MeasurementData::makePointCloudVariant(PointCloudData(m_defectData)));
     output.setData("has_defects", m_hasDefects);
     output.setData("defect_count", static_cast<int>(m_defectData.size()));
 
@@ -127,19 +162,34 @@ bool DefectDetectionPlugin::process(const ImageData& input, ImageData& output) {
     }
 
     return true;
-#else
-    Q_UNUSED(input);
-    Q_UNUSED(output);
-    const QString message = tr("HymsonVision3D SDK 未启用，缺陷检测不可用");
-    emit errorOccurred(message);
-    Logger::instance().warning(message, "DefectDetection");
-    return false;
-#endif
 }
 
 bool DefectDetectionPlugin::doValidateParams(const QJsonObject& params, QString& error) const {
-    Q_UNUSED(params);
     error.clear();
+    auto checkNum = [&params, &error](const char* key, double lo, double hi, bool isInt) {
+        const QJsonValue v = params.value(QLatin1String(key));
+        if (!v.isDouble() || !std::isfinite(v.toDouble())) {
+            error = QStringLiteral("%1 必须为有限数值").arg(QLatin1String(key));
+            return false;
+        }
+        const double d = v.toDouble();
+        if (d < lo || d > hi || (isInt && std::floor(d) != d)) {
+            error = QStringLiteral("%1 超出允许范围 [%2, %3]").arg(QLatin1String(key)).arg(lo).arg(hi);
+            return false;
+        }
+        return true;
+    };
+
+    if (!checkNum("longNormalDegree", 0.0, 90.0, false) || !checkNum("longCurvatureThreshold", 0.0, 1.0, false) ||
+        !checkNum("rcornerNormalDegree", 0.0, 90.0, false) || !checkNum("rcornerCurvatureThreshold", 0.0, 1.0, false) ||
+        !checkNum("heightThreshold", -1000.0, 1000.0, false) || !checkNum("radius", 0.001, 100.0, false) ||
+        !checkNum("minPoints", 1.0, 10000.0, true) || !checkNum("minDefectsSize", 1.0, 1000000.0, true)) {
+        return false;
+    }
+    if (!params.value(QLatin1String("debugMode")).isBool()) {
+        error = tr("debugMode 必须为布尔值");
+        return false;
+    }
     return true;
 }
 
@@ -298,16 +348,7 @@ QWidget* DefectDetectionPlugin::createConfigWidget() {
 
 IModule* DefectDetectionPlugin::cloneImpl() const {
     DefectDetectionPlugin* clone = new DefectDetectionPlugin();
-    clone->m_params = m_params;
-    clone->m_longNormalDegree = m_longNormalDegree;
-    clone->m_longCurvatureThreshold = m_longCurvatureThreshold;
-    clone->m_rcornerNormalDegree = m_rcornerNormalDegree;
-    clone->m_rcornerCurvatureThreshold = m_rcornerCurvatureThreshold;
-    clone->m_heightThreshold = m_heightThreshold;
-    clone->m_radius = m_radius;
-    clone->m_minPoints = m_minPoints;
-    clone->m_minDefectsSize = m_minDefectsSize;
-    clone->m_debugMode = m_debugMode;
+    clone->setParams(currentParams());
     return clone;
 }
 

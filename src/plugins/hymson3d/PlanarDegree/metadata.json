@@ -1,0 +1,155 @@
+{
+    "id": "com.deeplux.plugin.hymson3d.planardegree",
+    "name": "HymsonPlanarDegree",
+    "category": "hymson3d",
+    "version": "1.0.0",
+    "author": "DeepLux Team",
+    "description": "基于 HymsonVision3D 的 3D 点云平面度评估（端到端案例插件：参数契约 + 零拷贝点云 + 偏差热力图视窗显示 + 结果输出）",
+    "keywords": [
+        "hymson3d",
+        "planar",
+        "flatness",
+        "plane",
+        "3d",
+        "pointcloud"
+    ],
+    "execution": {
+        "affinity": "worker"
+    },
+    "ui": {
+        "parameters": {
+            "toleranceThreshold": {
+                "min": 0.0001,
+                "max": 1000.0,
+                "step": 0.01,
+                "decimals": 4,
+                "order": 10,
+                "label": "平面度公差阈值"
+            },
+            "useRansac": {
+                "order": 20,
+                "label": "启用 RANSAC 鲁棒拟合"
+            },
+            "ransacDistanceThreshold": {
+                "min": 0.0001,
+                "max": 100.0,
+                "step": 0.001,
+                "decimals": 4,
+                "order": 30,
+                "label": "RANSAC 内点距离阈值"
+            },
+            "ransacIterations": {
+                "min": 10,
+                "max": 100000,
+                "step": 10,
+                "decimals": 0,
+                "order": 40,
+                "label": "RANSAC 迭代次数"
+            },
+            "colorizeByDeviation": {
+                "order": 50,
+                "label": "输出偏差热力图点云"
+            }
+        },
+        "results": {
+            "planar_degree": {
+                "label": "平面度 (PV)",
+                "order": 10
+            },
+            "pass": {
+                "label": "合格判定",
+                "order": 20
+            },
+            "max_positive_dev": {
+                "label": "最大正偏差",
+                "order": 30
+            },
+            "max_negative_dev": {
+                "label": "最大负偏差",
+                "order": 40
+            },
+            "rms_dev": {
+                "label": "RMS 偏差",
+                "order": 50
+            },
+            "point_count": {
+                "label": "有效点数",
+                "order": 60
+            }
+        }
+    },
+    "ports": {
+        "inputs": [
+            {
+                "id": "image",
+                "displayName": "输入点云",
+                "type": "Any",
+                "required": false,
+                "multiple": false
+            }
+        ],
+        "outputs": [
+            {
+                "id": "image",
+                "displayName": "输出点云",
+                "type": "PointCloud3D",
+                "required": false,
+                "multiple": false
+            },
+            {
+                "id": "planar_degree",
+                "displayName": "平面度",
+                "type": "Number",
+                "required": false,
+                "multiple": false
+            },
+            {
+                "id": "pass",
+                "displayName": "合格判定",
+                "type": "Boolean",
+                "required": false,
+                "multiple": false
+            },
+            {
+                "id": "plane",
+                "displayName": "拟合平面",
+                "type": "Plane3D",
+                "required": false,
+                "multiple": false,
+                "role": "secondary"
+            },
+            {
+                "id": "max_positive_dev",
+                "displayName": "最大正偏差",
+                "type": "Number",
+                "required": false,
+                "multiple": false,
+                "role": "secondary"
+            },
+            {
+                "id": "max_negative_dev",
+                "displayName": "最大负偏差",
+                "type": "Number",
+                "required": false,
+                "multiple": false,
+                "role": "secondary"
+            },
+            {
+                "id": "rms_dev",
+                "displayName": "RMS 偏差",
+                "type": "Number",
+                "required": false,
+                "multiple": false,
+                "role": "secondary"
+            },
+            {
+                "id": "point_count",
+                "displayName": "有效点数",
+                "type": "Integer",
+                "required": false,
+                "multiple": false,
+                "role": "secondary"
+            }
+        ]
+    }
+}

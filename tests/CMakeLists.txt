@@ -143,6 +143,7 @@ set(TEST_SOURCES
     test_imageplugins.cpp
     test_remainingplugins.cpp
     test_finalplugins.cpp
+    test_hymson3d_plugins.cpp
 )
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -938,12 +939,29 @@ foreach(TEST_FILE ${TEST_SOURCES})
             DEEPLUX_MCP_BRIDGE_PATH="$<TARGET_FILE:deeplux-mcp-bridge>")
     endif()
 
+    if(TEST_NAME STREQUAL "test_hymson3d_plugins")
+        add_dependencies(${TEST_NAME}
+            DefectDetectionPlugin
+            PlanarDegreePlugin
+        )
+        target_compile_definitions(${TEST_NAME} PRIVATE
+            HYMSON3D_TEST_LIB_DefectDetection="$<TARGET_FILE:DefectDetectionPlugin>"
+            HYMSON3D_TEST_META_DefectDetection="${CMAKE_SOURCE_DIR}/src/plugins/hymson3d/DefectDetection/metadata.json"
+            HYMSON3D_TEST_LIB_PlanarDegree="$<TARGET_FILE:PlanarDegreePlugin>"
+            HYMSON3D_TEST_META_PlanarDegree="${CMAKE_SOURCE_DIR}/src/plugins/hymson3d/PlanarDegree/metadata.json"
+        )
+        if(ENABLE_HYMSON3D)
+            target_compile_definitions(${TEST_NAME} PRIVATE TEST_HYMSON3D_ENABLED=1)
+        endif()
+    endif()
+
     # GUI integration suites can emit many Qt warnings during plugin scans and theme changes.
     set(GUI_TESTS
         test_3d_interaction
         test_annotationoverlaywidget
         test_flowcanvas
         test_himagewidget
+        test_hymson3d_plugins
         test_knowledgebasedialog
         test_mainwindow
         test_moduleinspectorpanel

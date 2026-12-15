@@ -1,36 +1,42 @@
 # HymsonVision3D algorithm plugins
 
-# Option to enable HymsonVision3D support
 option(ENABLE_HYMSON3D "Enable HymsonVision3D algorithm plugins" OFF)
 
-if(NOT ENABLE_HYMSON3D)
-    message(STATUS "HymsonVision3D support disabled; building DefectDetection in unavailable demo mode")
+if(ENABLE_HYMSON3D)
+    list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
+    find_package(HymsonVision3D MODULE REQUIRED)
+    message(STATUS "HymsonVision3D: Found (${HYMSON3D_RUNTIME_LIB_DIRS})")
 else()
-    # Find HymsonVision3D package when explicitly requested.
-    find_package(HymsonVision3D QUIET)
-    if(NOT HymsonVision3D_FOUND)
-        find_path(HYMSON3D_INCLUDE_DIRS
-            NAMES geometry/3D/PointCloud.h
-            PATHS /home/charles/Data/Repo/HymsonVision3D
-                  /usr/local/include/hymson3d
-        )
-        find_library(HYMSON3D_GEOMETRY_LIB NAMES geometry_3d_lib
-            PATHS /home/charles/Data/Repo/HymsonVision3D/build/geometry/3D)
-        find_library(HYMSON3D_PIPELINE_LIB NAMES pipeline
-            PATHS /home/charles/Data/Repo/HymsonVision3D/build/pipeline)
-        if(HYMSON3D_INCLUDE_DIRS AND HYMSON3D_GEOMETRY_LIB AND HYMSON3D_PIPELINE_LIB)
-            set(HymsonVision3D_FOUND TRUE)
-            set(HYMSON3D_LIBRARIES ${HYMSON3D_GEOMETRY_LIB} ${HYMSON3D_PIPELINE_LIB})
-            message(STATUS "HymsonVision3D: Found at ${HYMSON3D_INCLUDE_DIRS}")
-        endif()
-    endif()
+    message(STATUS "HymsonVision3D support disabled; building hymson3d plugins in unavailable demo mode")
 endif()
 
-# Always add the DefectDetection plugin (builds in demo mode without HymsonVision3D headers)
-message(STATUS "HymsonVision3D: Plugin framework ready (demo mode)")
-add_subdirectory(DefectDetection)
+# Pure C++ anti-corruption bridge library (isolated from Qt headers/macros)
+add_library(hymson3d_bridge STATIC
+    common/Hymson3DAdapter.cpp
+    common/Hymson3DAdapter.h
+)
+set_target_properties(hymson3d_bridge PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(hymson3d_bridge PUBLIC
+    "${CMAKE_SOURCE_DIR}/src"
+)
 
-# Note: DEEPLUX_HAS_HYMSON3D is NOT defined globally because:
-# 1. HymsonVision3D headers have complex internal dependencies
-# 2. The plugin framework should work without HymsonVision3D being available
-# Individual plugins can define it locally when they have proper SDK setup
+find_package(Eigen3 QUIET)
+if(TARGET Eigen3::Eigen)
+    target_link_libraries(hymson3d_bridge PUBLIC Eigen3::Eigen)
+endif()
+
+if(ENABLE_HYMSON3D AND HymsonVision3D_FOUND)
+    target_compile_definitions(hymson3d_bridge PRIVATE DEEPLUX_HAS_HYMSON3D)
+    target_include_directories(hymson3d_bridge PRIVATE ${OpenCV_INCLUDE_DIRS})
+    target_link_libraries(hymson3d_bridge PRIVATE
+        HymsonVision3D::pipeline
+        HymsonVision3D::core
+        HymsonVision3D::geometry_3d
+        HymsonVision3D::utility
+        HymsonVision3D::thirdparty
+        ${OpenCV_LIBS}
+    )
+endif()
+
+add_subdirectory(DefectDetection)
+add_subdirectory(PlanarDegree)
