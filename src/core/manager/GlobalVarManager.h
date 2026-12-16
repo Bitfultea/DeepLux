@@ -100,7 +100,7 @@ private:
     mutable QMutex m_activityMutex;
     QWaitCondition m_activityChanged;
     bool m_userMutationLeaseHeld = false;
-    bool m_executionLeaseHeld = false;
+    int m_executionLeaseCount = 0;
     bool m_executionLeaseWaiting = false;
 
     GlobalVariableSnapshot snapshotLocked(const QString& name) const;

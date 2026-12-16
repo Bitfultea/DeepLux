@@ -5,16 +5,16 @@
 #include "../widgets/ViewportWidget.h"
 
 #include <QDebug>
+#include <QGridLayout>
 #include <QTimer>
-#include <QVBoxLayout>
 
 namespace DeepLux {
 
 DisplayManager::DisplayManager(QObject* parent) : QObject(parent), m_centralWidget(new QWidget()) {
-    // Central widget uses a vertical layout for stacked viewports
-    QVBoxLayout* layout = new QVBoxLayout(m_centralWidget);
+    // Central widget uses a grid layout to support 1/2/4 split viewport presets
+    auto* layout = new QGridLayout(m_centralWidget);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(0);
+    layout->setSpacing(2);
     m_centralWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     m_centralWidget->setMinimumSize(0, 0);
 
@@ -40,13 +40,16 @@ QString DisplayManager::createViewport(const QString& title) {
     viewport->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     viewport->setMinimumSize(0, 0);
 
-    // Add to internal map
+    // Add to internal map and deterministic order list
     m_viewports[id] = viewport;
-
-    // Add to central widget layout
-    if (QVBoxLayout* layout = qobject_cast<QVBoxLayout*>(m_centralWidget->layout())) {
-        layout->addWidget(viewport);
+    m_viewportOrder.append(id);
+    if (!m_bindings.contains(id)) {
+        ViewportBinding def;
+        def.viewportId = id;
+        m_bindings.insert(id, def);
     }
+
+    relayoutViewports();
 
     emit viewportCreated(id, viewport);
     return id;
@@ -58,16 +61,118 @@ void DisplayManager::destroyViewport(const QString& id) {
     }
 
     ViewportWidget* viewport = m_viewports.take(id);
+    m_viewportOrder.removeAll(id);
+    m_bindings.remove(id);
 
     // Remove from layout
-    if (QVBoxLayout* layout = qobject_cast<QVBoxLayout*>(m_centralWidget->layout())) {
+    if (QGridLayout* layout = qobject_cast<QGridLayout*>(m_centralWidget->layout())) {
         layout->removeWidget(viewport);
     }
 
     // Delete viewport
     delete viewport;
+    relayoutViewports();
 
     emit viewportDestroyed(id);
+}
+
+void DisplayManager::setLayoutPreset(ViewportLayoutPreset preset) {
+    m_presetControlled = true;
+    const int targetCount = static_cast<int>(preset);
+    while (m_viewportOrder.size() < targetCount) {
+        createViewport(QStringLiteral("视图 %1").arg(m_viewportOrder.size() + 1));
+    }
+    const bool changed = (m_layoutPreset != preset);
+    m_layoutPreset = preset;
+    relayoutViewports();
+    if (changed) {
+        emit layoutPresetChanged(preset);
+    }
+}
+
+void DisplayManager::setViewportBinding(const ViewportBinding& binding) {
+    if (binding.viewportId.isEmpty()) {
+        return;
+    }
+    m_bindings.insert(binding.viewportId, binding);
+    emit viewportBindingChanged(binding);
+}
+
+ViewportBinding DisplayManager::viewportBinding(const QString& viewportId) const {
+    if (m_bindings.contains(viewportId)) {
+        return m_bindings.value(viewportId);
+    }
+    ViewportBinding def;
+    def.viewportId = viewportId;
+    return def;
+}
+
+QList<ViewportBinding> DisplayManager::allViewportBindings() const {
+    QList<ViewportBinding> list;
+    list.reserve(m_viewportOrder.size());
+    for (const QString& id : m_viewportOrder) {
+        list.append(viewportBinding(id));
+    }
+    return list;
+}
+
+void DisplayManager::applyViewportBindings(ViewportLayoutPreset preset, const QList<ViewportBinding>& bindings) {
+    for (const ViewportBinding& b : bindings) {
+        if (b.viewportId.isEmpty()) {
+            continue;
+        }
+        while (!m_viewports.contains(b.viewportId) && m_viewportOrder.size() < 4) {
+            createViewport(QStringLiteral("视图 %1").arg(m_viewportOrder.size() + 1));
+        }
+        m_bindings.insert(b.viewportId, b);
+        emit viewportBindingChanged(b);
+    }
+    if (preset == ViewportLayoutPreset::Single && bindings.isEmpty() && m_viewportOrder.size() <= 1) {
+        const bool changed = (m_layoutPreset != preset);
+        m_presetControlled = false;
+        m_layoutPreset = preset;
+        relayoutViewports();
+        if (changed) {
+            emit layoutPresetChanged(preset);
+        }
+        return;
+    }
+    setLayoutPreset(preset);
+}
+
+void DisplayManager::relayoutViewports() {
+    auto* layout = qobject_cast<QGridLayout*>(m_centralWidget->layout());
+    if (!layout) {
+        return;
+    }
+
+    while (layout->count() > 0) {
+        layout->takeAt(0);
+    }
+
+    // 多于预设窗口数量且仍由调用方显式创建的视图：若处于 Single 预设但手动 createViewport 超过 1 个，
+    // 为兼容既有 createViewport() 测试默认全部堆叠可见，除非通过 setLayoutPreset 切换或 Single 只有 1 个。
+    const int limit = static_cast<int>(m_layoutPreset);
+    int visibleIndex = 0;
+    for (int i = 0; i < m_viewportOrder.size(); ++i) {
+        ViewportWidget* vp = m_viewports.value(m_viewportOrder.at(i), nullptr);
+        if (!vp) {
+            continue;
+        }
+        const bool showInGrid = m_presetControlled ? (i < limit) : true;
+        vp->setVisible(showInGrid);
+        if (!showInGrid) {
+            continue;
+        }
+        if (m_layoutPreset == ViewportLayoutPreset::Grid4) {
+            layout->addWidget(vp, visibleIndex / 2, visibleIndex % 2);
+        } else if (m_layoutPreset == ViewportLayoutPreset::Split2) {
+            layout->addWidget(vp, 0, visibleIndex);
+        } else {
+            layout->addWidget(vp, visibleIndex, 0);
+        }
+        ++visibleIndex;
+    }
 }
 
 ViewportWidget* DisplayManager::viewport(const QString& id) const {
@@ -197,7 +302,12 @@ ViewportWidget* DisplayManager::findAvailableViewport(const QString& preferredId
         return m_viewports[preferredId];
     }
 
-    // Otherwise, return first available
+    // Otherwise, return first available in creation order
+    for (const QString& id : m_viewportOrder) {
+        if (ViewportWidget* vp = m_viewports.value(id, nullptr)) {
+            return vp;
+        }
+    }
     if (!m_viewports.isEmpty()) {
         return m_viewports.values().first();
     }

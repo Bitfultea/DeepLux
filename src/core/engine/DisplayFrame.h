@@ -1,5 +1,6 @@
 #pragma once
 
+#include "RunSnapshot.h"
 #include "model/ImageData.h"
 #include "platform/Platform.h"
 
@@ -23,6 +24,7 @@ namespace DeepLux {
  * - `viewportId`：目标视口（当前实现仅主视口 "main"）。
  */
 struct DEEPLUX_API DisplayFrame {
+    QString flowId = QStringLiteral("main");
     quint64 jobId = 0;
     QString runId;
     quint64 frameId = 0;
@@ -32,13 +34,14 @@ struct DEEPLUX_API DisplayFrame {
     QImage image;
     ImageCoordinateProvenance coordinateProvenance;
     QMap<QString, QVariantMap> moduleDataSnapshot;
+    RunSnapshot runSnapshot;
 
     bool hasImage() const {
         return !image.isNull();
     }
     // 中间帧只带图像；带快照的帧（run 结束帧）才允许绘制测量叠加（设计 §7.3）。
     bool hasSnapshot() const {
-        return !moduleDataSnapshot.isEmpty();
+        return !moduleDataSnapshot.isEmpty() || !runSnapshot.isEmpty();
     }
     // 帧身份是否匹配给定 (jobId, runId)：旧 job/旧轮的迟到帧必须丢弃（设计 §7.3）。
     bool matchesIdentity(quint64 expectedJobId, const QString& expectedRunId) const {

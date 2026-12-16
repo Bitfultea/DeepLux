@@ -992,6 +992,10 @@ private slots:
     void testToolboxTooltipClearsWhenPluginBecomesAvailable();
     void testOverlayInsetFollowsViewportToolbar();
     void testRunButtonStateAndGeometry();
+    void testFitOverlayConsumesNonFitPlaneProducerViaRunSnapshot();
+    void testMeasurementResultsTabPopulatesAndSyncsSelection();
+    void testInspectorInputSourceSelectorAndCanvasExpand();
+    void testCropUserInputPauseEditDoesNotCrash();
 
 private:
     QTemporaryDir m_appDataDir;
@@ -10446,6 +10450,7 @@ void TestMainWindow::testGrabImageEditorSurvivesCommitSignal() {
         auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
         QVERIFY(dialog != nullptr);
         inspector->refreshFromModule();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QVERIFY2(originalPathEditor.isNull(),
                  "The regression requires the path editor to be rebuilt while the file dialog is open");
         auto* chooseFolder = dialog->findChild<QPushButton*>(QStringLiteral("UnifiedPathChooseFolderButton"));
@@ -10475,6 +10480,7 @@ void TestMainWindow::testGrabImageEditorSurvivesCommitSignal() {
         auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
         QVERIFY(dialog != nullptr);
         inspector->refreshFromModule();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QVERIFY2(originalFileEditor.isNull(),
                  "The regression requires the path editor to be rebuilt while the file dialog is open");
         QVERIFY(QMetaObject::invokeMethod(dialog, "done", Qt::DirectConnection, Q_ARG(int, QDialog::Accepted)));
@@ -22302,6 +22308,397 @@ void TestMainWindow::testRunButtonStateAndGeometry() {
              "active step button must have a dark highlight style");
     QVERIFY2(window.styleSheet().contains(QStringLiteral("RunCycleButton[runState=\"active\"]")),
              "active cycle button must have a dark highlight style");
+}
+
+void TestMainWindow::testFitOverlayConsumesNonFitPlaneProducerViaRunSnapshot() {
+    MainWindow window;
+    window.show();
+    QCoreApplication::processEvents();
+
+    Project* project = ProjectManager::instance().newProject();
+    QVERIFY(project != nullptr);
+
+    ModuleInstance planar;
+    planar.id = QStringLiteral("planar_degree_1");
+    planar.moduleId = QStringLiteral("HymsonPlanarDegree");
+    planar.name = QStringLiteral("平面度评估");
+    project->addModule(planar);
+
+    auto* displayManager = window.findChild<DisplayManager*>();
+    QVERIFY(displayManager != nullptr);
+    ViewportWidget* viewport = displayManager->allViewports().first();
+    QVERIFY(viewport != nullptr);
+
+    PointCloudData cloud;
+    cloud.points = {{0.0, 0.0, 1.0}, {20.0, 0.0, 1.0}, {0.0, 20.0, 1.0}};
+    DisplayData cloudDisplay;
+    cloudDisplay.variant() = cloud;
+    viewport->displayData(cloudDisplay);
+    QCoreApplication::processEvents();
+    QVERIFY(viewport->viewport3D() && viewport->viewport3D()->hasCloudBounds());
+
+    QVariantMap moduleData;
+    moduleData.insert(QString::fromLatin1(MeasurementKeys::Plane),
+                      QVariantList{0.0, 0.0, 1.0, 20.0, 0.0, 1.0, 0.0, 20.0, 1.0});
+    moduleData.insert(QStringLiteral("planar_degree"), 0.031);
+    moduleData.insert(QStringLiteral("pass"), true);
+
+    QMap<QString, QVariantMap> snapshotMap;
+    snapshotMap.insert(planar.id, moduleData);
+    DisplayFrame frame;
+    frame.viewportId = viewport->viewportId();
+    frame.moduleId = planar.id;
+    frame.moduleDataSnapshot = snapshotMap;
+    window.setLatestDisplayFrameForTest(frame);
+    window.updateFitResultOverlay3DForTest(snapshotMap);
+
+    Viewport3DContent* content3D = viewport->viewport3D();
+    QVERIFY(content3D != nullptr);
+    QCOMPARE(content3D->measurementFaces3D().size(), 1);
+    const QString infoText = content3D->measurementInfoPanel().join(QLatin1Char('\n'));
+    QVERIFY(infoText.contains(QStringLiteral("平面拟合")));
+    QVERIFY(infoText.contains(QStringLiteral("平面度 (PV)")));
+    QVERIFY(infoText.contains(QStringLiteral("合格判定: OK")));
+}
+
+void TestMainWindow::testMeasurementResultsTabPopulatesAndSyncsSelection() {
+    MainWindow window;
+    window.resize(1200, 800);
+    window.show();
+    QCoreApplication::processEvents();
+
+    Project* project = ProjectManager::instance().newProject();
+    QVERIFY(project != nullptr);
+
+    auto makeDummyModule = [&](const QString& instanceId, const QString& pluginId, const QString& name) {
+        ModuleInstance inst;
+        inst.id = instanceId;
+        inst.moduleId = pluginId;
+        inst.name = name;
+        project->addModule(inst);
+        auto* mod = new MainWindowOutputProbeModule(instanceId);
+        mod->initialize();
+        window.registerFlowModule(instanceId, mod);
+    };
+    makeDummyModule(QStringLiteral("fit_a"), QStringLiteral("FitPlane"), QStringLiteral("平面 A"));
+    makeDummyModule(QStringLiteral("fit_b"), QStringLiteral("HymsonPlanarDegree"), QStringLiteral("平面 B"));
+
+    QTabWidget* logTabs = window.findChild<QTabWidget*>(QStringLiteral("LogTerminalTabs"));
+    QWidget* resultsTab = window.findChild<QWidget*>(QStringLiteral("MeasurementResultsTab"));
+    QTableWidget* resultsTable = window.findChild<QTableWidget*>(QStringLiteral("MeasurementResultsTable"));
+    QLabel* badge = window.findChild<QLabel*>(QStringLiteral("MeasurementOverallBadge"));
+    QVERIFY(logTabs && resultsTab && resultsTable && badge);
+    QVERIFY(logTabs->indexOf(resultsTab) >= 4);
+
+    RunSnapshotBuilder::ModuleSnapshotInput inA;
+    inA.instanceId = QStringLiteral("fit_a");
+    inA.displayName = QStringLiteral("平面 A");
+    inA.pluginId = QStringLiteral("FitPlane");
+    inA.data.insert(QStringLiteral("flatness"), 0.011);
+    inA.data.insert(QStringLiteral("pass"), true);
+
+    RunSnapshotBuilder::ModuleSnapshotInput inB;
+    inB.instanceId = QStringLiteral("fit_b");
+    inB.displayName = QStringLiteral("平面 B");
+    inB.pluginId = QStringLiteral("HymsonPlanarDegree");
+    inB.data.insert(QStringLiteral("planar_degree"), 0.095);
+    inB.data.insert(QStringLiteral("pass"), false);
+
+    DisplayFrame frame;
+    frame.runId = RunEngine::instance().lastRunId();
+    frame.viewportId = QStringLiteral("main");
+    frame.moduleId = QStringLiteral("fit_b");
+    frame.runSnapshot = RunSnapshotBuilder::build(QStringLiteral("main"), 1, frame.runId, {inA, inB});
+    frame.moduleDataSnapshot.insert(QStringLiteral("fit_a"), inA.data);
+    frame.moduleDataSnapshot.insert(QStringLiteral("fit_b"), inB.data);
+
+    window.renderDisplayFrameForTest(frame);
+    QCoreApplication::processEvents();
+
+    QCOMPARE(badge->text(), QStringLiteral("NG"));
+    QCOMPARE(resultsTable->rowCount(), 4);
+
+    // 结果表 -> 流程树/画布 联动选中
+    resultsTable->selectRow(2); // fit_b
+    QCoreApplication::processEvents();
+    auto* inspector = window.findChild<ModuleInspectorPanel*>();
+    QVERIFY(inspector != nullptr);
+    QCOMPARE(inspector->currentInstanceId(), QStringLiteral("fit_b"));
+
+    // 流程选择 -> 结果表反向高亮同步
+    window.selectModuleForCapture(QStringLiteral("fit_a"));
+    QCoreApplication::processEvents();
+    QCOMPARE(inspector->currentInstanceId(), QStringLiteral("fit_a"));
+    QCOMPARE(resultsTable->currentRow(), 0);
+}
+
+void TestMainWindow::testInspectorInputSourceSelectorAndCanvasExpand() {
+    MainWindow window;
+    window.resize(1600, 900);
+    window.show();
+    QCoreApplication::processEvents();
+
+    Project* project = ProjectManager::instance().newProject();
+    QVERIFY(project != nullptr);
+
+    ModuleInstance grab;
+    grab.id = QStringLiteral("grab_src");
+    grab.moduleId = QStringLiteral("GrabImage");
+    grab.name = QStringLiteral("采集源");
+    project->addModule(grab);
+
+    ModuleInstance crop;
+    crop.id = QStringLiteral("crop_src");
+    crop.moduleId = QStringLiteral("CropImage");
+    crop.name = QStringLiteral("图像裁剪");
+    crop.params = QJsonObject{
+        {QStringLiteral("rectangles"),
+         QJsonArray{QJsonArray{20.0, 20.0, 10.0, 10.0, 0.0}, QJsonArray{60.0, 60.0, 12.0, 12.0, 0.0}}},
+        {QStringLiteral("regionSpecs"), QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("rect_0")},
+                                                               {QStringLiteral("label"), QStringLiteral("区域 1")}},
+                                                   QJsonObject{{QStringLiteral("id"), QStringLiteral("rect_1")},
+                                                               {QStringLiteral("label"), QStringLiteral("区域 2")}}}},
+        {QStringLiteral("outputFirstAsImage"), true},
+        {QStringLiteral("mode"), QStringLiteral("auto")},
+    };
+    project->addModule(crop);
+
+    ModuleInstance fit;
+    fit.id = QStringLiteral("fit_dst");
+    fit.moduleId = QStringLiteral("FitPlane");
+    fit.name = QStringLiteral("拟合平面");
+    project->addModule(fit);
+
+    // 验证重开工程后画布能立刻恢复 CropImage 的动态区域端口
+    const QString dprojPath = m_appDataDir.filePath(QStringLiteral("reopen_crop_ports.dproj"));
+    QVERIFY(ProjectManager::instance().saveProject(dprojPath));
+    QVERIFY(ProjectManager::instance().openProject(dprojPath));
+    QCoreApplication::processEvents();
+
+    Project* reopened = ProjectManager::instance().currentProject();
+    QVERIFY(reopened != nullptr);
+    FlowCanvas* canvas = window.findChild<FlowCanvas*>(QStringLiteral("FlowCanvas"));
+    QVERIFY(canvas != nullptr);
+    FlowNodeItem* cropNode = canvas->nodeItem(crop.id);
+    QVERIFY(cropNode != nullptr);
+    bool hasRect0 = false;
+    bool hasRect1 = false;
+    for (const PortSpec& out : cropNode->outputPortSpecs()) {
+        if (out.id == QLatin1String("region:rect_0")) {
+            hasRect0 = true;
+        } else if (out.id == QLatin1String("region:rect_1")) {
+            hasRect1 = true;
+        }
+    }
+    QVERIFY(hasRect0 && hasRect1);
+
+    // 选中下游 FitPlane，检查右侧检查器“输入数据来源”下拉支持直接绑定区域 2 与全部区域
+    window.selectModuleForCapture(fit.id);
+    QCoreApplication::processEvents();
+    auto* combo = window.findChild<QComboBox*>(QStringLiteral("InspectorInputSourceCombo_image"));
+    QVERIFY(combo != nullptr);
+
+    int idxRegion2 = -1;
+    int idxAllRegions = -1;
+    for (int i = 0; i < combo->count(); ++i) {
+        const QStringList payload = combo->itemData(i).toStringList();
+        if (payload.value(0) == crop.id && payload.value(1) == QLatin1String("region:rect_1")) {
+            idxRegion2 = i;
+        } else if (payload.value(0) == crop.id && payload.value(1) == QLatin1String("regions")) {
+            idxAllRegions = i;
+        }
+    }
+    QVERIFY(idxRegion2 > 0);
+    QVERIFY(idxAllRegions > 0);
+
+    // 通过真实下拉弹出菜单鼠标点击切换（验证 QComboBox 生命周期安全、不触发 UAF 崩溃）
+    combo->showPopup();
+    QCoreApplication::processEvents();
+    QAbstractItemView* comboView = combo->view();
+    QVERIFY(comboView != nullptr && comboView->isVisible());
+    const QModelIndex region2Idx = comboView->model()->index(idxRegion2, 0);
+    QVERIFY(region2Idx.isValid());
+    QTest::mouseClick(comboView->viewport(), Qt::LeftButton, Qt::NoModifier,
+                      comboView->visualRect(region2Idx).center());
+    QCoreApplication::processEvents();
+    QCOMPARE(reopened->connections().size(), 1);
+    QCOMPARE(reopened->connections().first().fromPort, QStringLiteral("region:rect_1"));
+    QCOMPARE(reopened->connections().first().toModuleId, fit.id);
+
+    combo = window.findChild<QComboBox*>(QStringLiteral("InspectorInputSourceCombo_image"));
+    QVERIFY(combo != nullptr);
+    combo->setCurrentIndex(idxAllRegions);
+    QMetaObject::invokeMethod(combo, "activated", Q_ARG(int, idxAllRegions));
+    QCoreApplication::processEvents();
+    QCOMPARE(reopened->connections().size(), 1);
+    QCOMPARE(reopened->connections().first().fromPort, QStringLiteral("regions"));
+
+    combo = window.findChild<QComboBox*>(QStringLiteral("InspectorInputSourceCombo_image"));
+    QVERIFY(combo != nullptr);
+    combo->setCurrentIndex(0);
+    QMetaObject::invokeMethod(combo, "activated", Q_ARG(int, 0));
+    QCoreApplication::processEvents();
+    QCOMPARE(reopened->connections().size(), 0);
+
+    // 验证选中 CropImage 本身并在真实下拉里选上游采集源
+    window.selectModuleForCapture(crop.id);
+    QCoreApplication::processEvents();
+    auto* cropCombo = window.findChild<QComboBox*>(QStringLiteral("InspectorInputSourceCombo_image"));
+    QVERIFY(cropCombo != nullptr);
+    cropCombo->showPopup();
+    QCoreApplication::processEvents();
+    if (QAbstractItemView* view = cropCombo->view(); view && cropCombo->count() > 1) {
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier,
+                          view->visualRect(view->model()->index(1, 0)).center());
+        QCoreApplication::processEvents();
+    }
+
+    // 验证切换到画布并点击“展开画布”“适应”能够扩大画布空间，切回流程后恢复紧凑侧栏
+    auto* processTabs = window.findChild<QTabWidget*>(QStringLiteral("ProcessTabWidget"));
+    auto* processPanel = window.findChild<QWidget*>(QStringLiteral("ProcessPanelWidget"));
+    auto* expandBtn = canvas->findChild<QToolButton*>(QStringLiteral("FlowCanvasExpandBtn"));
+    auto* fitBtn = canvas->findChild<QToolButton*>(QStringLiteral("FlowCanvasFitViewBtn"));
+    QVERIFY(processTabs && processPanel && expandBtn && fitBtn);
+    const int treeWidth = processPanel->width();
+    processTabs->setCurrentWidget(canvas);
+    QCoreApplication::processEvents();
+    QVERIFY(processPanel->maximumWidth() > 1000);
+    const int canvasNormalWidth = processPanel->width();
+    QVERIFY(canvasNormalWidth >= treeWidth);
+
+    QTest::mouseClick(expandBtn, Qt::LeftButton);
+    QCoreApplication::processEvents();
+    QVERIFY2(processPanel->width() > canvasNormalWidth + 80,
+             qPrintable(QStringLiteral("Expected expanded width > %1, got %2")
+                            .arg(canvasNormalWidth + 80)
+                            .arg(processPanel->width())));
+    QTest::mouseClick(fitBtn, Qt::LeftButton);
+    QCoreApplication::processEvents();
+
+    processTabs->setCurrentIndex(0);
+    QCoreApplication::processEvents();
+    QCOMPARE(processPanel->width(), treeWidth);
+}
+
+void TestMainWindow::testCropUserInputPauseEditDoesNotCrash() {
+    MainWindow window;
+    window.resize(1600, 900);
+    window.show();
+    QCoreApplication::processEvents();
+
+    Project* project = ProjectManager::instance().newProject();
+    QVERIFY(project != nullptr);
+
+    auto addRuntimeModule = [&](const QString& id, const QString& pluginName) {
+        auto* module = qobject_cast<ModuleBase*>(PluginManager::instance().createModule(pluginName));
+        if (!module)
+            return false;
+        module->setInstanceName(id);
+        if (!module->initialize()) {
+            delete module;
+            return false;
+        }
+        ModuleInstance instance;
+        instance.id = id;
+        instance.moduleId = pluginName;
+        instance.name = id;
+        instance.params = module->currentParams();
+        project->addModule(instance);
+        window.registerFlowModule(id, module);
+        return project->moduleById(id).has_value();
+    };
+
+    QVERIFY(addRuntimeModule(QStringLiteral("Grab_1"), QStringLiteral("GrabImage")));
+    QVERIFY(addRuntimeModule(QStringLiteral("Show_1"), QStringLiteral("ShowImage")));
+    QVERIFY(addRuntimeModule(QStringLiteral("Crop_1"), QStringLiteral("CropImage")));
+
+    ModuleConnection e1;
+    e1.fromModuleId = QStringLiteral("Grab_1");
+    e1.toModuleId = QStringLiteral("Show_1");
+    e1.fromPort = QStringLiteral("image");
+    e1.toPort = QStringLiteral("image");
+    e1.edgeType = QStringLiteral("data");
+    project->addConnection(e1);
+
+    ModuleConnection e2;
+    e2.fromModuleId = QStringLiteral("Grab_1");
+    e2.toModuleId = QStringLiteral("Crop_1");
+    e2.fromPort = QStringLiteral("image");
+    e2.toPort = QStringLiteral("image");
+    e2.edgeType = QStringLiteral("data");
+    project->addConnection(e2);
+    QCoreApplication::processEvents();
+
+    QVERIFY(QMetaObject::invokeMethod(&window, "syncModulesToRunEngine", Qt::DirectConnection));
+    QVERIFY(QMetaObject::invokeMethod(&window, "onRunOnce", Qt::DirectConnection));
+    QTRY_VERIFY_WITH_TIMEOUT(
+        RunEngine::instance().isPaused() && RunEngine::instance().pauseReason() == PauseReason::UserInput, 5000);
+
+    window.selectModuleForCapture(QStringLiteral("Crop_1"));
+    QCoreApplication::processEvents();
+
+    // 1) 按状态栏提示在暂停态点击“+ 添加矩形”：等待 UserInput 的 CropImage 允许补充 rectangles
+    auto* addBtn = window.findChild<QPushButton*>(QStringLiteral("NumberMatrixAddButton"));
+    QVERIFY(addBtn != nullptr);
+    QTest::mouseClick(addBtn, Qt::LeftButton);
+    QCoreApplication::processEvents();
+    QCOMPARE(window.findChildren<QFrame*>(QStringLiteral("NumberMatrixCard")).size(), 1);
+    QCOMPARE(project->moduleById(QStringLiteral("Crop_1"))->params.value(QStringLiteral("rectangles")).toArray().size(),
+             1);
+
+    // 2) 在暂停态通过真实弹出菜单点击修改非 rectangles 参数（被 rejectBusyFlowEdit 拒绝并排队刷新），验证不发生 UAF
+    // 崩溃
+    if (auto* inspector = window.findChild<ModuleInspectorPanel*>()) {
+        for (QComboBox* combo : inspector->findChildren<QComboBox*>()) {
+            if (combo->objectName().startsWith(QLatin1String("InspectorInputSourceCombo_")))
+                continue;
+            if (combo->count() > 1) {
+                combo->showPopup();
+                QCoreApplication::processEvents();
+                if (QAbstractItemView* view = combo->view(); view && view->isVisible()) {
+                    const int nextIdx = (combo->currentIndex() + 1) % combo->count();
+                    QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier,
+                                      view->visualRect(view->model()->index(nextIdx, 0)).center());
+                    QCoreApplication::processEvents();
+                    QCoreApplication::processEvents();
+                }
+                break;
+            }
+        }
+    }
+    // 选中 Grab_1 在暂停态点击其“抓图方式”下拉弹窗亦不崩溃
+    window.selectModuleForCapture(QStringLiteral("Grab_1"));
+    QCoreApplication::processEvents();
+    if (auto* inspector = window.findChild<ModuleInspectorPanel*>()) {
+        for (QComboBox* combo : inspector->findChildren<QComboBox*>()) {
+            if (combo->objectName().startsWith(QLatin1String("InspectorInputSourceCombo_")))
+                continue;
+            if (combo->count() > 1) {
+                combo->showPopup();
+                QCoreApplication::processEvents();
+                if (QAbstractItemView* view = combo->view(); view && view->isVisible()) {
+                    const int nextIdx = (combo->currentIndex() + 1) % combo->count();
+                    QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier,
+                                      view->visualRect(view->model()->index(nextIdx, 0)).center());
+                    QCoreApplication::processEvents();
+                    QCoreApplication::processEvents();
+                }
+                break;
+            }
+        }
+    }
+    window.selectModuleForCapture(QStringLiteral("Crop_1"));
+    QCoreApplication::processEvents();
+
+    // 再尝试点击“在主视窗框选添加矩形”与停止运行
+    if (auto* pickBtn = window.findChild<QPushButton*>(QStringLiteral("ParamViewportPick_rectangles"))) {
+        QTest::mouseClick(pickBtn, Qt::LeftButton);
+        QCoreApplication::processEvents();
+    }
+    if (auto* stopBtn = window.findChild<QToolButton*>(QStringLiteral("FlowStopButton"))) {
+        QTest::mouseClick(stopBtn, Qt::LeftButton);
+        QCoreApplication::processEvents();
+    }
 }
 
 int main(int argc, char* argv[]) {

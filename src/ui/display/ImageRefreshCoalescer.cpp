@@ -59,7 +59,7 @@ void ImageRefreshCoalescer::schedule(const DisplayFrame& frame) {
         m_jobId = frame.jobId;
     }
 
-    Slot& slot = slotFor(frame.viewportId);
+    Slot& slot = slotFor(frame.flowId, frame.viewportId);
     if (!slot.hasPending) {
         slot.pendingAtMs = m_clock.elapsed();
     }
@@ -80,8 +80,8 @@ void ImageRefreshCoalescer::scheduleSlot(Slot& slot) {
     slot.timer->start(static_cast<int>(qMax<qint64>(0, deadline - now)));
 }
 
-void ImageRefreshCoalescer::renderSlot(const QString& viewportId) {
-    auto it = m_slots.find(viewportId);
+void ImageRefreshCoalescer::renderSlot(const QString& key) {
+    auto it = m_slots.find(key);
     if (it == m_slots.end()) {
         return;
     }
@@ -99,9 +99,9 @@ void ImageRefreshCoalescer::renderSlot(const QString& viewportId) {
 }
 
 void ImageRefreshCoalescer::forceFlush() {
-    const QStringList viewportIds = m_slots.keys();
-    for (const QString& viewportId : viewportIds) {
-        auto it = m_slots.find(viewportId);
+    const QStringList keys = m_slots.keys();
+    for (const QString& key : keys) {
+        auto it = m_slots.find(key);
         if (it == m_slots.end()) {
             continue;
         }
@@ -112,7 +112,7 @@ void ImageRefreshCoalescer::forceFlush() {
             }
             it.value().timer->stop();
         }
-        renderSlot(viewportId);
+        renderSlot(key);
     }
 }
 
@@ -126,36 +126,55 @@ void ImageRefreshCoalescer::clearPending() {
     }
 }
 
+QString ImageRefreshCoalescer::slotKey(const QString& flowId, const QString& viewportId) {
+    const QString normFlow = flowId.isEmpty() ? QStringLiteral("main") : flowId;
+    const QString normVp = viewportId.isEmpty() ? QStringLiteral("main") : viewportId;
+    return normFlow + QLatin1Char('\x1f') + normVp;
+}
+
 bool ImageRefreshCoalescer::hasPending(const QString& viewportId) const {
-    const Slot* slot = findSlot(viewportId);
+    return hasPending(QStringLiteral("main"), viewportId);
+}
+
+bool ImageRefreshCoalescer::hasPending(const QString& flowId, const QString& viewportId) const {
+    const Slot* slot = findSlot(flowId, viewportId);
     return slot && slot->hasPending;
 }
 
 quint64 ImageRefreshCoalescer::pendingFrameId(const QString& viewportId) const {
-    const Slot* slot = findSlot(viewportId);
+    return pendingFrameId(QStringLiteral("main"), viewportId);
+}
+
+quint64 ImageRefreshCoalescer::pendingFrameId(const QString& flowId, const QString& viewportId) const {
+    const Slot* slot = findSlot(flowId, viewportId);
     return slot ? slot->pending.frameId : 0;
 }
 
 QString ImageRefreshCoalescer::pendingRunId(const QString& viewportId) const {
-    const Slot* slot = findSlot(viewportId);
+    return pendingRunId(QStringLiteral("main"), viewportId);
+}
+
+QString ImageRefreshCoalescer::pendingRunId(const QString& flowId, const QString& viewportId) const {
+    const Slot* slot = findSlot(flowId, viewportId);
     return slot ? slot->pending.runId : QString();
 }
 
-ImageRefreshCoalescer::Slot& ImageRefreshCoalescer::slotFor(const QString& viewportId) {
-    auto it = m_slots.find(viewportId);
+ImageRefreshCoalescer::Slot& ImageRefreshCoalescer::slotFor(const QString& flowId, const QString& viewportId) {
+    const QString key = slotKey(flowId, viewportId);
+    auto it = m_slots.find(key);
     if (it != m_slots.end()) {
         return it.value();
     }
     Slot slot;
     slot.timer = new QTimer(this);
     slot.timer->setSingleShot(true);
-    const QString id = viewportId;
-    connect(slot.timer, &QTimer::timeout, this, [this, id]() { renderSlot(id); });
-    return m_slots.insert(viewportId, slot).value();
+    connect(slot.timer, &QTimer::timeout, this, [this, key]() { renderSlot(key); });
+    return m_slots.insert(key, slot).value();
 }
 
-const ImageRefreshCoalescer::Slot* ImageRefreshCoalescer::findSlot(const QString& viewportId) const {
-    const auto it = m_slots.constFind(viewportId);
+const ImageRefreshCoalescer::Slot* ImageRefreshCoalescer::findSlot(const QString& flowId,
+                                                                   const QString& viewportId) const {
+    const auto it = m_slots.constFind(slotKey(flowId, viewportId));
     return it == m_slots.constEnd() ? nullptr : &it.value();
 }
 

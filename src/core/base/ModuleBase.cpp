@@ -234,12 +234,38 @@ ExecutionResult ModuleBase::execute(const PortValueMap& inputs, PortValueMap& ou
         return ExecutionResult::fail(ExecError::Processing, tr("模块执行失败：%1").arg(name()));
     }
 
-    // 旧插件继续写 ImageData metadata；桥接层只导出 metadata.json 中声明的命名端口。
+    // 多区域链路透传：下游模块未显式覆盖时，自动继承主输入的 region_id / region_label。
+    for (const QLatin1String regionKey : {QLatin1String("region_id"), QLatin1String("region_label")}) {
+        if (!output.hasData(regionKey) && input.hasData(regionKey)) {
+            output.setData(regionKey, input.data(regionKey));
+        }
+    }
+
+    // 旧插件继续写 ImageData metadata；桥接层导出声明的命名端口（含插件覆写的动态输出端口）。
     outputs.insert(QStringLiteral("image"), QVariant::fromValue(output));
-    for (const PortSpec& spec : m_outputPorts) {
+    for (const PortSpec& spec : outputPorts()) {
         if (spec.id == QLatin1String("image") || !output.hasData(spec.id))
             continue;
         const QVariant value = output.data(spec.id);
+        if (spec.multiple && !spec.control && value.type() == QVariant::List) {
+            const QVariantList list = value.toList();
+            for (int i = 0; i < list.size(); ++i) {
+                if (!portValueMatchesType(list[i], spec.type)) {
+                    const QString msg = tr("输出列表元素类型不匹配：%1[%2]")
+                                            .arg(spec.displayName.isEmpty() ? spec.id : spec.displayName)
+                                            .arg(i);
+                    emit errorOccurred(msg);
+                    return ExecutionResult::fail(
+                        ExecError::TypeMismatch, msg,
+                        QStringLiteral("port=%1 index=%2 expected=%3 actual=%4")
+                            .arg(spec.id)
+                            .arg(i)
+                            .arg(dataTypeName(spec.type), QString::fromLatin1(list[i].typeName())));
+                }
+            }
+            outputs.insert(spec.id, value);
+            continue;
+        }
         if (!portValueMatchesType(value, spec.type)) {
             const QString msg = tr("输出类型不匹配：%1").arg(spec.displayName.isEmpty() ? spec.id : spec.displayName);
             emit errorOccurred(msg);

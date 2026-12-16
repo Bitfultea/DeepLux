@@ -11,6 +11,7 @@
 #include "../display/DisplayManager.h"
 #include "../display/ImageRefreshCoalescer.h"
 #include "../panels/DataSourcePanel.h"
+#include "../panels/MeasurementResultsPanel.h"
 #include "../widgets/AgentActionLogWidget.h"
 #include "../widgets/AgentChatPanel.h"
 #include "../widgets/AppIconProvider.h"
@@ -676,6 +677,9 @@ void MainWindow::renderDisplayFrame(const DisplayFrame& frame) {
     m_displayRequestModuleId = frame.moduleId;
     m_latestDisplayFrame = frame;
     m_hasDisplayFrame = true;
+    if (frame.hasSnapshot() && m_measurementResultsPanel) {
+        m_measurementResultsPanel->setSnapshot(resolvedLatestRunSnapshot());
+    }
     if (frame.hasImage() && m_displayManager) {
         m_displayingModuleId = frame.moduleId;
         m_displayingImage2D = true;

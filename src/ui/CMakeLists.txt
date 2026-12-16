@@ -34,6 +34,7 @@ set(UI_SOURCES
     widgets/ViewportWidget.cpp
     widgets/ModuleInspectorPanel.cpp
     panels/DataSourcePanel.cpp
+    panels/MeasurementResultsPanel.cpp
     bridge/TerminalBridge.cpp
     process/BashProcess.cpp
     display/DisplayManager.cpp
@@ -108,6 +109,7 @@ set(UI_HEADERS
     dialogs/PluginTestDialog.h
     dialogs/SamAnnotatorDialog.h
     panels/DataSourcePanel.h
+    panels/MeasurementResultsPanel.h
     views/CameraSetView.h
     views/CommunicationSetView.h
     views/GlobalVarView.h

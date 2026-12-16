@@ -2,13 +2,17 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QFrame>
 #include <QGroupBox>
 #include <QJsonArray>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMetaObject>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalSpy>
+#include <QTabWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QtTest/QtTest>
@@ -243,6 +247,7 @@ private slots:
     void testNumberMatrixEditsAndViewportPickSignal();
     void testLongLabelAndOptionsUseFullWidthRow();
     void testCompactInspectorInputsUnderMainWindowTheme();
+    void testNumberMatrixFirstShowNoVerticalOverlapAndFullLastRow();
 };
 
 void TestPropertyPanel::testEditingTextParamUpdatesModuleAndEmitsSignal() {
@@ -761,6 +766,157 @@ void TestPropertyPanel::testCompactInspectorInputsUnderMainWindowTheme() {
     QVERIFY(combo != nullptr);
     QVERIFY2(combo->height() >= 22 && combo->height() <= 28,
              qPrintable(QStringLiteral("expected compact QComboBox height 22..28, got %1").arg(combo->height())));
+}
+
+void TestPropertyPanel::testNumberMatrixFirstShowNoVerticalOverlapAndFullLastRow() {
+    class CropShapeModule : public ModuleBase {
+    public:
+        CropShapeModule() {
+            m_moduleId = QStringLiteral("com.deeplux.plugin.cropimage");
+            m_name = QStringLiteral("图像裁剪");
+            m_category = QStringLiteral("image_processing");
+            m_params = QJsonObject{
+                {QStringLiteral("rectangles"), QJsonArray{QJsonArray{433.83, 200.18, 54.18, 30.20, 0.0},
+                                                          QJsonArray{728.82, 198.25, 80.66, 104.51, 0.0}}},
+                {QStringLiteral("mode"), QStringLiteral("auto")},
+                {QStringLiteral("outputFirstAsImage"), true},
+            };
+            m_defaultParams = m_params;
+        }
+
+    protected:
+        bool process(const ImageData&, ImageData&) override {
+            return true;
+        }
+        QWidget* createConfigWidget() override {
+            return nullptr;
+        }
+    };
+
+    QWidget host;
+    host.setStyleSheet(ThemeManager::styleSheet(false));
+    auto* hostLayout = new QVBoxLayout(&host);
+    hostLayout->setContentsMargins(0, 0, 0, 0);
+
+    auto* tabs = new QTabWidget(&host);
+    hostLayout->addWidget(tabs);
+
+    auto* panel = new PropertyPanel(tabs);
+    panel->applyTheme(false);
+    tabs->addTab(panel, QStringLiteral("参数"));
+    tabs->addTab(new QWidget(tabs), QStringLiteral("结果"));
+
+    PropertyPanelTestModule smallModule;
+    CropShapeModule cropModule;
+
+    PluginInfo cropInfo;
+    cropInfo.ui = QJsonObject{
+        {QStringLiteral("parameters"),
+         QJsonObject{
+             {QStringLiteral("rectangles"),
+              QJsonObject{
+                  {QStringLiteral("order"), 10},
+                  {QStringLiteral("label"),
+                   QStringLiteral(
+                       "矩形数组 [[cx,cy,l1,l2,deg],...]（当前输入图像局部像素中心；l1/l2 为像素半长；deg 为度）")},
+                  {QStringLiteral("minItems"), 0},
+                  {QStringLiteral("maxItems"), 64},
+                  {QStringLiteral("editor"), QStringLiteral("numberMatrix")},
+                  {QStringLiteral("columns"),
+                   QJsonArray{
+                       QJsonObject{{QStringLiteral("label"), QStringLiteral("X")}, {QStringLiteral("line"), 1}},
+                       QJsonObject{{QStringLiteral("label"), QStringLiteral("Y")}, {QStringLiteral("line"), 1}},
+                       QJsonObject{{QStringLiteral("label"), QStringLiteral("半长1")}, {QStringLiteral("line"), 2}},
+                       QJsonObject{{QStringLiteral("label"), QStringLiteral("半长2")}, {QStringLiteral("line"), 2}},
+                       QJsonObject{{QStringLiteral("label"), QStringLiteral("角度°")}, {QStringLiteral("line"), 2}},
+                   }},
+                  {QStringLiteral("viewportPick"),
+                   QJsonObject{{QStringLiteral("label"), QStringLiteral("在主视窗框选添加矩形")}}},
+              }},
+             {QStringLiteral("mode"),
+              QJsonObject{
+                  {QStringLiteral("order"), 15},
+                  {QStringLiteral("label"), QStringLiteral("点云模式")},
+                  {QStringLiteral("_options"),
+                   QJsonArray{
+                       QJsonObject{{QStringLiteral("value"), QStringLiteral("auto")},
+                                   {QStringLiteral("label"), QStringLiteral("自动（按输入切换）")}},
+                       QJsonObject{{QStringLiteral("value"), QStringLiteral("2d")},
+                                   {QStringLiteral("label"), QStringLiteral("2D（仅图像）")}},
+                   }},
+              }},
+             {QStringLiteral("outputFirstAsImage"),
+              QJsonObject{{QStringLiteral("order"), 20}, {QStringLiteral("label"), QStringLiteral("输出首裁剪图")}}},
+         }}};
+
+    host.resize(290, 420);
+    host.show();
+    panel->setPluginInfo(PluginInfo{});
+    panel->setModule(&smallModule, QStringLiteral("small_1"));
+    QCoreApplication::processEvents();
+
+    auto assertCardsValid = [&](const char* phase) {
+        const QList<QFrame*> cards = panel->findChildren<QFrame*>(QStringLiteral("NumberMatrixCard"));
+        QCOMPARE(cards.size(), 2);
+        for (int r = 0; r < cards.size(); ++r) {
+            QFrame* card = cards.at(r);
+            auto* c0 = card->findChild<QDoubleSpinBox*>(QStringLiteral("NumberMatrixCell_%1_0").arg(r));
+            auto* c2 = card->findChild<QDoubleSpinBox*>(QStringLiteral("NumberMatrixCell_%1_2").arg(r));
+            auto* c4 = card->findChild<QDoubleSpinBox*>(QStringLiteral("NumberMatrixCell_%1_4").arg(r));
+            QVERIFY(c0 != nullptr && c2 != nullptr && c4 != nullptr);
+            QVERIFY2(c2->y() >= c0->y() + c0->height(),
+                     qPrintable(QStringLiteral("%1 row %2: row1 y=%3 overlaps row0 bottom=%4")
+                                    .arg(QLatin1String(phase))
+                                    .arg(r)
+                                    .arg(c2->y())
+                                    .arg(c0->y() + c0->height())));
+            QVERIFY2(c4->y() >= c2->y() + c2->height(),
+                     qPrintable(QStringLiteral("%1 row %2: row2 y=%3 overlaps row1 bottom=%4")
+                                    .arg(QLatin1String(phase))
+                                    .arg(r)
+                                    .arg(c4->y())
+                                    .arg(c2->y() + c2->height())));
+            QVERIFY2(c4->y() + c4->height() <= card->height(),
+                     qPrintable(QStringLiteral("%1 row %2: row2 bottom=%3 clipped by card height=%4")
+                                    .arg(QLatin1String(phase))
+                                    .arg(r)
+                                    .arg(c4->y() + c4->height())
+                                    .arg(card->height())));
+            QVERIFY2(
+                c4->width() > c0->width() + 20,
+                qPrintable(QStringLiteral("%1 row %2: angle spin width=%3 did not span full width (x spin width=%4)")
+                               .arg(QLatin1String(phase))
+                               .arg(r)
+                               .arg(c4->width())
+                               .arg(c0->width())));
+        }
+        auto* scrollArea = panel->findChild<QScrollArea*>();
+        QVERIFY(scrollArea != nullptr);
+        QVERIFY2(
+            scrollArea->verticalScrollBar()->isVisible(),
+            qPrintable(
+                QStringLiteral("%1: expected vertical scrollbar visible at 420px height").arg(QLatin1String(phase))));
+    };
+
+    // 1) Directly load CropImage on active Params tab
+    panel->setPluginInfo(cropInfo);
+    panel->setModule(&cropModule, QStringLiteral("crop_1"));
+    QCoreApplication::processEvents();
+    assertCardsValid("direct-show");
+
+    // 2) Switch to Results tab, reload while hidden, then switch back to Params tab
+    tabs->setCurrentIndex(1);
+    QCoreApplication::processEvents();
+    panel->setPluginInfo(PluginInfo{});
+    panel->setModule(&smallModule, QStringLiteral("small_2"));
+    QCoreApplication::processEvents();
+    panel->setPluginInfo(cropInfo);
+    panel->setModule(&cropModule, QStringLiteral("crop_2"));
+    QCoreApplication::processEvents();
+    tabs->setCurrentIndex(0);
+    QCoreApplication::processEvents();
+    QCoreApplication::processEvents();
+    assertCardsValid("tab-switch-first-show");
 }
 
 QTEST_MAIN(TestPropertyPanel)

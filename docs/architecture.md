@@ -185,6 +185,27 @@ ABI 稳定，但 `metadata.json` 声明未落地类型会在 `PluginManager::loa
 阶段被明确拒绝（错误信息指明端口与类型），避免"连接合法、运行期永远拒绝"的
 悬空端口；待对应载荷与插件落地后再放开。
 
+## HymsonVision3D 集成边界
+
+外部 C++ 3D 算法库 `HymsonVision3D` 以 `git submodule` 挂载于 `external/HymsonVision3D`（默认 `-DENABLE_HYMSON3D=ON`，未配置或指定 `-DENABLE_HYMSON3D=OFF` 时插件回退为降级提示模式，不阻断主工程构建）。为防止 Qt 元对象宏（`signals`/`slots`/`emit`）与第三方依赖发生冲突，并保持算法层宿主无关性，集成遵循四层单向依赖：
+
+- `UI` ↔ `src/plugins/hymson3d/*`（Qt 插件层，不直接 `#include` HymsonVision3D 头文件）→ `hymson3d_bridge`（纯 C++ 防腐桥接层 `Hymson3DAdapter`，不引入 Qt）→ `HymsonVision3D SDK`。
+- 跨层优先以零拷贝只读视图与显式栅格元数据传递点云，统一收口大坐标质心平移与异常防火墙。详见 [HymsonVision3D 集成与插件开发指南](hymson3d-integration.md)。
+
+## 多区域、多输入源与多视口架构（Phase 1–3 已落地）
+
+为统一承接单源多区域、单流多输入源与多工位并行，架构已围绕四个正交原语完成 Phase 1–3 落地（完整设计与验证细节见 [多区域处理、统一结果显示与多输入源/多流程架构设计](design/unified-multi-region-and-multi-source-architecture.md)）：
+
+- **契约与单一事实源（Phase 1）**：
+  - `RunSnapshot`、`CoordinateFrame`、`SceneItem` 与 `MeasurementItem`（[RunSnapshot.h](../src/core/engine/RunSnapshot.h)）随 `DisplayFrame` 不可变发布；
+  - `MainWindowMeasurement` 通过 [FitResultOverlay.h](../src/ui/display/3d/FitResultOverlay.h) 直接消费 `SceneItem::PlanePatch3D`（兼容 `FitPlane` 与 `HymsonPlanarDegree`），消除了主窗口插件 ID 硬编码；底部新增“测量结果”面板（[MeasurementResultsPanel.h](../src/ui/panels/MeasurementResultsPanel.h)），支持表格、流程画布与主视窗三向联动。
+- **多区域扇出与声明式多视口（Phase 2）**：
+  - `CropImage` 支持 `regionSpecs`（稳定 `id`/`label`）、动态命名端口 `region:<id>`、多区域集合端口 `regions`（`Image2D`, `multiple: true`）及 `region_id`/`region_label` 元数据沿 `ModuleBase` 自动透传；旧工程由 `ProjectMigrator::ensureCropRegionSpecs` 确定性迁移；
+  - `DisplayManager` 接入 `ViewportBinding`（`Single` / `Split2` / `Grid4` 持久化分屏与 `FollowSelection` / `PinnedNode` / `FlowOverview` 模式），配合 `ImageRefreshCoalescer` 的 `(flowId, viewportId)` 合并键与 `FlowOverview` 多区彩色 3D 面片叠加，实现多区域同屏展示与分屏互不抢占。
+- **多流隔离、Auto-Map 与多源帧组（Phase 3）**：
+  - 新增可实例化 `FlowRunner` / `FlowScheduler`（[FlowRunner.h](../src/core/engine/FlowRunner.h)）与 `RunEngine::createInstance(flowId)`，配合引用计数的 `GlobalVarManager` 执行租约与 `Project` 按流过滤连接，`FlowSelectorBar` 在多流程工程下提供工位切换与新建入口；
+  - `RunEngineExecution` 实现 `List[T]` 引擎级 Auto-Map Lift（按元素顺序调用单一模块并向 `multiple: true` 下游端口展平输出，同时在 `RunSnapshot` 展开 `auto_map_results`）；`TriggerGroupCoordinator`（[TriggerGroup.h](../src/core/engine/TriggerGroup.h)）提供 `HardwareTriggerSync`、`DatasetPairedOrder` 与 `LatestEach` 多源配对协调。
+
 ## Agent 边界
 
 Agent 的 UI 入口是底部“Agent 对话”页，审计入口是“Agent 日志”页。其调用路径为：

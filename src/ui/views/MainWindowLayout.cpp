@@ -11,6 +11,7 @@
 #include "../display/DisplayManager.h"
 #include "../display/ImageRefreshCoalescer.h"
 #include "../panels/DataSourcePanel.h"
+#include "../panels/MeasurementResultsPanel.h"
 #include "../widgets/AgentActionLogWidget.h"
 #include "../widgets/AgentChatPanel.h"
 #include "../widgets/AppIconProvider.h"
@@ -311,6 +312,35 @@ void MainWindow::setupMainLayout() {
     processControlLayout->addStretch();
     flowLayout->addWidget(processControlBar);
 
+    // 多工位流程切换条：单流程工程默认隐藏，超过 1 个工位流程时自动显现
+    m_flowSelectorBar = new QWidget();
+    m_flowSelectorBar->setObjectName(QStringLiteral("FlowSelectorBar"));
+    auto* flowSelectorLayout = new QHBoxLayout(m_flowSelectorBar);
+    flowSelectorLayout->setContentsMargins(10, 2, 10, 4);
+    flowSelectorLayout->setSpacing(6);
+    m_flowSelectorCombo = new QComboBox(m_flowSelectorBar);
+    m_flowSelectorCombo->setObjectName(QStringLiteral("FlowSelectorCombo"));
+    auto* addFlowBtn = new QToolButton(m_flowSelectorBar);
+    addFlowBtn->setObjectName(QStringLiteral("AddFlowButton"));
+    addFlowBtn->setText(QStringLiteral("+"));
+    addFlowBtn->setToolTip(tr("新建工位流程"));
+    addFlowBtn->setAutoRaise(true);
+    flowSelectorLayout->addWidget(new QLabel(tr("流程"), m_flowSelectorBar));
+    flowSelectorLayout->addWidget(m_flowSelectorCombo, 1);
+    flowSelectorLayout->addWidget(addFlowBtn);
+    m_flowSelectorBar->setVisible(false);
+    flowLayout->addWidget(m_flowSelectorBar);
+    connect(m_flowSelectorCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+        if (index < 0 || !m_flowSelectorCombo) {
+            return;
+        }
+        const QString flowId = m_flowSelectorCombo->itemData(index).toString();
+        if (Project* project = ProjectManager::instance().currentProject(); project && !flowId.isEmpty()) {
+            project->setActiveFlowId(flowId);
+        }
+    });
+    connect(addFlowBtn, &QToolButton::clicked, this, &MainWindow::onAddProjectFlow);
+
     // 模块树
     m_processTree = new QTreeWidget();
     m_processTree->setHeaderHidden(true);
@@ -491,6 +521,19 @@ void MainWindow::setupMainLayout() {
     m_flowCanvas->setObjectName("FlowCanvas");
     m_flowCanvas->setStyleSheet(QString());
     m_processTabWidget->addTab(m_flowCanvas, tr("画布"));
+    connect(m_flowCanvas, &FlowCanvas::expandToggled, this, [this](bool expanded) {
+        m_flowCanvasExpanded = expanded;
+        syncFlowCanvasModeLayout();
+    });
+    connect(m_processTabWidget, &QTabWidget::currentChanged, this, [this](int) {
+        if (m_processTabWidget && m_processTabWidget->currentWidget() != m_flowCanvas && m_flowCanvasExpanded) {
+            m_flowCanvasExpanded = false;
+            if (m_flowCanvas) {
+                m_flowCanvas->setCanvasExpanded(false);
+            }
+        }
+        syncFlowCanvasModeLayout();
+    });
     connect(m_flowCanvas, &FlowCanvas::pluginDropRequested, this, [this](const QString& pluginId, const QPointF& pos) {
         const QString pluginName = PluginManager::instance().resolveModuleName(pluginId);
         if (pluginName.isEmpty()) {
@@ -582,18 +625,35 @@ void MainWindow::setupMainLayout() {
     // 连接检查器信号
     connect(m_inspectorPanel, &ModuleInspectorPanel::paramsChanged, this,
             [this](const QString& instanceId, const QString& key, const QVariant& value) {
-                if (rejectBusyFlowEdit(tr("修改模块参数"))) {
-                    m_inspectorPanel->refreshFromModule();
+                const bool allowPausedCropRectEdit =
+                    isAwaitingUserInputPause(instanceId) && key == QLatin1String("rectangles");
+                if (!allowPausedCropRectEdit && rejectBusyFlowEdit(tr("修改模块参数"))) {
+                    QPointer<ModuleInspectorPanel> inspectorPtr(m_inspectorPanel);
+                    QMetaObject::invokeMethod(
+                        this,
+                        [inspectorPtr]() {
+                            if (inspectorPtr)
+                                inspectorPtr->refreshFromModule();
+                        },
+                        Qt::QueuedConnection);
                     return;
                 }
                 // 推入参数撤销栈（同时更新运行时模块和工程）
                 pushParamCommand(instanceId, key, value);
                 m_modulesNeedSync = true;
+                if (IModule* liveMod = m_flowModules.value(instanceId, nullptr); liveMod && m_flowCanvas) {
+                    m_flowCanvas->refreshNodePorts(instanceId, liveMod->inputPorts(), liveMod->outputPorts());
+                }
+                if (m_selectedModuleId == instanceId) {
+                    refreshInspectorInputSources(instanceId);
+                }
                 // 参数变化（含矩阵编辑器直接编辑/撤销重做）后立即刷新裁剪矩形叠加。
                 updateCropRegionOverlay();
             });
     connect(m_inspectorPanel, &ModuleInspectorPanel::viewportInputRequested, this,
             &MainWindow::onViewportInputRequested);
+    connect(m_inspectorPanel, &ModuleInspectorPanel::inputSourceChanged, this,
+            &MainWindow::onInspectorInputSourceChanged, Qt::QueuedConnection);
     // 阶段 B 复核: 检查器启用/断点/备注编辑写回 Project 并同步 RunEngine
     auto applyRuntimeField = [this](const QString& instanceId, const QString& action,
                                     std::function<void(ModuleInstance&)> mut,
@@ -1197,6 +1257,33 @@ void MainWindow::setupMainLayout() {
             });
     connect(&AgentController::instance(), &AgentController::agentStreamTruncated, this,
             [setAgentTabStatus]() { setAgentTabStatus(tr("输出达到 max_tokens 上限"), false); });
+
+    // ===== Tab 5: 全局测量结果 =====
+    m_measurementResultsPanel = new MeasurementResultsPanel(m_logTerminalTabs);
+    m_measurementResultsPanel->applyTheme(m_isDarkTheme);
+    m_measurementResultsTabIndex = m_logTerminalTabs->addTab(m_measurementResultsPanel, tr("测量结果"));
+    m_logTerminalTabs->setTabToolTip(m_measurementResultsTabIndex, tr("工程全局测量结果总表；点击行联动定位模块"));
+    connect(m_measurementResultsPanel, &MeasurementResultsPanel::measurementSelected, this,
+            [this](const QString& moduleId, const QString& regionId, const QString& itemId) {
+                Q_UNUSED(itemId);
+                if (moduleId.isEmpty()) {
+                    return;
+                }
+                if (m_selectedModuleId == moduleId) {
+                    m_selectedRegionId = regionId;
+                    if (m_hasDisplayFrame && m_latestDisplayFrame.hasSnapshot()) {
+                        updateFitResultOverlay3DFromSnapshot(resolvedLatestRunSnapshot());
+                    }
+                    return;
+                }
+                selectModule(moduleId, true, true);
+                if (!regionId.isEmpty()) {
+                    m_selectedRegionId = regionId;
+                    if (m_hasDisplayFrame && m_latestDisplayFrame.hasSnapshot()) {
+                        updateFitResultOverlay3DFromSnapshot(resolvedLatestRunSnapshot());
+                    }
+                }
+            });
 
     // 设计稿 .log-tabs{padding:0 8px}：用外层容器整体让位，而不是只挪 QTabBar。
     // ::tab-bar{left/top} 只移动页签条，QStackedWidget 页面区仍按原矩形起算 ——

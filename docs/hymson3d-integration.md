@@ -33,7 +33,7 @@ flowchart LR
 
 ### 2.1 子模块位置
 
-`HymsonVision3D` 以 `git submodule` 挂载于 [external/HymsonVision3D](file:///home/charles/Data/Repo/DeepLux/external/HymsonVision3D)（见 [.gitmodules](file:///home/charles/Data/Repo/DeepLux/.gitmodules)）：
+`HymsonVision3D` 以 `git submodule` 挂载于 [external/HymsonVision3D](../external/HymsonVision3D)（见 [.gitmodules](../.gitmodules)）：
 
 ```bash
 # 拉取（仅需启用 HymsonVision3D 算法插件时初始化）
@@ -50,20 +50,20 @@ HymsonVision3D 根 `CMakeLists.txt` 已支持按需裁剪依赖：
 示例：在 HymsonVision3D 仓库独立编译并安装纯 CPU SDK：
 
 ```bash
-cmake -S /home/charles/Data/Repo/HymsonVision3D \
-      -B /home/charles/Data/Repo/HymsonVision3D/build_cpu \
+cmake -S /path/to/HymsonVision3D \
+      -B /path/to/HymsonVision3D/build_cpu \
       -DCMAKE_BUILD_TYPE=Release \
       -DHYMSON_ENABLE_ML=OFF \
       -DHYMSON_ENABLE_TORCH=OFF \
       -DHYMSON_BUILD_TESTS=OFF \
-      -DCMAKE_INSTALL_PREFIX=/home/charles/Data/Repo/HymsonVision3D/install_cpu
-cmake --build /home/charles/Data/Repo/HymsonVision3D/build_cpu -j$(nproc)
-cmake --install /home/charles/Data/Repo/HymsonVision3D/build_cpu
+      -DCMAKE_INSTALL_PREFIX=/path/to/HymsonVision3D/install_cpu
+cmake --build /path/to/HymsonVision3D/build_cpu -j$(nproc)
+cmake --install /path/to/HymsonVision3D/build_cpu
 ```
 
 ### 2.3 在 DeepLux 中启用
 
-DeepLux 通过 [cmake/FindHymsonVision3D.cmake](file:///home/charles/Data/Repo/DeepLux/cmake/FindHymsonVision3D.cmake) 查找 SDK，优先级如下：
+DeepLux 通过 [cmake/FindHymsonVision3D.cmake](../cmake/FindHymsonVision3D.cmake) 查找 SDK，优先级如下：
 1. 标准 CMake Config 包（`${HYMSON3D_ROOT}/install_cpu`、`${HYMSON3D_ROOT}/install`、`external/HymsonVision3D/install*`、`../HymsonVision3D/install*` 或 `CMAKE_PREFIX_PATH`）；
 2. 回退探测 `${HYMSON3D_ROOT}`、`external/HymsonVision3D` 或 `../HymsonVision3D` 的源码与构建目录。
 
@@ -81,17 +81,17 @@ cmake -S . -B build -DBUILD_TESTS=ON -DENABLE_HYMSON3D=OFF -DONNXRUNTIME_DIR=/pa
 
 ## 3. 案例插件解剖：`HymsonPlanarDegree`
 
-参考实现位于 [src/plugins/hymson3d/PlanarDegree/](file:///home/charles/Data/Repo/DeepLux/src/plugins/hymson3d/PlanarDegree)：
+参考实现位于 [src/plugins/hymson3d/PlanarDegree/](../src/plugins/hymson3d/PlanarDegree)：
 
-1. **算法封装（[Hymson3DAdapter.cpp](file:///home/charles/Data/Repo/DeepLux/src/plugins/hymson3d/common/Hymson3DAdapter.cpp)）**：
+1. **算法封装（[Hymson3DAdapter.cpp](../src/plugins/hymson3d/common/Hymson3DAdapter.cpp)）**：
    - 接收非拥有只读零拷贝视图 `const PointCloudView&` 与 `PlanarDegreeOptions`，过滤非有限点；
    - 调用 `hymson3d::core::PlaneDetection::fit_a_plane` / `fit_a_plane_ransc` 与 `point_to_plane_signed_distance`；
    - 将点到平面有符号偏差映射为蓝→绿→红 RGB 偏差热力图点云，并导出平面度 `PV`、`RMS`、合格判定及符合 DeepLux `Plane3D`（3 点 9 数值）契约的平面采样点。
-2. **数据与端口流转（[PlanarDegreePlugin.cpp](file:///home/charles/Data/Repo/DeepLux/src/plugins/hymson3d/PlanarDegree/PlanarDegreePlugin.cpp)）**：
+2. **数据与端口流转（[PlanarDegreePlugin.cpp](../src/plugins/hymson3d/PlanarDegree/PlanarDegreePlugin.cpp)）**：
    - 使用 `MeasurementData::pointCloudRef(input, &error)` 零拷贝读取上游点云；
    - 通过 `MeasurementData::setPointCloud(output, ...)` 与 `IDisplayPort::getDisplayData()` 直接驱动 DeepLux 3D 视窗渲染热力图；
    - 通过 `output.setData(...)` 输出 `planar_degree`、`pass`、`plane`、`max_positive_dev`、`max_negative_dev`、`rms_dev`、`point_count`。
-3. **UI 与参数自动驱动（[metadata.json](file:///home/charles/Data/Repo/DeepLux/src/plugins/hymson3d/PlanarDegree/metadata.json)）**：
+3. **UI 与参数自动驱动（[metadata.json](../src/plugins/hymson3d/PlanarDegree/metadata.json)）**：
    - `createConfigWidget()` 返回 `nullptr`，由 `metadata.json` 中的 `ui.parameters` 与 `ui.results` 自动驱动 `ModuleInspectorPanel` 参数编辑表单与结果卡片。
 
 ---
@@ -100,5 +100,5 @@ cmake -S . -B build -DBUILD_TESTS=ON -DENABLE_HYMSON3D=OFF -DONNXRUNTIME_DIR=/pa
 
 1. 在 `HymsonVision3D` 侧确保对应算法头文件带 `#pragma once`，且无默认写盘副作用或裸指针越界；
 2. 在 `Hymson3DAdapter.{h,cpp}` 中新增纯 C++ `Options` / `Result` 与入口函数；
-3. 在 `src/plugins/hymson3d/<PluginName>/` 下复制 `PlanarDegree` 骨架（`CMakeLists.txt`、`metadata.json`、`*Plugin.{h,cpp}`），并在 [src/plugins/hymson3d/CMakeLists.txt](file:///home/charles/Data/Repo/DeepLux/src/plugins/hymson3d/CMakeLists.txt) 注册子目录；
+3. 在 `src/plugins/hymson3d/<PluginName>/` 下复制 `PlanarDegree` 骨架（`CMakeLists.txt`、`metadata.json`、`*Plugin.{h,cpp}`），并在 [src/plugins/hymson3d/CMakeLists.txt](../src/plugins/hymson3d/CMakeLists.txt) 注册子目录；
 4. 在 `tests/` 验证 `test_pluginparametercontracts` 与双模式功能单测（`ENABLE_HYMSON3D=OFF` 与 `ON`）。

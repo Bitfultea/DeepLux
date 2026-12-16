@@ -1,17 +1,18 @@
+#include <QAbstractItemView>
 #include <QAction>
+#include <QCheckBox>
 #include <QColor>
+#include <QComboBox>
 #include <QHash>
 #include <QImage>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPainter>
 #include <QPushButton>
-#include <QCheckBox>
-#include <QColor>
 #include <QScrollArea>
 #include <QSignalSpy>
-#include <QTableWidget>
 #include <QTabWidget>
+#include <QTableWidget>
 #include <QToolButton>
 #include <QtTest/QtTest>
 #include <core/base/ModuleBase.h>
@@ -192,14 +193,18 @@ public:
         return true;
     }
 
-    QWidget* createConfigWidget() override { return nullptr; }
+    QWidget* createConfigWidget() override {
+        return nullptr;
+    }
 };
 
 /// 四个字的常规插件名：最小宽度下要完整显示，靠的是插件图标让位。
 class ShortNameModule : public InspectorTestModule {
     Q_OBJECT
 public:
-    ShortNameModule() { m_name = QStringLiteral("图像采集"); }
+    ShortNameModule() {
+        m_name = QStringLiteral("图像采集");
+    }
 };
 
 class TestModuleInspectorPanel : public QObject {
@@ -230,6 +235,8 @@ private slots:
     void testWrappedValuePaintsEveryLine();
     void testLongModuleNameElidesWithoutSqueezingHeaderControls();
     void testShortModuleNameStaysReadableAtMinimumWidth();
+    void testSetModuleFollowedBySetOutputUpdatesStatusBadge();
+    void testInputSourceComboRealPopupClickDoesNotCrash();
 };
 
 void TestModuleInspectorPanel::init() {}
@@ -593,7 +600,6 @@ void TestModuleInspectorPanel::testBottomBarStaysSingleRowAtMinimumWidth() {
     QVERIFY(panel.findChild<QWidget*>("InspectorStateRow")->isHidden());
     QVERIFY(!breakpointButton->icon().isNull());
     QVERIFY(!noteButton->icon().isNull());
-
 }
 
 void TestModuleInspectorPanel::testBottomBarKeepsActionsInsideWhenTheyDoNotFit() {
@@ -661,8 +667,9 @@ void TestModuleInspectorPanel::testBottomBarKeepsActionsInsideWhenTheyDoNotFit()
     for (QWidget* control : controls) {
         QVERIFY(control->isVisible());
         const QRect rect = rectInPanel(control, &panel);
-        QVERIFY2(qAbs(rect.center().y() - rectInPanel(rerunButton, &panel).center().y()) <= 2,
-                 qPrintable(QStringLiteral("%1 is not vertically centred after folding back").arg(control->objectName())));
+        QVERIFY2(
+            qAbs(rect.center().y() - rectInPanel(rerunButton, &panel).center().y()) <= 2,
+            qPrintable(QStringLiteral("%1 is not vertically centred after folding back").arg(control->objectName())));
     }
 }
 
@@ -719,8 +726,10 @@ void TestModuleInspectorPanel::testRejectedNoteKeepsDraft() {
     // 主窗口在运行/维护期间拒绝备注修改，并在信号处理里把检查器回同步到项目里的旧备注。
     // 回同步不许清掉用户刚输入的草稿（靠「编辑框仍处于已修改状态」保护）。
     int resyncs = 0;
-    connect(&panel, &ModuleInspectorPanel::noteChanged, &panel,
-            [&](const QString&, const QString&) { ++resyncs; panel.setNoteState(QString()); });
+    connect(&panel, &ModuleInspectorPanel::noteChanged, &panel, [&](const QString&, const QString&) {
+        ++resyncs;
+        panel.setNoteState(QString());
+    });
 
     QTest::mouseClick(noteButton, Qt::LeftButton);
     QVERIFY(!noteRow->isHidden());
@@ -758,8 +767,8 @@ void TestModuleInspectorPanel::testLongResultValuesStayVisibleAtMinimumWidth() {
     cloud.points = {Eigen::Vector3d(-1.234567, 2.345678, 0.456789), Eigen::Vector3d(3.456789, -4.56789, 5.6789)};
     MeasurementData::setPointCloud(output, cloud);
     // 没有任何空格与可断开字符的长路径：曾经的根因是它把整块结果内容撑宽。
-    const QString longPath = QStringLiteral("/home/charles/Data/20251202/CAM01_" ) + QString(60, QLatin1Char('x')) +
-                              QStringLiteral("20251202_180520.tiff");
+    const QString longPath = QStringLiteral("/home/charles/Data/20251202/CAM01_") + QString(60, QLatin1Char('x')) +
+                             QStringLiteral("20251202_180520.tiff");
     output.setData(QStringLiteral("source_file_name"), QStringLiteral("20251202_180520"));
     output.setData(QStringLiteral("source_path"), longPath);
     panel.setOutput(output, true, 53);
@@ -779,10 +788,10 @@ void TestModuleInspectorPanel::testLongResultValuesStayVisibleAtMinimumWidth() {
     // 结果内容不能被任何一个值撑得比滚动视口更宽（横向滚动条已关闭，撑宽即不可见）。
     QVERIFY2(content->width() <= scroll->viewport()->width(), "A long value must not widen the results content");
 
-    const QStringList expected{
-        QStringLiteral("图像尺寸"), QStringLiteral("通道数"), QStringLiteral("3D 点数"),
-        QStringLiteral("3D AABB 最小值"), QStringLiteral("3D AABB 最大值"), QStringLiteral("source_file_name"),
-        QStringLiteral("source_path")};
+    const QStringList expected{QStringLiteral("图像尺寸"),       QStringLiteral("通道数"),
+                               QStringLiteral("3D 点数"),        QStringLiteral("3D AABB 最小值"),
+                               QStringLiteral("3D AABB 最大值"), QStringLiteral("source_file_name"),
+                               QStringLiteral("source_path")};
     for (const QString& labelText : expected) {
         QLabel* label = inspectorFieldLabel(panel, labelText);
         QVERIFY2(label != nullptr, qPrintable(QStringLiteral("missing result field: ") + labelText));
@@ -940,6 +949,77 @@ void TestModuleInspectorPanel::testShortModuleNameStaysReadableAtMinimumWidth() 
     QVERIFY2(inkDiff.isEmpty(), qPrintable(QStringLiteral("title is not painted in full: %1").arg(inkDiff)));
     QVERIFY(statusLabel->width() >= statusLabel->sizeHint().width());
     QVERIFY(rectInPanel(closeButton, &panel).right() <= panel.rect().right());
+}
+
+void TestModuleInspectorPanel::testSetModuleFollowedBySetOutputUpdatesStatusBadge() {
+    ModuleInspectorPanel panel;
+    InspectorTestModule moduleA;
+    InspectorTestModule moduleB;
+    PluginInfo info;
+
+    auto* statusLabel = panel.findChild<QLabel*>(QStringLiteral("InspectorStatus"));
+    auto* elapsedLabel = panel.findChild<QLabel*>(QStringLiteral("InspectorElapsed"));
+    QVERIFY(statusLabel != nullptr && elapsedLabel != nullptr);
+
+    ImageData outputA, outputB;
+    QVERIFY(moduleA.process(ImageData(), outputA));
+    QVERIFY(moduleB.process(ImageData(), outputB));
+
+    panel.setModule(&moduleA, QStringLiteral("inst_a"), info);
+    panel.setOutput(outputA, true, 12);
+    QCOMPARE(statusLabel->text(), QStringLiteral("成功"));
+    QCOMPARE(elapsedLabel->text(), QStringLiteral("12 ms"));
+
+    panel.setModule(&moduleB, QStringLiteral("inst_b"), info);
+    QCOMPARE(statusLabel->text(), QStringLiteral("就绪"));
+
+    panel.setOutput(outputB, true, 87);
+    QCOMPARE(statusLabel->text(), QStringLiteral("成功"));
+    QCOMPARE(elapsedLabel->text(), QStringLiteral("87 ms"));
+}
+
+void TestModuleInspectorPanel::testInputSourceComboRealPopupClickDoesNotCrash() {
+    ModuleInspectorPanel panel;
+    InspectorTestModule module;
+    PluginInfo info;
+    panel.resize(320, 600);
+    panel.show();
+    panel.setModule(&module, QStringLiteral("crop_1"), info);
+
+    auto makeBindings = [](const QString& selectedFrom, const QString& selectedPort) {
+        ModuleInspectorPanel::InputPortBindingInfo b;
+        b.portId = QStringLiteral("image");
+        b.portLabel = QStringLiteral("输入图像");
+        b.currentFromModuleId = selectedFrom;
+        b.currentFromPortId = selectedPort;
+        b.options = {
+            {QStringLiteral("图像采集"), QStringLiteral("grab_1"), QStringLiteral("image")},
+            {QStringLiteral("区域 1"), QStringLiteral("crop_0"), QStringLiteral("region:rect_0")},
+        };
+        return QList<ModuleInspectorPanel::InputPortBindingInfo>{b};
+    };
+
+    QObject::connect(&panel, &ModuleInspectorPanel::inputSourceChanged, &panel,
+                     [&](const QString&, const QString&, const QString& fromMod, const QString& fromPort) {
+                         panel.setInputPortBindings(makeBindings(fromMod, fromPort));
+                     });
+
+    panel.setInputPortBindings(makeBindings(QString(), QString()));
+    auto* combo = panel.findChild<QComboBox*>(QStringLiteral("InspectorInputSourceCombo_image"));
+    QVERIFY(combo != nullptr);
+    combo->showPopup();
+    QCoreApplication::processEvents();
+    QAbstractItemView* view = combo->view();
+    QVERIFY(view != nullptr && view->isVisible());
+    const QModelIndex targetIdx = view->model()->index(1, 0);
+    QVERIFY(targetIdx.isValid());
+    const QPoint clickPos = view->visualRect(targetIdx).center();
+    QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, clickPos);
+    QCoreApplication::processEvents();
+
+    auto* updatedCombo = panel.findChild<QComboBox*>(QStringLiteral("InspectorInputSourceCombo_image"));
+    QVERIFY(updatedCombo != nullptr);
+    QCOMPARE(updatedCombo->currentIndex(), 1);
 }
 
 QTEST_MAIN(TestModuleInspectorPanel)

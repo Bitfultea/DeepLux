@@ -4,9 +4,11 @@
 
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QSet>
 #include <atomic>
 
 namespace DeepLux {
@@ -28,6 +30,59 @@ QPair<QString, QString> ProjectMigrator::defaultPortLookup(const QString& module
     return {outPort, inPort};
 }
 
+int ProjectMigrator::ensureCropRegionSpecs(Project& project) {
+    int updatedModules = 0;
+    for (const ModuleInstance& inst : project.modules()) {
+        const bool isCrop =
+            inst.moduleId.compare(QStringLiteral("CropImage"), Qt::CaseInsensitive) == 0 ||
+            inst.moduleId.compare(QStringLiteral("com.deeplux.plugin.cropimage"), Qt::CaseInsensitive) == 0;
+        if (!isCrop) {
+            continue;
+        }
+        const QJsonArray rects = inst.params.value(QStringLiteral("rectangles")).toArray();
+        if (rects.isEmpty()) {
+            continue;
+        }
+        const QJsonArray existingSpecs = inst.params.value(QStringLiteral("regionSpecs")).toArray();
+        QJsonArray normalizedSpecs;
+        QSet<QString> usedIds;
+        bool changed = (existingSpecs.size() != rects.size());
+        for (int i = 0; i < rects.size(); ++i) {
+            QJsonObject entry;
+            QString id;
+            QString label;
+            if (i < existingSpecs.size() && existingSpecs.at(i).isObject()) {
+                entry = existingSpecs.at(i).toObject();
+                id = entry.value(QStringLiteral("id")).toString().trimmed();
+                label = entry.value(QStringLiteral("label")).toString().trimmed();
+            }
+            if (id.isEmpty() || usedIds.contains(id)) {
+                int suffix = i;
+                do {
+                    id = QStringLiteral("rect_%1").arg(suffix++);
+                } while (usedIds.contains(id));
+                changed = true;
+            }
+            usedIds.insert(id);
+            if (label.isEmpty()) {
+                label = QStringLiteral("区域 %1").arg(i + 1);
+                changed = true;
+            }
+            entry.insert(QStringLiteral("id"), id);
+            entry.insert(QStringLiteral("label"), label);
+            normalizedSpecs.append(entry);
+        }
+        if (changed) {
+            QJsonObject params = inst.params;
+            params.insert(QStringLiteral("regionSpecs"), normalizedSpecs);
+            project.setModuleParam(inst.id, QStringLiteral("regionSpecs"), normalizedSpecs,
+                                   Project::ParameterChangeSource::Unknown);
+            ++updatedModules;
+        }
+    }
+    return updatedModules;
+}
+
 MigrationReport ProjectMigrator::migrate(Project& project, const PortLookup& lookup) {
     MigrationReport report;
     const QString originalVersion = project.formatVersion();
@@ -36,6 +91,11 @@ MigrationReport ProjectMigrator::migrate(Project& project, const PortLookup& loo
     if (originalVersion == QStringLiteral("3.0")) {
         report.succeeded << QStringLiteral("工程已为 3.0，无需迁移");
         return report;
+    }
+
+    const int upgradedCrops = ensureCropRegionSpecs(project);
+    if (upgradedCrops > 0) {
+        report.autoFixed << QStringLiteral("为 %1 个图像裁剪模块补充稳定区域标识 regionSpecs").arg(upgradedCrops);
     }
 
     // 1. 所有节点放入 main 流程

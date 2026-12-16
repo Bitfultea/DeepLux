@@ -145,6 +145,14 @@ class DEEPLUX_API RunEngine : public QObject {
 
 public:
     static RunEngine& instance();
+    /// 创建独立可实例化的运行引擎（供多工位 FlowRunner 与子流程隔离执行）
+    static std::unique_ptr<RunEngine> createInstance(const QString& flowId = QStringLiteral("main"));
+    ~RunEngine() override;
+
+    QString flowId() const {
+        return m_flowId;
+    }
+    void setFlowId(const QString& flowId);
 
     using ModuleFactory = std::function<ModuleBase*(const ModuleInstance&)>;
     enum class ProjectMutationResult { Busy, Applied, Rejected };
@@ -372,6 +380,8 @@ public:
     // 每视口最新帧槽位（只保留最新一帧；读出的帧是深拷贝后的不可变快照）。
     DisplayFrame latestDisplayFrame(const QString& viewportId = QStringLiteral("main")) const;
     void clearLatestDisplayFrames();
+    RunSnapshot latestRunSnapshot() const;
+    RunSnapshot buildRunSnapshot(const QString& runId = QString()) const;
 
 #ifdef DEEPLUX_BUILD_TESTS
     friend class RunEngineTestAccess;
@@ -463,7 +473,6 @@ public slots:
 
 private:
     RunEngine();
-    ~RunEngine();
 
     bool executeRun(RunIntent intent, const QString& expectedCycleSessionId = QString(),
                     const QString& expectedResumeRunId = QString(), int expectedLifecycleGeneration = 0,
@@ -658,6 +667,8 @@ private:
     std::atomic<quint64> m_displayJobId{0};
     mutable QMutex m_displayFrameMutex;
     QMap<QString, DisplayFrame> m_latestDisplayFrames;
+    RunSnapshot m_latestRunSnapshot;
+    QString m_flowId = QStringLiteral("main");
 
     // 模块树结构
     QMap<QString, ModuleTreeNode*> m_moduleTreeNodes;

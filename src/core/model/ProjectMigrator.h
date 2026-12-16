@@ -42,6 +42,9 @@ public:
     /// 原地迁移到 3.0，返回报告。不写盘。
     static MigrationReport migrate(Project& project, const PortLookup& lookup = defaultPortLookup);
 
+    /// 为缺少 regionSpecs 的 CropImage 实例确定性补齐稳定区域标识（幂等）。
+    static int ensureCropRegionSpecs(Project& project);
+
     /// 保存 3.0 工程；若目标文件已存在且为旧版本，先生成 .v2.bak 备份。
     static bool saveWithBackup(Project& project, const QString& path);
 #ifdef DEEPLUX_ENABLE_TEST_HOOKS

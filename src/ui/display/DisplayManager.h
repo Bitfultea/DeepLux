@@ -1,10 +1,12 @@
 #pragma once
 
+#include "../../core/display/ViewportBinding.h"
 #include "../../core/model/ImageData.h"
 
 #include <QMap>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 #include <QWidget>
 
@@ -39,6 +41,19 @@ public:
     void destroyViewport(const QString& id);
     ViewportWidget* viewport(const QString& id) const;
     QVector<ViewportWidget*> allViewports() const;
+    QStringList viewportOrder() const {
+        return m_viewportOrder;
+    }
+
+    // 持久化分屏与声明式绑定
+    void setLayoutPreset(ViewportLayoutPreset preset);
+    ViewportLayoutPreset layoutPreset() const {
+        return m_layoutPreset;
+    }
+    void setViewportBinding(const ViewportBinding& binding);
+    ViewportBinding viewportBinding(const QString& viewportId) const;
+    QList<ViewportBinding> allViewportBindings() const;
+    void applyViewportBindings(ViewportLayoutPreset preset, const QList<ViewportBinding>& bindings);
 
     // Display data routing (delayMs = 0 means display immediately)
     // preserveView：后台/周期刷新保留用户视图；首次显示与显式操作传 false（设计 §7.4）。
@@ -74,13 +89,20 @@ signals:
     void viewportCreated(const QString& viewportId, ViewportWidget* viewport);
     void viewportDestroyed(const QString& viewportId);
     void dataDisplayed(const QString& viewportId);
+    void layoutPresetChanged(ViewportLayoutPreset preset);
+    void viewportBindingChanged(const ViewportBinding& binding);
 
 private:
     QString generateViewportId();
     ViewportWidget* findAvailableViewport(const QString& preferredId) const;
+    void relayoutViewports();
 
     QMap<QString, ViewportWidget*> m_viewports;
-    QWidget* m_centralWidget; // Container widget with layout
+    QStringList m_viewportOrder;
+    QMap<QString, ViewportBinding> m_bindings;
+    ViewportLayoutPreset m_layoutPreset = ViewportLayoutPreset::Single;
+    bool m_presetControlled = false;
+    QWidget* m_centralWidget; // Container widget with QGridLayout
     int m_viewportCounter = 0;
 };
 

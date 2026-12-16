@@ -266,6 +266,97 @@ DisplayFrame RunEngine::latestDisplayFrame(const QString& viewportId) const {
 void RunEngine::clearLatestDisplayFrames() {
     QMutexLocker locker(&m_displayFrameMutex);
     m_latestDisplayFrames.clear();
+    m_latestRunSnapshot = RunSnapshot{};
+}
+
+RunSnapshot RunEngine::latestRunSnapshot() const {
+    QMutexLocker locker(&m_displayFrameMutex);
+    return m_latestRunSnapshot;
+}
+
+RunSnapshot RunEngine::buildRunSnapshot(const QString& runId) const {
+    struct ModuleDescriptor {
+        QString instanceId;
+        QString displayName;
+        QString pluginId;
+        QList<PortSpec> outputPorts;
+    };
+
+    QList<ModuleDescriptor> descriptors;
+    QSet<QString> seenModules;
+    {
+        QReadLocker locker(&m_moduleLock);
+        const auto appendModule = [&](ModuleBase* module) {
+            if (!module) {
+                return;
+            }
+            const QString id = runtimeModuleName(module);
+            if (id.isEmpty() || seenModules.contains(id)) {
+                return;
+            }
+            seenModules.insert(id);
+            ModuleDescriptor desc;
+            desc.instanceId = id;
+            desc.displayName = module->name().isEmpty() ? id : module->name();
+            desc.pluginId = module->moduleId();
+            desc.outputPorts = module->outputPorts();
+            descriptors.append(std::move(desc));
+        };
+
+        for (const QString& orderedId : m_executionOrder) {
+            appendModule(m_moduleMap.value(orderedId, nullptr));
+        }
+        for (ModuleBase* module : m_modules) {
+            appendModule(module);
+        }
+    }
+
+    QMap<QString, ImageData> outputsCopy;
+    {
+        QMutexLocker locker(&m_lastOutputMutex);
+        outputsCopy = m_moduleOutputs;
+    }
+
+    QList<RunSnapshotBuilder::ModuleSnapshotInput> inputs;
+    inputs.reserve(descriptors.size() + outputsCopy.size());
+    for (const ModuleDescriptor& desc : descriptors) {
+        RunSnapshotBuilder::ModuleSnapshotInput item;
+        item.instanceId = desc.instanceId;
+        item.displayName = desc.displayName;
+        item.pluginId = desc.pluginId;
+        item.outputPorts = desc.outputPorts;
+        if (!desc.pluginId.isEmpty()) {
+            const PluginInfo info = PluginManager::instance().pluginInfo(desc.pluginId);
+            item.uiResultsMeta = info.ui.value(QStringLiteral("results")).toObject();
+        }
+        if (outputsCopy.contains(desc.instanceId)) {
+            const ImageData& out = outputsCopy.value(desc.instanceId);
+            item.data = out.allData();
+            item.provenance = out.coordinateProvenance();
+            if (out.isValid()) {
+                item.localSize = QSize(out.width(), out.height());
+            }
+        }
+        inputs.append(std::move(item));
+    }
+
+    for (auto it = outputsCopy.constBegin(); it != outputsCopy.constEnd(); ++it) {
+        if (seenModules.contains(it.key())) {
+            continue;
+        }
+        RunSnapshotBuilder::ModuleSnapshotInput item;
+        item.instanceId = it.key();
+        item.displayName = it.key();
+        item.data = it.value().allData();
+        item.provenance = it.value().coordinateProvenance();
+        if (it.value().isValid()) {
+            item.localSize = QSize(it.value().width(), it.value().height());
+        }
+        inputs.append(std::move(item));
+    }
+
+    const quint64 jobId = m_displayJobId.load(std::memory_order_acquire);
+    return RunSnapshotBuilder::build(m_flowId, jobId, runId, inputs);
 }
 
 QMap<QString, QVariantMap> RunEngine::displayModuleDataSnapshot() const {
@@ -294,6 +385,7 @@ void RunEngine::publishDisplayFrame(const QString& moduleId, const ImageData& im
     frameImage.detach();
 
     DisplayFrame frame;
+    frame.flowId = m_flowId;
     frame.jobId = m_displayJobId.load(std::memory_order_acquire);
     frame.runId = runId; // T2.9：用调用线程快照，不再读 m_runId
     frame.frameId = frameId;
@@ -315,10 +407,12 @@ std::optional<DisplayFrame> RunEngine::snapshotFinalDisplayFrame(const QString& 
     }
 
     DisplayFrame frame;
+    frame.flowId = m_flowId;
     frame.jobId = m_displayJobId.load(std::memory_order_acquire);
     frame.runId = runId;
     frame.viewportId = QStringLiteral("main");
     frame.moduleDataSnapshot = displayModuleDataSnapshot();
+    frame.runSnapshot = buildRunSnapshot(runId);
     {
         QMutexLocker locker(&m_displayFrameMutex);
         const auto it = m_latestDisplayFrames.constFind(frame.viewportId);
@@ -349,6 +443,7 @@ void RunEngine::publishFinalDisplayFrame(std::optional<DisplayFrame> frame) {
         }
         QMutexLocker frameLocker(&m_displayFrameMutex);
         m_latestDisplayFrames.insert(frame->viewportId, *frame);
+        m_latestRunSnapshot = frame->runSnapshot;
     }
     // 即使本轮没有 2D 图像，也发布带身份的快照帧：UI 据此只更新/清除叠加，不改变画面。
     emit displayFrameReady(frame->viewportId, frame->jobId, frame->runId);
@@ -502,7 +597,10 @@ bool RunEngine::buildExecutionOrder(const Project* project, QString& error) {
     m_reentrantModules.clear();
     m_loopRegions.clear();
     m_connections = project ? project->connections() : QList<ModuleConnection>{};
-    if (!project || project->connections().isEmpty()) {
+    const QList<ModuleConnection> flowConns = (project && project->flows().size() > 1)
+                                                  ? project->connectionsInFlow(m_flowId)
+                                                  : (project ? project->connections() : QList<ModuleConnection>{});
+    if (!project || flowConns.isEmpty()) {
         return true;
     }
 
@@ -523,7 +621,7 @@ bool RunEngine::buildExecutionOrder(const Project* project, QString& error) {
     const FlowGraphCatalog catalog{catalogModules};
 
     QString normalizeError;
-    m_connections = FlowGraphAnalyzer::normalizeConnections(catalog, project->connections(), &normalizeError);
+    m_connections = FlowGraphAnalyzer::normalizeConnections(catalog, flowConns, &normalizeError);
     if (!normalizeError.isEmpty()) {
         error = normalizeError;
         return false;

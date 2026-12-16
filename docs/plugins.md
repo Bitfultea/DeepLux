@@ -1,6 +1,6 @@
 # DeepLux 插件手册
 
-本手册覆盖 `src/plugins` 中全部 69 份插件 `metadata.json`，包括平台替代项和可选插件；默认单个平台构建为 66 个插件，构建开关会改变产物数量。参数名称和可编辑范围以各插件的元数据为准；本文补充其在流程中的接入位置、实际使用步骤和结果检查方式。
+本手册覆盖 `src/plugins` 中全部 70 份插件 `metadata.json`，包括平台替代项和可选插件；受目标平台与构建开关（如 `ENABLE_HYMSON3D` / Halcon / 相机 SDK）影响，单次构建的产物数量会随之变化。参数名称和可编辑范围以各插件的元数据为准；本文补充其在流程中的接入位置、实际使用步骤和结果检查方式。
 
 构建应用时会自动将本次构建的插件暂存到构建目录 `plugins/`，开发运行建议使用 `cmake --build build --target run-local`。该路径带有构建期 SHA-256 清单，同名插件以本次构建为准；`~/.deeplux/plugins` 不会被构建脚本修改。相机、PLC、串口和 3D 模块还受操作系统、硬件、SDK、网络和现场权限影响，配置前应确认相应资源可用。
 
@@ -78,7 +78,7 @@ flowchart LR
 - Delay 保留 `affinity=worker`，但 `threadSafe=false`，因此可在后台执行、不会进入并行池；上表只统计已完成并行一致性审计的插件，不含 Delay。
 - 按设计保持 `gui`：MeasurementInput、ShowPoint、SamPredict、全部相机/PLC/串口/TCP 插件（设备与通讯的 QObject/线程亲和性）。
 - 一致性冒烟未通过（需真实数据/工程参数）：SaveImage、3DPreProcessing、ColorRecognition、QRCode、MeasureCircle、MeasureGap、FitPlane、PointSurfaceDistance、N点标定、GapMeasure3D、FreeformSurface、SplitString、VarDefinePlugin、VarSetPlugin、Condition。
-- `DefectDetection`：本构建 `ENABLE_HYMSON3D=OFF`，插件未构建，无法执行一致性冒烟，保持 `gui`。
+- `DefectDetection`：在 2026-11-01 B9 审计构建时因 `ENABLE_HYMSON3D=OFF` 未执行一致性冒烟，目前仍保持 `gui`；后续新增的 `HymsonPlanarDegree` 已在元数据中声明 `execution.affinity=worker`（尚未纳入 2026-11-01 首批 30 个 B9 并行一致性审计基线表，进入并行池前仍需补齐双线程一致性冒烟）。
 - **StrFormatPlugin**（t21 复核移出 worker）：`process()` 在 worker 线程写全局 `GlobalVarManager` 并 `new VarModel`（QObject），GUI 侧 `GlobalVarView` 会读写并 `delete` 这些 QObject，且 `count()/isEmpty()` 为无锁读者——属 UI 绑定未拆分，保持 `gui`，与 QueueIn/QueueOut 按共享状态延后同类。
 - **Matching** 为 design §6.4 的补审项（plan B9 候选清单未列），经一致性冒烟通过后标记 `worker`。
 
@@ -102,7 +102,7 @@ ctest --test-dir build -R test_workerpluginconsistency --output-on-failure
 | [逻辑控制](#逻辑控制9) | 9 | 条件判断、延时、条件分支、循环、并行执行、队列输入、队列输出、停止循环、条件循环 |
 | [系统工具](#系统工具8) | 8 | DataCheck、Folder、SaveData、ShowPoint、SystemTime、TableOutPut、TimeSlice、WriteText |
 | [变量](#变量6) | 6 | 创建字符串、数学运算、分割字符串、字符串格式化、变量定义、变量赋值 |
-| [Hymson 3D](#hymson-3d1) | 1 | DefectDetection |
+| [Hymson 3D](#hymson-3d2) | 2 | DefectDetection、HymsonPlanarDegree |
 
 ## 图像处理（11）
 
@@ -115,10 +115,10 @@ ctest --test-dir build -R test_workerpluginconsistency --output-on-failure
 
 ### `CropImage` - 旋转矩形批量裁剪
 
-- **用途**：按 rectangles 数组参数批量裁剪 1–64 个旋转矩形，用于多区域测量前的 ROI 批量提取。
-- **使用**：接在 `GrabImage` 或预处理节点后；数组元素为 `[cx,cy,半长1,半长2,deg]`（半长为 HALCON Length1/Length2 口径，整边长=2×半长）；数组参数经"高级配置"页编辑，非法编辑会阻止弹窗"确定"。`outputFirstAsImage` 为真时 image 端口输出首个有效裁剪图供下游直接消费，否则透传原图。
-- **关键配置**：rectangles（1–64 旋转矩形，包含式包围盒 floor/ceil）、outputFirstAsImage。元数据：[metadata.json](../src/plugins/image_processing/CropImage/metadata.json)。
-- **检查**：crop_count 与 crop_images Table（index/valid/矩形回显/裁剪框/裁剪子图）；与图像无交集的矩形记 valid=false 不静默丢弃，全部无交集节点失败报错。
+- **用途**：按 `rectangles` 数组参数批量裁剪 0–64 个旋转矩形（支持 2D 图像及 TIFF 等 2.5D 高度图与栅格点云的同步裁剪），用于局部检测或多区域测量前的 ROI 提取与多路扇出。
+- **使用**：接在 `GrabImage` 或预处理节点后；`rectangles` 默认为空，执行时若仍为空会暂停流程并引导用户在主视窗框选；数组元素为 `[cx,cy,半长1,半长2,deg]`（半长为 HALCON Length1/Length2 口径，整边长=2×半长），可在检查器参数区逐项直接编辑（`numberMatrix`）、在主视窗框选添加/调整，或经"高级配置"页批量编辑。支持 `regionSpecs`（为每个区域分配稳定 `id` 与显示 `label`），自动导出动态命名端口 `region:<id>`（单区 `Image2D` 直接接入不同下游分支）以及集合端口 `regions`（`Image2D`, `multiple: true`，可触发引擎 Auto-Map 批量映射），同时将 `region_id` / `region_label` 元数据沿下游透传至 `RunSnapshot` 与全局测量结果表；`mode`（`auto`/`2d`/`3d`）控制 2.5D 栅格点云是否随图像同步裁剪；`outputFirstAsImage` 为真时兼容旧版在 `image` 端口输出首个有效裁剪图（详情见 [多区域与多输入源架构设计](design/unified-multi-region-and-multi-source-architecture.md)）。
+- **关键配置**：`rectangles`（0–64 旋转矩形，包含式包围盒 `floor`/`ceil`）、`regionSpecs`（`id`/`label` 区域规格）、`mode`（`auto`/`2d`/`3d`）、`outputFirstAsImage`。元数据：[metadata.json](../src/plugins/image_processing/CropImage/metadata.json)。
+- **检查**：核验 `crop_mode`、`crop_count`、`crop_images` Table（`index`/`valid`/矩形回显/裁剪框/裁剪子图、`region_id`/`region_label`）、动态端口 `region:<id>` 与 `regions` 列表输出；与图像无交集的矩形记 `valid=false` 不静默丢弃，全部无交集时节点失败报错。
 
 ### `Blob` - 连通域分析
 
@@ -600,19 +600,28 @@ ctest --test-dir build -R test_workerpluginconsistency --output-on-failure
 - **关键配置**：格式模板、输入变量、输出变量。元数据：[metadata.json](../src/plugins/variable/StrFormatPlugin/metadata.json)。
 - **检查**：确认输出字符串无缺失字段、单位错误或非法文件名字符。
 
-## Hymson 3D（1）
+## Hymson 3D（2）
+
+Hymson 3D 分类插件通过 `hymson3d_bridge` 防腐层调用 `external/HymsonVision3D` 子模块算法（默认构建开关 `-DENABLE_HYMSON3D=ON`），集成与扩展指南见 [HymsonVision3D 集成与插件开发指南](hymson3d-integration.md)。
 
 ### `DefectDetection` - 点云缺陷检测
 
-- **状态**：算法目前未启用。`ENABLE_HYMSON3D=OFF` 时会构建不可用的框架插件；插件 CMake 中 `HymsonVision3D_FOUND AND FALSE` 也会禁用 SDK 算法代码。运行会失败并报告 `HymsonVision3D SDK 未启用，缺陷检测不可用`，不会生成缺陷结果。不要把该插件用于产品检测判定。
-- **用途（算法启用并通过验收后）**：基于 HymsonVision3D 的点云特征检测缺陷，适合长边、圆角和高度相关的 3D 缺陷筛选。
-- **输入**：连接 `LoadPointCloud` 或其他可提供点云的 3D 数据源；插件从 `ImageData` carrier 中读取 `point_cloud` 或 `pointCloud`，也接受 `display_data` 中的点云。
-- **成功输出契约（当前运行不可用）**：metadata 声明 `defect_point_cloud`（PointCloud3D）、`has_defects`（Boolean）和 `defect_count`（Integer）。只有 SDK 算法构建并执行成功后，这些值才可能由 Agent 查询；当前运行均在算法前失败。
+- **状态**：当前仓库默认启用 `-DENABLE_HYMSON3D=ON`，在查找到 `HymsonVision3D` SDK 时经 `hymson3d_bridge` 编译并运行缺陷检测算法；若以 `-DENABLE_HYMSON3D=OFF` 构建或本机未找到 SDK，则插件回退为降级模式，运行时报错 `HymsonVision3D SDK 未启用，缺陷检测不可用`。
+- **用途**：基于 HymsonVision3D 的点云特征检测缺陷，适合长边、圆角和高度相关的 3D 缺陷筛选。
+- **输入**：连接 `LoadPointCloud` 或其他可提供点云的 3D 数据源；插件从 `ImageData` carrier 中零拷贝读取点云（或回退读取 `point_cloud` / `pointCloud` / `display_data` 中的点云）。
+- **输出契约**：`image`（Any，透传或输出点云）、`defect_point_cloud`（PointCloud3D）、`has_defects`（Boolean）和 `defect_count`（Integer）。
 - **关键配置**：长边/圆角法线角度、长边/圆角曲率阈值、高度阈值、半径、最小点数、最小缺陷尺寸、调试模式。元数据：[metadata.json](../src/plugins/hymson3d/DefectDetection/metadata.json)。
-- **验收要求**：SDK 集成恢复后，先核对正常/缺陷样本的输出点数和点云位置，再用现场标注集评估检出率、误检率和耗时；本仓库目前没有成功算法 fixture 或现场质量证据。
+- **验收要求**：用于产线检测判定前，需先核对正常/缺陷样本的输出点数和点云位置，并用现场标注集评估检出率、误检率和耗时。
+
+### `HymsonPlanarDegree` - 3D 点云平面度评估
+
+- **用途**：基于 HymsonVision3D（`PlaneDetection`）对 3D 点云拟合基准平面并评估平面度（PV）、最大正/负偏差与 RMS 偏差，同时可输出按点偏差着色的热力图点云用于 3D 视窗直观检查。
+- **使用**：接在 `LoadPointCloud`、`GrabImage`（2.5D TIFF + 栅格点云）或 `CropImage`（`3d`/`auto` 模式）之后；通过 `MeasurementData::pointCloudRef` 零拷贝读取点云，计算结果写入输出端口并通过 `IDisplayPort` 驱动 3D 视窗渲染。
+- **关键配置**：平面度公差阈值（`toleranceThreshold`）、启用 RANSAC 鲁棒拟合（`useRansac`）、RANSAC 内点距离阈值（`ransacDistanceThreshold`）、RANSAC 迭代次数（`ransacIterations`）、输出偏差热力图点云（`colorizeByDeviation`）。元数据：[metadata.json](../src/plugins/hymson3d/PlanarDegree/metadata.json)。
+- **检查**：核验输出 `planar_degree`（PV）、`pass`（合格判定）、`plane`（符合 `Plane3D` 3 点 9 数值契约的拟合平面）、`max_positive_dev`、`max_negative_dev`、`rms_dev`、`point_count` 以及 3D 视窗中的偏差热力图着色效果。
 
 ## 文档维护
 
-- 本文按当前 `metadata.json` 覆盖 69 个插件定义；其中平台替代项或未启用的可选项不会全部出现在单次构建中。新增插件时必须同步增加本手册条目，并描述其上游数据、关键参数、结果和失败条件。
+- 本文按当前 `metadata.json` 覆盖 70 个插件定义；其中平台替代项或未启用的可选项不会全部出现在单次构建中。新增插件时必须同步增加本手册条目，并描述其上游数据、关键参数、结果和失败条件。
 - 修改参数名称、范围、结果键或平台依赖时，应同时更新本手册与对应元数据，避免检查器与文档出现两套说法。
 - 用户级流程示例见 [快速上手](quick-start.md)，运行时边界见 [架构说明](architecture.md)。

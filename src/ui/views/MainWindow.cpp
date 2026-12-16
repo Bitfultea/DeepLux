@@ -13,6 +13,7 @@
 #include "../display/DisplayManager.h"
 #include "../display/ImageRefreshCoalescer.h"
 #include "../panels/DataSourcePanel.h"
+#include "../panels/MeasurementResultsPanel.h"
 #include "../widgets/AgentActionLogWidget.h"
 #include "../widgets/AgentChatPanel.h"
 #include "../widgets/AppIconProvider.h"
@@ -499,6 +500,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), m_displayManager(
                             m_imageCoalescer->setExpectedIdentity(RunEngine::instance().displayJobId(), QString());
                         }
                         clearMeasurementOverlays();
+                        if (job != FlowExecutionService::JobType::Cycle && m_measurementResultsPanel) {
+                            m_measurementResultsPanel->clear();
+                        }
                         break;
                     case FlowExecutionService::State::Paused:
                         // 暂停期间保持“运行中”语义：运行按钮变为“继续”，循环标志不变。
@@ -687,7 +691,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), m_displayManager(
             const std::optional<QRectF> cloudBounds = displayedContent ? displayedContent->cloudBounds() : std::nullopt;
             if (cloudBounds &&
                 (m_fitOverlayAppliedViewportId != viewportId || m_fitOverlayAppliedCloudBounds != cloudBounds)) {
-                updateFitResultOverlay3D(m_latestDisplayFrame.moduleDataSnapshot);
+                updateFitResultOverlay3DFromSnapshot(resolvedLatestRunSnapshot());
             }
         }
     });
@@ -859,6 +863,7 @@ void MainWindow::setupMenuBar() {
     QMenu* fileMenu = menuBar()->addMenu(tr("文件 (&F)"));
     fileMenu->addAction(AppIconProvider::icon(AppIconProvider::Icon::NewFile, 24, QColor("#2563EB")), tr("新建方案"),
                         this, &MainWindow::onNewSolution);
+    fileMenu->addAction(tr("新建工位流程"), this, &MainWindow::onAddProjectFlow);
     fileMenu->addAction(AppIconProvider::icon(AppIconProvider::Icon::List, 24, QColor("#2563EB")), tr("方案列表"), this,
                         &MainWindow::onSolutionList);
     fileMenu->addAction(AppIconProvider::icon(AppIconProvider::Icon::OpenFolder, 24, QColor("#D97706")), tr("打开"),
@@ -927,6 +932,61 @@ void MainWindow::setupMenuBar() {
             toggleFocusMode();
     });
     viewMenu->addAction(m_focusModeAction);
+
+    QMenu* splitMenu = viewMenu->addMenu(tr("视口分屏"));
+    QActionGroup* splitGroup = new QActionGroup(this);
+    splitGroup->setExclusive(true);
+    struct SplitOption {
+        QString label;
+        QString objectName;
+        ViewportLayoutPreset preset;
+    };
+    const SplitOption splitOptions[] = {
+        {tr("单视口 (1)"), QStringLiteral("ViewportLayoutSingleAction"), ViewportLayoutPreset::Single},
+        {tr("双分屏 (2)"), QStringLiteral("ViewportLayoutSplit2Action"), ViewportLayoutPreset::Split2},
+        {tr("四分屏 (4)"), QStringLiteral("ViewportLayoutGrid4Action"), ViewportLayoutPreset::Grid4},
+    };
+    for (int i = 0; i < 3; ++i) {
+        QAction* act = splitMenu->addAction(splitOptions[i].label);
+        act->setObjectName(splitOptions[i].objectName);
+        act->setCheckable(true);
+        act->setChecked(i == 0);
+        splitGroup->addAction(act);
+        m_viewportLayoutActions[i] = act;
+        const ViewportLayoutPreset preset = splitOptions[i].preset;
+        connect(act, &QAction::triggered, this, [this, preset]() {
+            if (m_displayManager) {
+                m_displayManager->setLayoutPreset(preset);
+            }
+            if (Project* project = ProjectManager::instance().currentProject()) {
+                project->setViewportLayout(preset);
+                if (m_displayManager) {
+                    project->setViewportBindings(m_displayManager->allViewportBindings());
+                }
+            }
+        });
+    }
+    m_viewportOverviewAction = viewMenu->addAction(tr("主视口多区域概览"));
+    m_viewportOverviewAction->setObjectName(QStringLiteral("ViewportOverviewModeAction"));
+    m_viewportOverviewAction->setCheckable(true);
+    connect(m_viewportOverviewAction, &QAction::toggled, this, [this](bool overview) {
+        if (!m_displayManager || m_displayManager->allViewports().isEmpty()) {
+            return;
+        }
+        ViewportWidget* primary = m_displayManager->allViewports().first();
+        if (!primary) {
+            return;
+        }
+        ViewportBinding binding = m_displayManager->viewportBinding(primary->viewportId());
+        binding.sourceMode = overview ? ViewportSourceMode::FlowOverview : ViewportSourceMode::FollowSelection;
+        m_displayManager->setViewportBinding(binding);
+        if (Project* project = ProjectManager::instance().currentProject()) {
+            project->setViewportBindings(m_displayManager->allViewportBindings());
+        }
+        if (m_hasDisplayFrame && m_latestDisplayFrame.hasSnapshot()) {
+            updateFitResultOverlay3DFromSnapshot(resolvedLatestRunSnapshot());
+        }
+    });
 
     viewMenu->addSeparator();
     viewMenu->addAction(AppIconProvider::icon(AppIconProvider::Icon::QuickMode, 20, QColor("#D97706")), tr("快捷模式"),
@@ -1270,6 +1330,9 @@ void MainWindow::onProjectOpened(Project* project) {
     if (m_displayManager) {
         clearMeasurementOverlays();
     }
+    if (m_measurementResultsPanel) {
+        m_measurementResultsPanel->clear();
+    }
 
     // 清空参数撤销栈和脏标记
     if (m_paramUndoStack) {
@@ -1303,6 +1366,9 @@ void MainWindow::onProjectOpened(Project* project) {
                 if (FlowNodeItem* node = m_flowCanvas->nodeItem(inst.id))
                     node->setName(toolDisplayName(inst.moduleId, inst.name));
             }
+            if (IModule* module = m_flowModules.value(inst.id, nullptr)) {
+                m_flowCanvas->refreshNodePorts(inst.id, module->inputPorts(), module->outputPorts());
+            }
         }
     }
 
@@ -1310,10 +1376,29 @@ void MainWindow::onProjectOpened(Project* project) {
     if (m_dataSourcePanel) {
         m_dataSourcePanel->refreshFromProject(project);
     }
+    if (m_displayManager) {
+        m_displayManager->applyViewportBindings(project->viewportLayout(), project->viewportBindings());
+        const int presetVal = static_cast<int>(project->viewportLayout());
+        if (m_viewportLayoutActions[0])
+            m_viewportLayoutActions[0]->setChecked(presetVal == 1);
+        if (m_viewportLayoutActions[1])
+            m_viewportLayoutActions[1]->setChecked(presetVal == 2);
+        if (m_viewportLayoutActions[2])
+            m_viewportLayoutActions[2]->setChecked(presetVal == 4);
+        if (m_viewportOverviewAction && !m_displayManager->allViewports().isEmpty()) {
+            const QSignalBlocker blocker(m_viewportOverviewAction);
+            const ViewportBinding primaryBinding =
+                m_displayManager->viewportBinding(m_displayManager->allViewports().first()->viewportId());
+            m_viewportOverviewAction->setChecked(primaryBinding.sourceMode == ViewportSourceMode::FlowOverview);
+        }
+    }
     updateProjectContext(project);
+    refreshFlowSelectorBar();
 
     // 连接 Project 信号
     disconnect(project, nullptr, this, nullptr);
+    connect(project, &Project::flowsChanged, this, &MainWindow::refreshFlowSelectorBar);
+    connect(project, &Project::activeFlowChanged, this, &MainWindow::refreshFlowSelectorBar);
     disconnect(project, nullptr, m_processTreeController, nullptr);
     connect(project, &Project::moduleAdded, m_processTreeController, &ProcessTreeController::onModuleAddedFromProject);
     connect(project, &Project::moduleRemoved, m_processTreeController,
@@ -1339,6 +1424,9 @@ void MainWindow::onProjectOpened(Project* project) {
         }
         if (IModule* module = m_flowModules.value(instance.id, nullptr)) {
             module->setParams(instance.params);
+            if (m_flowCanvas) {
+                m_flowCanvas->refreshNodePorts(instance.id, module->inputPorts(), module->outputPorts());
+            }
         }
         m_modulesNeedSync = true;
         markModuleDirty(instance.id);
@@ -1356,6 +1444,9 @@ void MainWindow::onProjectOpened(Project* project) {
                     }
                 },
                 Qt::QueuedConnection);
+        }
+        if (!m_selectedModuleId.isEmpty()) {
+            refreshInspectorInputSources(m_selectedModuleId);
         }
     });
     connect(project, &Project::nameChanged, this, [this, project]() {
@@ -1377,6 +1468,9 @@ void MainWindow::onProjectOpened(Project* project) {
         for (const ModuleInstance& module : project->modules()) {
             markModuleDirty(module.id);
         }
+        if (!m_selectedModuleId.isEmpty()) {
+            refreshInspectorInputSources(m_selectedModuleId);
+        }
     });
     // P1-fix: 旧信号——按节点对删除（兼容旧代码路径）
     connect(project, &Project::connectionRemoved, this, [this, project](const QString& fromId, const QString& toId) {
@@ -1395,6 +1489,9 @@ void MainWindow::onProjectOpened(Project* project) {
         for (const ModuleInstance& module : project->modules()) {
             markModuleDirty(module.id);
         }
+        if (!m_selectedModuleId.isEmpty()) {
+            refreshInspectorInputSources(m_selectedModuleId);
+        }
     });
     // P1-fix: 新信号——按完整四元组精确删除一条连接
     connect(
@@ -1408,6 +1505,9 @@ void MainWindow::onProjectOpened(Project* project) {
             m_modulesNeedSync = true;
             for (const ModuleInstance& module : project->modules()) {
                 markModuleDirty(module.id);
+            }
+            if (!m_selectedModuleId.isEmpty()) {
+                refreshInspectorInputSources(m_selectedModuleId);
             }
         });
     // B3/P0-1：Project::applyStructureTransaction 只发 structureChanged(origin)，
@@ -1449,9 +1549,18 @@ void MainWindow::onProjectClosed() {
     if (m_displayManager) {
         clearMeasurementOverlays();
     }
+    if (m_measurementResultsPanel) {
+        m_measurementResultsPanel->clear();
+    }
 
     // P0: 先清空检查器，防止悬空模块指针
     m_selectedModuleId.clear();
+    m_selectedRegionId.clear();
+    m_flowCanvasExpanded = false;
+    if (m_flowCanvas) {
+        m_flowCanvas->setCanvasExpanded(false);
+    }
+    syncFlowCanvasModeLayout();
     m_activeMeasurementInputId.clear();
     m_pendingMeasurementInputId.clear();
     m_pendingMeasurementViewportId.clear();
@@ -1476,6 +1585,7 @@ void MainWindow::onProjectClosed() {
     if (m_dataSourcePanel) {
         m_dataSourcePanel->refreshFromProject(nullptr);
     }
+    refreshFlowSelectorBar();
     updateProjectContext(nullptr);
 }
 
@@ -1554,6 +1664,44 @@ void MainWindow::updateRunStateChip() {
         m_runStateDot->setStyleSheet(QStringLiteral("background-color: %1; border-radius: 4px;").arg(dotColor));
     }
     m_runStateText->setText(text);
+}
+
+void MainWindow::refreshFlowSelectorBar() {
+    if (!m_flowSelectorBar || !m_flowSelectorCombo) {
+        return;
+    }
+    Project* project = ProjectManager::instance().currentProject();
+    if (!project || project->flows().size() <= 1) {
+        m_flowSelectorBar->setVisible(false);
+        return;
+    }
+    const QSignalBlocker blocker(m_flowSelectorCombo);
+    m_flowSelectorCombo->clear();
+    int activeIdx = 0;
+    const QList<ProjectFlow> flows = project->flows();
+    for (int i = 0; i < flows.size(); ++i) {
+        const QString label = flows[i].name.isEmpty() ? flows[i].id : flows[i].name;
+        m_flowSelectorCombo->addItem(label, flows[i].id);
+        if (flows[i].id == project->activeFlowId()) {
+            activeIdx = i;
+        }
+    }
+    m_flowSelectorCombo->setCurrentIndex(activeIdx);
+    m_flowSelectorBar->setVisible(true);
+}
+
+void MainWindow::onAddProjectFlow() {
+    Project* project = ProjectManager::instance().currentProject();
+    if (!project) {
+        return;
+    }
+    const int nextNum = qMax(2, project->flows().size() + 1);
+    const QString id = QStringLiteral("flow_%1").arg(nextNum);
+    const QString name = tr("工位 %1").arg(nextNum);
+    if (project->addFlow(id, name)) {
+        project->setActiveFlowId(id);
+        refreshFlowSelectorBar();
+    }
 }
 
 void MainWindow::refreshLogTabIcons() {
@@ -1684,6 +1832,9 @@ void MainWindow::applyTheme() {
     // 检查器面板主题
     if (m_inspectorPanel) {
         m_inspectorPanel->applyTheme(m_isDarkTheme);
+    }
+    if (m_measurementResultsPanel) {
+        m_measurementResultsPanel->applyTheme(m_isDarkTheme);
     }
 
     // 更新 Terminal 主题颜色
@@ -2171,18 +2322,41 @@ void MainWindow::updateToolPanelResponsiveVisibility() {
     }
 }
 
+void MainWindow::syncFlowCanvasModeLayout() {
+    QWidget* processPanel = findChild<QWidget*>(QStringLiteral("ProcessPanelWidget"));
+    QWidget* imageDisplay = findChild<QWidget*>(QStringLiteral("ImageDisplayWidget"));
+    if (!processPanel || !m_processTabWidget) {
+        return;
+    }
+    const LayoutMetrics metrics = ThemeManager::layoutMetrics();
+    const bool canvasActive = (m_processTabWidget->currentWidget() == m_flowCanvas);
+    if (!canvasActive) {
+        m_flowCanvasExpanded = false;
+        if (m_flowCanvas) {
+            m_flowCanvas->setCanvasExpanded(false);
+        }
+        processPanel->setMaximumWidth(metrics.flowPanelWidth + 40);
+        if (imageDisplay) {
+            imageDisplay->setMinimumWidth(520);
+        }
+    } else {
+        processPanel->setMaximumWidth(QWIDGETSIZE_MAX);
+        if (imageDisplay) {
+            imageDisplay->setMinimumWidth(m_flowCanvasExpanded ? 260 : 520);
+        }
+    }
+    adaptInspectorLayout();
+}
+
 void MainWindow::adaptInspectorLayout() {
     if (!m_inspectorPanel) {
         return;
     }
 
     const int windowWidth = width();
-    const int minMainView = 520; // 主视图最小宽度
+    const bool canvasActive = m_processTabWidget && (m_processTabWidget->currentWidget() == m_flowCanvas);
+    const int minMainView = (canvasActive && m_flowCanvasExpanded) ? 260 : 520; // 主视图最小宽度
     const LayoutMetrics metrics = ThemeManager::layoutMetrics();
-
-    if (m_inspectorClosed || m_inspectorPanel->userOverrideMode()) {
-        return;
-    }
 
     // 计算左侧工具面板 + 流程面板的宽度
     int leftWidth = 0;
@@ -2195,14 +2369,22 @@ void MainWindow::adaptInspectorLayout() {
     }
 
     // 窗口宽度 < 1200px：保留足够宽度完整显示 220px 流程节点。
+    // 切换到画布且宽屏或用户点击“展开画布”时，释放宽度让节点连线有充足编辑空间。
     int flowPanelWidth = 0;
     if (m_rightTopSplitter && m_rightTopSplitter->count() >= 1) {
         flowPanelWidth = m_rightTopSplitter->sizes().value(0, 300);
     }
-    const int desiredFlowWidth = (windowWidth < 1200) ? 260 : metrics.flowPanelWidth;
+    const int handleW = metrics.splitterHandleWidth * 3;
+    int desiredFlowWidth = (windowWidth < 1200) ? 260 : metrics.flowPanelWidth;
+    if (canvasActive && m_flowCanvasExpanded) {
+        desiredFlowWidth = qMax(metrics.flowPanelWidth + 120, (windowWidth - leftWidth - handleW) * 55 / 100);
+    } else if (canvasActive && windowWidth >= 1400) {
+        desiredFlowWidth = 460;
+    }
     QWidget* procPanel = findChild<QWidget*>("ProcessPanelWidget");
     if (procPanel) {
-        procPanel->setMinimumWidth(desiredFlowWidth);
+        const int minFlow = (windowWidth < 1200) ? 260 : metrics.flowPanelWidth;
+        procPanel->setMinimumWidth(minFlow);
     }
     if (m_rightTopSplitter && m_rightTopSplitter->count() >= 3 && flowPanelWidth != desiredFlowWidth) {
         QList<int> sizes = m_rightTopSplitter->sizes();
@@ -2216,8 +2398,11 @@ void MainWindow::adaptInspectorLayout() {
         flowPanelWidth = desiredFlowWidth;
     }
 
+    if (m_inspectorClosed || m_inspectorPanel->userOverrideMode()) {
+        return;
+    }
+
     // 可用宽度 = 窗口宽度 - 左侧 - 流程面板 - splitter handle 宽度
-    const int handleW = metrics.splitterHandleWidth * 3;
     const int available = windowWidth - leftWidth - flowPanelWidth - handleW;
 
     ModuleInspectorPanel::LayoutMode newMode = m_inspectorPanel->layoutMode();

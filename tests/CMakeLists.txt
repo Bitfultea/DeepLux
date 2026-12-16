@@ -144,6 +144,9 @@ set(TEST_SOURCES
     test_remainingplugins.cpp
     test_finalplugins.cpp
     test_hymson3d_plugins.cpp
+    test_runsnapshot.cpp
+    test_multiregion_viewport.cpp
+    test_multiflow_automap.cpp
 )
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -501,6 +504,9 @@ foreach(TEST_FILE ${TEST_SOURCES})
                 endif()
             endforeach()
         endif()
+    endif()
+    if(TEST_NAME STREQUAL "test_multiregion_viewport" OR TEST_NAME STREQUAL "test_multiflow_automap")
+        target_link_libraries(${TEST_NAME} PRIVATE CropImagePlugin)
     endif()
     if(TEST_NAME STREQUAL "test_plugincontracts")
         foreach(_plugin_entry IN LISTS DEEPLUX_PLUGIN_TARGET_ENTRIES)
@@ -968,7 +974,9 @@ foreach(TEST_FILE ${TEST_SOURCES})
         test_knowledgebasedialog
         test_mainwindow
         test_moduleinspectorpanel
+        test_multiregion_viewport
         test_propertypanel
+        test_runsnapshot
         test_samannotatordialog
     )
     if((TEST_NAME STREQUAL "test_mainwindow" OR TEST_NAME STREQUAL "test_agent_viewport_snapshot_handoff") AND

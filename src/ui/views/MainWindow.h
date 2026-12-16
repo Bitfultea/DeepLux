@@ -69,6 +69,7 @@ class AgentSettingsDialog;
 class KnowledgeBaseDialog;
 class GlobalVarView;
 class ToolBox;
+class MeasurementResultsPanel;
 
 class IModule;
 struct PointCloudData;
@@ -277,11 +278,15 @@ protected:
     AgentActionLogWidget* m_agentActionLogWidget = nullptr;
     QPointer<AgentChatPanel> m_agentChatPanel;
     int m_agentChatTabIndex = -1;
+    QPointer<MeasurementResultsPanel> m_measurementResultsPanel;
+    int m_measurementResultsTabIndex = -1;
 
     // 顶部工程上下文与状态栏
     QLabel* m_userLabel = nullptr;
     QLabel* m_projectLabel = nullptr;
     QWidget* m_processTabContent = nullptr;
+    QWidget* m_flowSelectorBar = nullptr;
+    QComboBox* m_flowSelectorCombo = nullptr;
     QLabel* m_runStatusLabel = nullptr;
     QLabel* m_cameraStatusLabel = nullptr;
     QLabel* m_agentTokenLabel = nullptr; // §3.7 Agent token 用量
@@ -369,8 +374,11 @@ protected:
     ViewportWidget* viewportShowingModuleOutput(const QString& upstreamId) const;
     ViewportWidget* pickableViewportForCrop(QString* reason) const;
     bool cropPickValid() const;
-    // 拟合模块（Plane3D 输出）驱动的 3D 叠加：只消费当前 DisplayFrame 的模块快照。
+    // 拟合模块（Plane3D 输出）驱动的 3D 叠加：通过 RunSnapshot::sceneItems 统一消费。
     void updateFitResultOverlay3D(const QMap<QString, QVariantMap>& snapshot);
+    void updateFitResultOverlay3DFromSnapshot(const RunSnapshot& snapshot);
+    RunSnapshot buildFallbackRunSnapshot(const Project* project, const QMap<QString, QVariantMap>& rawSnapshot) const;
+    RunSnapshot resolvedLatestRunSnapshot() const;
     void clearMeasurementOverlays();
 
     // 统一选择入口 — 同步流程树、画布和检查器
@@ -483,6 +491,8 @@ protected:
     QAction* m_viewProcessPanelAction = nullptr;
     QAction* m_viewBottomPanelAction = nullptr;
     QAction* m_focusModeAction = nullptr;
+    QAction* m_viewportLayoutActions[3] = {};
+    QAction* m_viewportOverviewAction = nullptr;
 
     // Agent 菜单动作
     QAction* m_agentPermissionAction = nullptr;
@@ -544,6 +554,14 @@ protected:
     // 上一次写进色点的颜色，用来避免每次刷新都重设样式（会触发子树 repolish）
     QString m_runStateDotColor;
     void updateRunStateChip();
+    void refreshFlowSelectorBar();
+    void onAddProjectFlow();
+    void syncFlowCanvasModeLayout();
+    void refreshInspectorInputSources(const QString& instanceId);
+    void onInspectorInputSourceChanged(const QString& instanceId, const QString& toPortId, const QString& fromModuleId,
+                                       const QString& fromPortId);
+    bool m_flowCanvasExpanded = false;
+    QString m_selectedRegionId;
 
     // ===== 阶段 5: 参数编辑撤销栈 =====
     // 仅服务手动 UI 编辑的撤销栈（不合并 Agent 自己的撤销栈）

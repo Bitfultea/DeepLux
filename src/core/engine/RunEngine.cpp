@@ -71,6 +71,16 @@ RunEngine& RunEngine::instance() {
     return instance;
 }
 
+std::unique_ptr<RunEngine> RunEngine::createInstance(const QString& flowId) {
+    std::unique_ptr<RunEngine> engine(new RunEngine());
+    engine->setFlowId(flowId);
+    return engine;
+}
+
+void RunEngine::setFlowId(const QString& flowId) {
+    m_flowId = flowId.isEmpty() ? QStringLiteral("main") : flowId;
+}
+
 bool RunEngine::loadedProjectMatches(const Project* project) const {
     if (!project)
         return false;
