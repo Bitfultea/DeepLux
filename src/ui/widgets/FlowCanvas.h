@@ -90,6 +90,8 @@ public:
     bool isCanvasExpanded() const {
         return m_canvasExpanded;
     }
+    // 弹出独立窗口（Phase 4）：浮动工具条按钮文案随状态切换（独立窗口 ⇄ 归位）。
+    void setPopOutActive(bool active);
 
     // 端口兼容性检查
     static bool portsCompatible(const PortSpec& fromPort, const PortSpec& toPort);
@@ -113,6 +115,8 @@ signals:
     void editRejected(const QString& reason);
     void pluginDropRequested(const QString& pluginId, const QPointF& scenePosition);
     void expandToggled(bool expanded);
+    // 点击「独立窗口/归位」按钮：MainWindow 负责 reparent 到 DetachableHostWindow 或归位。
+    void popOutClicked();
 
 protected:
     void dragEnterEvent(QDragEnterEvent* event) override;
@@ -161,6 +165,7 @@ public:
     QWidget* m_overlayToolbar = nullptr;
     QToolButton* m_fitViewBtn = nullptr;
     QToolButton* m_expandBtn = nullptr;
+    QToolButton* m_popOutBtn = nullptr;
     bool m_canvasExpanded = false;
     bool m_isDarkTheme = false;
 };

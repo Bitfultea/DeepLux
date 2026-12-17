@@ -16,6 +16,7 @@ set(UI_SOURCES
     views/SplashScreen.cpp
     viewmodels/MainViewModel.cpp
     widgets/HImageWidget.cpp
+    widgets/DetachableHostWindow.cpp
     widgets/FlowCanvas.cpp
     widgets/PropertyPanel.cpp
     widgets/TerminalWidget.cpp

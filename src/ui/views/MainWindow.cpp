@@ -17,6 +17,7 @@
 #include "../widgets/AgentActionLogWidget.h"
 #include "../widgets/AgentChatPanel.h"
 #include "../widgets/AppIconProvider.h"
+#include "../widgets/DetachableHostWindow.h"
 #include "../widgets/FlowCanvas.h"
 #include "../widgets/HImageWidget.h"
 #include "../widgets/LogCountBadge.h"
@@ -659,8 +660,28 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), m_displayManager(
 
     // Connect viewport creating to forward picking signals
     connect(m_displayManager, &DisplayManager::viewportCreated, this, &MainWindow::onViewportCreated);
+    // 来源绑定（Phase 2）：任何绑定变更驱动菜单勾选态与视口按钮标签同步。
+    connect(m_displayManager, &DisplayManager::viewportBindingChanged, this, &MainWindow::syncViewportBindingUi);
+    // 临时单格放大（Phase 3）：solo 状态回填到各视口的放大按钮。
+    connect(m_displayManager, &DisplayManager::soloViewportChanged, this, [this](const QString& soloId) {
+        for (ViewportWidget* viewport : m_displayManager->allViewports()) {
+            if (viewport) {
+                viewport->setSoloButtonChecked(!soloId.isEmpty() && viewport->viewportId() == soloId);
+            }
+        }
+    });
+    // 弹出占位卡片的「点击归位」（Phase 4）。
+    connect(m_displayManager, &DisplayManager::placeholderReattachClicked, this, &MainWindow::reattachPoppedViewport);
     // 关掉显示着点云的视口后，渲染模式菜单不能停留在「仍然可用」的状态。
     connect(m_displayManager, &DisplayManager::viewportDestroyed, this, &MainWindow::updateRenderModeComboForViewports);
+    // 视口被销毁（如弹出窗口内点关闭按钮）：清理对应宿主窗口与追踪表，避免空壳残留或脏归属。
+    connect(m_displayManager, &DisplayManager::viewportDestroyed, this, [this](const QString& viewportId) {
+        m_viewportSourceModules.remove(viewportId);
+        m_fitOverlayAppliedByViewport.remove(viewportId);
+        if (DetachableHostWindow* host = m_detachHosts.take(viewportId)) {
+            host->deleteLater();
+        }
+    });
     for (ViewportWidget* viewport : m_displayManager->allViewports()) {
         onViewportCreated(viewport->viewportId(), viewport);
     }
@@ -671,6 +692,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), m_displayManager(
         const QString moduleId = !m_displayRequestModuleId.isEmpty() ? m_displayRequestModuleId : m_displayingModuleId;
         if (!moduleId.isEmpty()) {
             m_moduleViewportIds.insert(moduleId, viewportId);
+            // 反向归属（Phase 1）：叠加资格判定按视口查来源模块。
+            m_viewportSourceModules.insert(viewportId, moduleId);
             for (ViewportWidget* viewport : m_displayManager->allViewports()) {
                 if (viewport && viewport->viewportId() == viewportId) {
                     m_moduleViewportImages.insert(moduleId, {viewportId, viewport->currentImage().cacheKey()});
@@ -689,8 +712,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), m_displayManager(
             ViewportWidget* displayed = m_displayManager->viewport(viewportId);
             Viewport3DContent* displayedContent = displayed ? displayed->viewport3D() : nullptr;
             const std::optional<QRectF> cloudBounds = displayedContent ? displayedContent->cloudBounds() : std::nullopt;
-            if (cloudBounds &&
-                (m_fitOverlayAppliedViewportId != viewportId || m_fitOverlayAppliedCloudBounds != cloudBounds)) {
+            if (cloudBounds && m_fitOverlayAppliedByViewport.value(viewportId) != cloudBounds) {
                 updateFitResultOverlay3DFromSnapshot(resolvedLatestRunSnapshot());
             }
         }
@@ -706,6 +728,9 @@ MainWindow::~MainWindow() {
     RunEngine::instance().setInteractiveInputPauseEnabled(false);
     m_pendingUserInputPauseModuleId.clear();
     m_pendingStepAfterUserInput = false;
+    // 弹出独立窗口（Phase 4）：析构路径同样先归位——宿主窗口若先于 DisplayManager
+    // 销毁，m_viewports 会留下悬空指针（qDeleteAll 二次释放）；必须在成员仍有效时归还。
+    restoreAllDetachedContent();
     // QWidget 基类会在成员析构之后才清理子视口；必须先在成员仍有效时退出框选。
     endCropRegionPick();
     // 子对象析构顺序可能先释放 DisplayManager，再由 QUndoStack::clear 发 indexChanged；
@@ -944,9 +969,10 @@ void MainWindow::setupMenuBar() {
     const SplitOption splitOptions[] = {
         {tr("单视口 (1)"), QStringLiteral("ViewportLayoutSingleAction"), ViewportLayoutPreset::Single},
         {tr("双分屏 (2)"), QStringLiteral("ViewportLayoutSplit2Action"), ViewportLayoutPreset::Split2},
+        {tr("三分屏 (3)"), QStringLiteral("ViewportLayoutSplit3Action"), ViewportLayoutPreset::Split3},
         {tr("四分屏 (4)"), QStringLiteral("ViewportLayoutGrid4Action"), ViewportLayoutPreset::Grid4},
     };
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         QAction* act = splitMenu->addAction(splitOptions[i].label);
         act->setObjectName(splitOptions[i].objectName);
         act->setCheckable(true);
@@ -1327,6 +1353,7 @@ void MainWindow::onProjectOpened(Project* project) {
     RunEngine::instance().clearLatestDisplayFrames();
     m_hasDisplayFrame = false;
     m_latestDisplayFrame = DisplayFrame();
+    m_viewportSourceModules.clear();
     if (m_displayManager) {
         clearMeasurementOverlays();
     }
@@ -1378,13 +1405,16 @@ void MainWindow::onProjectOpened(Project* project) {
     }
     if (m_displayManager) {
         m_displayManager->applyViewportBindings(project->viewportLayout(), project->viewportBindings());
+        // 与 splitOptions 顺序一致：Single=1 / Split2=2 / Split3=3 / Grid4=4。
         const int presetVal = static_cast<int>(project->viewportLayout());
         if (m_viewportLayoutActions[0])
             m_viewportLayoutActions[0]->setChecked(presetVal == 1);
         if (m_viewportLayoutActions[1])
             m_viewportLayoutActions[1]->setChecked(presetVal == 2);
         if (m_viewportLayoutActions[2])
-            m_viewportLayoutActions[2]->setChecked(presetVal == 4);
+            m_viewportLayoutActions[2]->setChecked(presetVal == 3);
+        if (m_viewportLayoutActions[3])
+            m_viewportLayoutActions[3]->setChecked(presetVal == 4);
         if (m_viewportOverviewAction && !m_displayManager->allViewports().isEmpty()) {
             const QSignalBlocker blocker(m_viewportOverviewAction);
             const ViewportBinding primaryBinding =
@@ -1546,6 +1576,7 @@ void MainWindow::onProjectClosed() {
     RunEngine::instance().clearLatestDisplayFrames();
     m_hasDisplayFrame = false;
     m_latestDisplayFrame = DisplayFrame();
+    m_viewportSourceModules.clear();
     if (m_displayManager) {
         clearMeasurementOverlays();
     }
@@ -2488,6 +2519,10 @@ void MainWindow::adaptInspectorLayout() {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
+    // 弹出独立窗口（Phase 4）：关闭请求一进来就把所有弹出内容归位、宿主窗口销毁，
+    // 避免关闭窗口路径上遗留悬空顶层窗口；即使后续因运行中/未保存被忽略，
+    // 内容也已安全回到主窗口网格。
+    restoreAllDetachedContent();
     FlowExecutionService& service = FlowExecutionService::instance();
     // 后台执行（设计 §5.3 #7 / §8.1）：以 Service 状态判断是否有 job——Cycle 两轮之间
     // 引擎可能已 Idle，但 Service 仍 Running。有 job 时只请求停止并忽略本次关闭，
@@ -3147,6 +3182,16 @@ void MainWindow::updateAgentPermissionDisplay() {
     }
 
     qDebug() << "Agent permission display:" << text;
+}
+
+void MainWindow::keyPressEvent(QKeyEvent* event) {
+    // Esc：优先退出临时单格放大（Phase 3 solo 态）；其余情况透传基类。
+    if (event->key() == Qt::Key_Escape && m_displayManager && !m_displayManager->soloViewportId().isEmpty()) {
+        m_displayManager->toggleSoloViewport(m_displayManager->soloViewportId());
+        event->accept();
+        return;
+    }
+    QMainWindow::keyPressEvent(event);
 }
 
 } // namespace DeepLux

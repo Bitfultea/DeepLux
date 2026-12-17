@@ -163,8 +163,17 @@ FlowCanvas::FlowCanvas(QWidget* parent) : QGraphicsView(parent), m_scene(new QGr
         emit expandToggled(checked);
     });
 
+    // 弹出独立窗口（Phase 4）：与「适应」「展开画布」并列；文案随弹出状态切换。
+    m_popOutBtn = new QToolButton(m_overlayToolbar);
+    m_popOutBtn->setObjectName(QStringLiteral("FlowCanvasPopOutBtn"));
+    m_popOutBtn->setText(tr("独立窗口"));
+    m_popOutBtn->setToolTip(tr("把流程画布弹出为独立窗口（可拖到副显示器）"));
+    m_popOutBtn->setAutoRaise(true);
+    connect(m_popOutBtn, &QToolButton::clicked, this, &FlowCanvas::popOutClicked);
+
     tbLayout->addWidget(m_fitViewBtn);
     tbLayout->addWidget(m_expandBtn);
+    tbLayout->addWidget(m_popOutBtn);
     m_overlayToolbar->adjustSize();
     applyTheme(isDark);
     repositionOverlayToolbar();
@@ -244,6 +253,14 @@ void FlowCanvas::setCanvasExpanded(bool expanded) {
         m_expandBtn->setChecked(expanded);
         m_expandBtn->setText(expanded ? tr("收起画布") : tr("展开画布"));
     }
+}
+
+void FlowCanvas::setPopOutActive(bool active) {
+    if (!m_popOutBtn) {
+        return;
+    }
+    m_popOutBtn->setText(active ? tr("归位") : tr("独立窗口"));
+    m_popOutBtn->setToolTip(active ? tr("把流程画布归位回主窗口") : tr("把流程画布弹出为独立窗口（可拖到副显示器）"));
 }
 
 void FlowCanvas::resizeEvent(QResizeEvent* event) {

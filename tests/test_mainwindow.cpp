@@ -911,6 +911,7 @@ private slots:
     void testDelayedDualDisplaySignalsAfterRender();
     void testFitOverlayRefreshesWhenSameViewportCloudBoundsChange();
     void testFitOverlayRejectsAmbiguousMultiViewportTarget();
+    void testViewportSourceButtonPinsRegionAndRestoresOnReopen();
     void testFloatingInspectorDoesNotOutliveMainWindow();
     void testLogDockTopCornersStayContinuousAroundTabs();
     void testPluginConfigDialogRestylesLegacyDarkPlugin();
@@ -10253,6 +10254,121 @@ void TestMainWindow::testFitOverlayRejectsAmbiguousMultiViewportTarget() {
     window.updateFitResultOverlay3DForTest(snapshot);
     QVERIFY2(first->viewport3D()->measurementFaces3D().size() == 1,
              "unique 3D viewport must still receive the fit face");
+}
+
+// Phase 2 验收：2 分屏下通过视口来源按钮把第 2 块视口固定到 CropImage 的裁剪区域；
+// 绑定写入 DisplayManager 与工程并刷新按钮标签；保存重开 .dproj 后分屏数与固定绑定完整恢复。
+void TestMainWindow::testViewportSourceButtonPinsRegionAndRestoresOnReopen() {
+    qRegisterMetaType<ViewportBinding>();
+    MainWindow window;
+    window.show();
+    QCoreApplication::processEvents();
+    Project* project = ProjectManager::instance().newProject();
+    QVERIFY(project);
+    ModuleInstance crop;
+    crop.id = QStringLiteral("crop_src");
+    crop.moduleId = QStringLiteral("CropImage");
+    crop.name = QStringLiteral("裁剪");
+    crop.params = QJsonObject{
+        {QStringLiteral("regionSpecs"), QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("rect_0")},
+                                                               {QStringLiteral("label"), QStringLiteral("左基准区")}},
+                                                   QJsonObject{{QStringLiteral("id"), QStringLiteral("rect_1")},
+                                                               {QStringLiteral("label"), QStringLiteral("右台阶区")}}}},
+        {QStringLiteral("rectangles"), QJsonArray{QJsonArray{10, 10, 20, 15, 0}, QJsonArray{80, 40, 30, 20, 0}}},
+    };
+    project->addModule(crop);
+    ModuleInstance fit;
+    fit.id = QStringLiteral("fit_b");
+    fit.moduleId = QStringLiteral("FitPlane");
+    fit.name = QStringLiteral("拟合平面B");
+    project->addModule(fit);
+    QTRY_VERIFY_WITH_TIMEOUT(project->layoutInitialized(), 1000);
+
+    // 走真实菜单路径切到双分屏（持久化布局 + 默认绑定），viewport_2 创建时来源菜单已含新模块。
+    QAction* split2Action = window.findChild<QAction*>(QStringLiteral("ViewportLayoutSplit2Action"));
+    QVERIFY(split2Action);
+    split2Action->trigger();
+    QCoreApplication::processEvents();
+    auto* displayManager = window.findChild<DisplayManager*>();
+    QVERIFY(displayManager);
+    QCOMPARE(displayManager->viewportOrder().size(), 2);
+    const QString secondId = displayManager->viewportOrder().at(1);
+
+    // 来源按钮存在（objectName 规范化）且菜单动态生成模块与区域条目。
+    QToolButton* sourceButton = window.findChild<QToolButton*>(QStringLiteral("ViewportSourceButton_") + secondId);
+    QVERIFY(sourceButton);
+    QMenu* sourceMenu = sourceButton->menu();
+    QVERIFY(sourceMenu);
+    const std::function<QAction*(QMenu*, const QString&)> findPinAction = [&](QMenu* menu,
+                                                                              const QString& data) -> QAction* {
+        for (QAction* action : menu->actions()) {
+            if (action->data().toString() == data) {
+                return action;
+            }
+            if (QMenu* subMenu = action->menu()) {
+                if (QAction* found = findPinAction(subMenu, data)) {
+                    return found;
+                }
+            }
+        }
+        return nullptr;
+    };
+    QAction* pinRect1 = findPinAction(sourceMenu, QStringLiteral("pin:crop_src:rect_1"));
+    QVERIFY(pinRect1);
+    QCOMPARE(pinRect1->text(), QStringLiteral("右台阶区"));
+    QVERIFY(findPinAction(sourceMenu, QStringLiteral("pin:crop_src:"))); // 模块整体
+    QVERIFY(findPinAction(sourceMenu, QStringLiteral("pin:fit_b:")));    // 无区域模块直项
+
+    // 固定到 crop_src:rect_1：信号 → DisplayManager → 工程持久化 → 按钮标签。
+    // （自定义结构体参数不走 QSignalSpy 的 QVariant 转换，用 lambda 直接捕获。）
+    ViewportWidget* secondViewport = displayManager->viewport(secondId);
+    QVERIFY(secondViewport);
+    int bindingRequests = 0;
+    ViewportBinding emitted;
+    QString emittedViewportId;
+    const QMetaObject::Connection captureConn = connect(
+        secondViewport, &ViewportWidget::bindingRequested, &window,
+        [&bindingRequests, &emitted, &emittedViewportId](const QString& viewportId, const ViewportBinding& binding) {
+            ++bindingRequests;
+            emittedViewportId = viewportId;
+            emitted = binding;
+        });
+    pinRect1->trigger();
+    QCOMPARE(bindingRequests, 1);
+    QCOMPARE(emittedViewportId, secondId);
+    QCOMPARE(emitted.sourceMode, ViewportSourceMode::PinnedNode);
+    QCOMPARE(emitted.pinnedNodeId, QStringLiteral("crop_src"));
+    QCOMPARE(emitted.pinnedRegionId, QStringLiteral("rect_1"));
+    QCOMPARE(displayManager->viewportBinding(secondId).sourceMode, ViewportSourceMode::PinnedNode);
+    QCOMPARE(displayManager->viewportBinding(secondId).pinnedRegionId, QStringLiteral("rect_1"));
+    bool persisted = false;
+    for (const ViewportBinding& binding : project->viewportBindings()) {
+        if (binding.viewportId == secondId) {
+            persisted = binding.sourceMode == ViewportSourceMode::PinnedNode &&
+                        binding.pinnedNodeId == QLatin1String("crop_src") &&
+                        binding.pinnedRegionId == QLatin1String("rect_1");
+        }
+    }
+    QVERIFY2(persisted, "binding must be persisted into the project");
+    QCOMPARE(sourceButton->text(), QStringLiteral("裁剪 · 右台阶区"));
+
+    // 保存并重开 .dproj：分屏数与各视口固定绑定完整恢复，按钮标签刷新。
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("viewport-source.dproj"));
+    QVERIFY(project->save(path));
+    ProjectManager::instance().closeProject();
+    QCoreApplication::processEvents();
+    Project* reopened = ProjectManager::instance().openProject(path);
+    QVERIFY(reopened);
+    QCoreApplication::processEvents();
+    QCOMPARE(displayManager->layoutPreset(), ViewportLayoutPreset::Split2);
+    QCOMPARE(displayManager->viewportBinding(secondId).sourceMode, ViewportSourceMode::PinnedNode);
+    QCOMPARE(displayManager->viewportBinding(secondId).pinnedNodeId, QStringLiteral("crop_src"));
+    QCOMPARE(displayManager->viewportBinding(secondId).pinnedRegionId, QStringLiteral("rect_1"));
+    QToolButton* restoredButton = window.findChild<QToolButton*>(QStringLiteral("ViewportSourceButton_") + secondId);
+    QVERIFY(restoredButton);
+    QCOMPARE(restoredButton->text(), QStringLiteral("裁剪 · 右台阶区"));
 }
 
 void TestMainWindow::testFloatingInspectorDoesNotOutliveMainWindow() {

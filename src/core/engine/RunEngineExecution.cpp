@@ -1362,10 +1362,14 @@ void RunEngine::executeModule(const QString& moduleName, ImageData& pipelineData
             m_lastOutputModuleName = moduleName;
             m_moduleOutputs[moduleName] = output;
         }
+        // 多视口绑定路由（Phase 1）：按 moduleId / region:* 端口记录可展示媒体（受捕获开关门控），
+        // UI 轮末按视口绑定取用；主显示流仍只由显式显示节点驱动。
+        recordDisplayMedia(moduleName, output, portOutputs, static_cast<quint64>(execCtx.frameId), execRunId);
         // 只让显式显示节点刷新主视图；延时同帧携带到 UI 的 latest-wins coalescer。
         if (auto* displayPort = dynamic_cast<IDisplayPort*>(module)) {
             const int delayMs = qMax(0, displayPort->getDisplayData().metadata().value("delay").toInt());
-            publishDisplayFrame(moduleName, output, static_cast<quint64>(execCtx.frameId), execRunId, delayMs);
+            publishDisplayFrame(moduleName, output, static_cast<quint64>(execCtx.frameId), execRunId, delayMs,
+                                displayPort->preferredViewport());
         }
     } else {
         {

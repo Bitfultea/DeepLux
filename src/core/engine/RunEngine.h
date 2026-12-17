@@ -380,6 +380,11 @@ public:
     // 每视口最新帧槽位（只保留最新一帧；读出的帧是深拷贝后的不可变快照）。
     DisplayFrame latestDisplayFrame(const QString& viewportId = QStringLiteral("main")) const;
     void clearLatestDisplayFrames();
+    // 多视口绑定路由（Phase 1）：本轮按 moduleId / "moduleId::regionId" 索引的可展示媒体表。
+    // 返回互斥锁保护下的拷贝；条目携带身份戳，UI 渲染前须校验 (jobId, runId)。
+    QMap<QString, DisplayMediaEntry> latestDisplayMedia() const;
+    /// 媒体表键：regionId 为空时为 moduleId，否则为 "moduleId::regionId"。
+    static QString displayMediaKey(const QString& moduleId, const QString& regionId = QString());
     RunSnapshot latestRunSnapshot() const;
     RunSnapshot buildRunSnapshot(const QString& runId = QString()) const;
 
@@ -508,11 +513,18 @@ private:
     void clearBreakpointPauseState();
     // 后台执行（设计 §7.1）：在执行线程内发布显示帧（含 QImage 深拷贝与最终快照）。
     // T2.9：runId 由调用线程快照后传入，本函数不再读 m_runId（池线程安全边界）。
+    // preferredViewport：展示型模块经 IDisplayPort::preferredViewport() 显式指定的目标视口
+    // （空 = 沿用 "main" 主显示流槽位）。
     void publishDisplayFrame(const QString& moduleId, const ImageData& image, quint64 frameId, const QString& runId,
-                             int delayMs);
+                             int delayMs, const QString& preferredViewport = QString());
     std::optional<DisplayFrame> snapshotFinalDisplayFrame(const QString& runId) const;
     void publishFinalDisplayFrame(std::optional<DisplayFrame> frame);
     QMap<QString, QVariantMap> displayModuleDataSnapshot() const;
+    // 多视口绑定路由（Phase 1）：模块成功结束时记录可展示媒体（受显示捕获开关门控）。
+    // regionOutputs：region:* 端口的 ImageData 输出（CropImage 多区域），键为 "moduleId::regionId"。
+    void recordDisplayMedia(const QString& moduleName, const ImageData& output, const PortValueMap& portOutputs,
+                            quint64 frameId, const QString& runId);
+    void storeDisplayMediaEntry(const QString& key, const DisplayMediaEntry& entry);
     void updateStatistics(bool success, int elapsedMs);
     // 阶段 4.8：记录/清理模块运行快照（写入点集中在模块执行结束与旁路分支）
     void recordModuleRuntime(const QString& moduleName, const ModuleRuntimeInfo& info);
@@ -667,6 +679,9 @@ private:
     std::atomic<quint64> m_displayJobId{0};
     mutable QMutex m_displayFrameMutex;
     QMap<QString, DisplayFrame> m_latestDisplayFrames;
+    // 多视口绑定路由（Phase 1）：本轮按 moduleId / "moduleId::regionId" 索引的媒体表；
+    // 与 m_latestDisplayFrames 同锁（m_displayFrameMutex），随新 job/清帧一并清空。
+    QMap<QString, DisplayMediaEntry> m_latestDisplayMedia;
     RunSnapshot m_latestRunSnapshot;
     QString m_flowId = QStringLiteral("main");
 

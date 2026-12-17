@@ -18,6 +18,32 @@
                 "unit": "ms",
                 "order": 20,
                 "label": "延迟"
+            },
+            "targetViewport": {
+                "order": 30,
+                "label": "目标视口",
+                "options": [
+                    {
+                        "value": "",
+                        "label": "自动（任意可用视口）"
+                    },
+                    {
+                        "value": "viewport_1",
+                        "label": "视口 1"
+                    },
+                    {
+                        "value": "viewport_2",
+                        "label": "视口 2"
+                    },
+                    {
+                        "value": "viewport_3",
+                        "label": "视口 3"
+                    },
+                    {
+                        "value": "viewport_4",
+                        "label": "视口 4"
+                    }
+                ]
             }
         }
     },

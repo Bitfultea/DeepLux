@@ -111,6 +111,10 @@ int RunEngineTestAccess::parallelPoolStartCountForTest() const {
     return DeepLux::parallelPoolStartCountForTest();
 }
 
+void RunEngineTestAccess::storeDisplayMediaEntryForTest(const QString& key, const DisplayMediaEntry& entry) {
+    m_engine.storeDisplayMediaEntry(key, entry);
+}
+
 void FlowExecutionServiceTestAccess::setAfterStartSettledHookForTest(std::function<void()> hook) {
     m_service.setAfterStartSettledHookForTest(std::move(hook));
 }

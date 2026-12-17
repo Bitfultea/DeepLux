@@ -883,6 +883,9 @@ void MainWindow::selectModule(const QString& instanceId, bool revealInspector, b
         dynamic_cast<IDisplayPort*>(m_flowModules.value(instanceId, nullptr))) {
         displayImage(output, QString(), instanceId);
     }
+    // 多视口绑定路由（Phase 1）：切换选择后仅重渲 FollowSelection 视口（媒体表身份校验），
+    // PinnedNode/FlowOverview 视口不被选择抢占；单视口/无同轮帧时内部直接返回。
+    refreshSelectionBoundViewports(instanceId);
     // 同步测量结果总表高亮
     if (m_measurementResultsPanel) {
         m_measurementResultsPanel->highlightModule(instanceId);

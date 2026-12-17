@@ -42,6 +42,8 @@ public:
     bool hasCompletedOutputSnapshotForTest() const;
     void resetParallelPoolStartCountForTest();
     int parallelPoolStartCountForTest() const;
+    // 多视口绑定路由（Phase 1）：直接写入按模块媒体表条目（绕过显示捕获门控）。
+    void storeDisplayMediaEntryForTest(const QString& key, const DisplayMediaEntry& entry);
 
 private:
     RunEngine& m_engine;

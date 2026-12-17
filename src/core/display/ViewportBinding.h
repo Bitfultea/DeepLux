@@ -4,7 +4,9 @@
 #include "../platform/Platform.h"
 
 #include <QJsonObject>
+#include <QList>
 #include <QMetaType>
+#include <QPair>
 #include <QSet>
 #include <QString>
 
@@ -20,11 +22,24 @@ enum class ViewportSourceMode {
 };
 
 /**
+ * @brief 视口来源菜单条目（Phase 2）
+ *
+ * ViewportWidget 的「固定模块/区域」动态菜单由 MainWindow 按当前工程提供：
+ * 每个模块实例一条；多区域模块（如 CropImage 的 regionSpecs）附带区域子项。
+ */
+struct DEEPLUX_API ViewportSourceEntry {
+    QString nodeId;                         // 模块实例 ID
+    QString nodeLabel;                      // 模块显示名（空则回退 nodeId）
+    QList<QPair<QString, QString>> regions; // (regionId, regionLabel)；空 = 无动态区域
+};
+
+/**
  * @brief 工作区视口分屏布局预设
  */
 enum class ViewportLayoutPreset {
     Single = 1, // 1x1 单视口
     Split2 = 2, // 1x2 双分屏
+    Split3 = 3, // 1+2 非对称三分屏：左侧大图跨两行 + 右侧上下两小图（列宽 3:2）
     Grid4 = 4   // 2x2 四分屏
 };
 

@@ -1066,9 +1066,12 @@ bool Project::fromJson(const QJsonObject& json) {
 
     // B2：旧工程无 layoutInitialized 时默认 false；每次加载生成新会话标识
     m_layoutInitialized = json.value("layoutInitialized").toBool(false);
+    // 旧版 .dproj（viewportLayout 为 1/2/4 或缺失/未知值）零警告向上兼容：缺省 Single。
     const int rawLayout = json.value(QStringLiteral("viewportLayout")).toInt(1);
     if (rawLayout == static_cast<int>(ViewportLayoutPreset::Grid4)) {
         m_viewportLayout = ViewportLayoutPreset::Grid4;
+    } else if (rawLayout == static_cast<int>(ViewportLayoutPreset::Split3)) {
+        m_viewportLayout = ViewportLayoutPreset::Split3;
     } else if (rawLayout == static_cast<int>(ViewportLayoutPreset::Split2)) {
         m_viewportLayout = ViewportLayoutPreset::Split2;
     } else {

@@ -4,6 +4,7 @@
 #include "core/display/DisplayData.h"
 #include "core/display/IDisplayPort.h"
 
+#include <QComboBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPointer>
@@ -17,7 +18,8 @@
 namespace DeepLux {
 
 ShowImagePlugin::ShowImagePlugin(QObject* parent) : ModuleBase(parent) {
-    m_defaultParams = QJsonObject{{"windowTitle", "Display"}, {"delay", 0}};
+    // targetViewport：空 = 自动（任意可用视口）；viewport_1..4 = 直投指定视口（Phase 5）。
+    m_defaultParams = QJsonObject{{"windowTitle", "Display"}, {"delay", 0}, {"targetViewport", ""}};
     m_params = m_defaultParams;
 }
 
@@ -91,8 +93,15 @@ bool ShowImagePlugin::process(const ImageData& input, ImageData& output) {
 }
 
 bool ShowImagePlugin::doValidateParams(const QJsonObject& params, QString& error) const {
-    Q_UNUSED(params);
     error.clear();
+    // targetViewport 枚举范围：空 = 自动；否则必须是 viewport_1..viewport_4。
+    static const QStringList kAllowedViewports = {QString(), QStringLiteral("viewport_1"), QStringLiteral("viewport_2"),
+                                                  QStringLiteral("viewport_3"), QStringLiteral("viewport_4")};
+    const QString targetViewport = params.value(QStringLiteral("targetViewport")).toString();
+    if (!kAllowedViewports.contains(targetViewport)) {
+        error = tr("目标视口必须是「自动」或 viewport_1..viewport_4");
+        return false;
+    }
     return true;
 }
 
@@ -113,6 +122,19 @@ QWidget* ShowImagePlugin::createConfigWidget() {
     delaySpin->setSingleStep(100);
     layout->addWidget(delaySpin);
 
+    // 目标视口（Phase 5）：直投指定视口；与 metadata Schema 的枚举选项保持一致。
+    layout->addWidget(new QLabel(tr("目标视口:")));
+    QComboBox* viewportCombo = new QComboBox();
+    viewportCombo->setObjectName(QStringLiteral("ShowImageTargetViewportCombo"));
+    viewportCombo->addItem(tr("自动（任意可用视口）"), QString());
+    for (int i = 1; i <= 4; ++i) {
+        viewportCombo->addItem(tr("视口 %1").arg(i), QStringLiteral("viewport_%1").arg(i));
+    }
+    const int currentViewportIndex =
+        viewportCombo->findData(m_params.value(QStringLiteral("targetViewport")).toString());
+    viewportCombo->setCurrentIndex(currentViewportIndex >= 0 ? currentViewportIndex : 0);
+    layout->addWidget(viewportCombo);
+
     layout->addStretch();
 
     // 使用 QPointer 避免悬垂指针
@@ -127,6 +149,15 @@ QWidget* ShowImagePlugin::createConfigWidget() {
         if (delayPlugin)
             delayPlugin->setParam("delay", value);
     });
+
+    QPointer<QComboBox> comboGuard(viewportCombo);
+    QPointer<ShowImagePlugin> viewportPlugin(this);
+    connect(viewportCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            [comboGuard, viewportPlugin](int index) {
+                if (comboGuard && viewportPlugin) {
+                    viewportPlugin->setParam(QStringLiteral("targetViewport"), comboGuard->itemData(index).toString());
+                }
+            });
 
     return widget;
 }
@@ -149,7 +180,9 @@ DisplayData ShowImagePlugin::getDisplayData() const {
 }
 
 QString ShowImagePlugin::preferredViewport() const {
-    return QString(); // Empty means any available viewport
+    // Phase 5：targetViewport 非空时引擎按 (viewportId, jobId, runId) 身份直投该视口；
+    // 空 = 自动（任意可用视口，遗留 "main" 主显示流语义）。
+    return m_params.value(QStringLiteral("targetViewport")).toString().trimmed();
 }
 
 } // namespace DeepLux

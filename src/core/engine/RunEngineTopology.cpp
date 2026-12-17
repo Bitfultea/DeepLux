@@ -266,7 +266,64 @@ DisplayFrame RunEngine::latestDisplayFrame(const QString& viewportId) const {
 void RunEngine::clearLatestDisplayFrames() {
     QMutexLocker locker(&m_displayFrameMutex);
     m_latestDisplayFrames.clear();
+    // 多视口绑定路由（Phase 1）：媒体表与帧槽位同生命周期——新 job/清帧即失效，
+    // UI 不会再把旧轮媒体当作当前轮内容渲染。
+    m_latestDisplayMedia.clear();
     m_latestRunSnapshot = RunSnapshot{};
+}
+
+QMap<QString, DisplayMediaEntry> RunEngine::latestDisplayMedia() const {
+    QMutexLocker locker(&m_displayFrameMutex);
+    return m_latestDisplayMedia;
+}
+
+QString RunEngine::displayMediaKey(const QString& moduleId, const QString& regionId) {
+    if (moduleId.isEmpty()) {
+        return QString();
+    }
+    return regionId.isEmpty() ? moduleId : moduleId + QStringLiteral("::") + regionId;
+}
+
+void RunEngine::storeDisplayMediaEntry(const QString& key, const DisplayMediaEntry& entry) {
+    if (key.isEmpty()) {
+        return;
+    }
+    QMutexLocker locker(&m_displayFrameMutex);
+    m_latestDisplayMedia.insert(key, entry);
+}
+
+void RunEngine::recordDisplayMedia(const QString& moduleName, const ImageData& output, const PortValueMap& portOutputs,
+                                   quint64 frameId, const QString& runId) {
+    // 与显示帧同门控：窗口不可见/无显示消费者时不做任何媒体记录（零额外开销）。
+    if (!m_displayCaptureEnabled.load(std::memory_order_acquire) || moduleName.isEmpty()) {
+        return;
+    }
+    const quint64 jobId = m_displayJobId.load(std::memory_order_acquire);
+    const auto stampAndStore = [this, &jobId, &runId, frameId](const QString& key, const ImageData& media) {
+        if (key.isEmpty() || !media.isValid()) {
+            return;
+        }
+        DisplayMediaEntry entry;
+        entry.media = media; // 引用计数共享缓冲拷贝：模块输出后缓冲不再被原地修改
+        entry.coordinateProvenance = media.coordinateProvenance();
+        entry.jobId = jobId;
+        entry.runId = runId;
+        entry.frameId = frameId;
+        storeDisplayMediaEntry(key, entry);
+    };
+    // 主输出：仅有有效图像时记录（纯点云/元数据模块由轮末快照的 moduleDataSnapshot 承载）。
+    stampAndStore(displayMediaKey(moduleName), output);
+    // 多区域模块（CropImage 等）的 region:* 端口输出：按 "moduleId::regionId" 分键记录。
+    for (auto it = portOutputs.constBegin(); it != portOutputs.constEnd(); ++it) {
+        if (!it.key().startsWith(QStringLiteral("region:"))) {
+            continue;
+        }
+        const QString regionId = it.key().section(QLatin1Char(':'), 1);
+        if (regionId.isEmpty()) {
+            continue;
+        }
+        stampAndStore(displayMediaKey(moduleName, regionId), it.value().value<ImageData>());
+    }
 }
 
 RunSnapshot RunEngine::latestRunSnapshot() const {
@@ -373,7 +430,7 @@ QMap<QString, QVariantMap> RunEngine::displayModuleDataSnapshot() const {
 }
 
 void RunEngine::publishDisplayFrame(const QString& moduleId, const ImageData& image, quint64 frameId,
-                                    const QString& runId, int delayMs) {
+                                    const QString& runId, int delayMs, const QString& preferredViewport) {
     if (!m_displayCaptureEnabled.load(std::memory_order_acquire)) {
         return;
     }
@@ -390,7 +447,10 @@ void RunEngine::publishDisplayFrame(const QString& moduleId, const ImageData& im
     frame.runId = runId; // T2.9：用调用线程快照，不再读 m_runId
     frame.frameId = frameId;
     frame.moduleId = moduleId;
-    frame.viewportId = QStringLiteral("main"); // 本轮仅覆盖主视口（viewportId 作为键保留）
+    // 多视口路由（Phase 1）：展示型模块显式指定 preferredViewport() 时按其投递
+    // （合并器已支持按 (flowId, viewportId) 分槽节流）；否则沿用 "main" 主显示流槽位。
+    const QString targetViewport = preferredViewport.trimmed();
+    frame.viewportId = targetViewport.isEmpty() ? QStringLiteral("main") : targetViewport;
     frame.image = frameImage;
     frame.delayMs = qMax(0, delayMs);
     frame.coordinateProvenance = image.coordinateProvenance();
