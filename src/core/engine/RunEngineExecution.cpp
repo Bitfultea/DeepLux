@@ -1039,6 +1039,10 @@ void RunEngine::executeRunLegacy(ImageData& pipelineData, bool& allSuccess, QStr
 }
 
 void RunEngine::executeModule(const QString& moduleName, ImageData& pipelineData) {
+    {
+        QMutexLocker lifecycleLocker(&m_lifecycleMutex);
+        m_invalidatedInStep.remove(moduleName);
+    }
     m_lastModuleError.clear();
     m_lastControlResult = false;
     ModuleBase* module = getModule(moduleName);

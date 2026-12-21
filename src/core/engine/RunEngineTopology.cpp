@@ -174,6 +174,79 @@ bool RunEngine::synchronizeProjectModules(Project* project, const QList<ModuleBa
         return false;
     }
 
+    // 同工程增量单步恢复：在同一工程单步执行中途插入下游节点/改线/调参再点单步时，
+    // 保留未失效模块的输出缓存与单步游标，不强制清回流程起点；切换工程或已停止时走全清。
+    bool sameProjectMidStep = false;
+    QString savedStepModule;
+    ImageData savedStepPipelineData;
+    QString savedRunId;
+    qint64 savedFrameId = 0;
+    QDateTime savedRunStartTime;
+    bool savedRunAllSuccess = true;
+    QString savedRunFirstError;
+    QSet<QString> savedInvalidated;
+    QSet<QString> savedExistingNames;
+    QList<ModuleConnection> savedControlEdges;
+    QStringList savedControlQueue;
+    QSet<QString> savedControlActivated;
+    QSet<QString> savedControlProcessed;
+    QMap<QString, int> savedLoopIndices;
+    QStringList savedActiveLoops;
+    QMap<QString, ImageData> savedModuleOutputs;
+    ImageData savedLastOutput;
+    QString savedLastOutputModuleName;
+    QMap<QString, QMap<QString, QVariant>> savedOutputMap;
+    QMap<QString, PortValueMap> savedNodeOutputs;
+    QMap<QString, PortValueMap> savedRunPortOutputs;
+    RunObservation savedRunObservation;
+    QMap<QString, DisplayFrame> savedLatestDisplayFrames;
+    QMap<QString, DisplayMediaEntry> savedLatestDisplayMedia;
+    RunSnapshot savedLatestRunSnapshot;
+    {
+        QMutexLocker lifecycleLocker(&m_lifecycleMutex);
+        QReadLocker moduleLocker(&m_moduleLock);
+        QMutexLocker observationLocker(&m_runObservationMutex);
+        sameProjectMidStep = (m_loadedProject.data() == project && !m_stepCurrentModuleName.isEmpty());
+        if (sameProjectMidStep) {
+            savedStepModule = m_stepCurrentModuleName;
+            savedStepPipelineData = m_stepPipelineData;
+            savedRunId = m_runId;
+            savedFrameId = m_frameId.load(std::memory_order_acquire);
+            savedRunStartTime = m_runStartTime;
+            savedRunAllSuccess = m_runAllSuccess;
+            savedRunFirstError = m_runFirstError;
+            savedInvalidated = m_invalidatedInStep;
+            for (auto it = m_moduleMap.constBegin(); it != m_moduleMap.constEnd(); ++it) {
+                savedExistingNames.insert(it.key());
+            }
+            savedControlEdges = m_controlEdges;
+            savedControlQueue = m_controlQueue;
+            savedControlActivated = m_controlActivated;
+            savedControlProcessed = m_controlProcessed;
+            savedLoopIndices = m_loopIndices;
+            savedActiveLoops = m_activeLoops;
+            savedNodeOutputs = m_nodeOutputs;
+            savedRunPortOutputs = m_runPortOutputs;
+            savedRunObservation = m_runObservation;
+            {
+                QMutexLocker outputLocker(&m_outputMutex);
+                savedOutputMap = m_outputMap;
+            }
+            {
+                QMutexLocker lastLocker(&m_lastOutputMutex);
+                savedModuleOutputs = m_moduleOutputs;
+                savedLastOutput = m_lastOutput;
+                savedLastOutputModuleName = m_lastOutputModuleName;
+            }
+            {
+                QMutexLocker frameLocker(&m_displayFrameMutex);
+                savedLatestDisplayFrames = m_latestDisplayFrames;
+                savedLatestDisplayMedia = m_latestDisplayMedia;
+                savedLatestRunSnapshot = m_latestRunSnapshot;
+            }
+        }
+    }
+
     clearModulesLocked();
     for (int i = 0; i < modules.size(); ++i) {
         ModuleBase* module = modules[i];
@@ -191,6 +264,118 @@ bool RunEngine::synchronizeProjectModules(Project* project, const QList<ModuleBa
         clearModulesLocked();
         releaseMaintenance();
         return false;
+    }
+    if (sameProjectMidStep) {
+        QMutexLocker lifecycleLocker(&m_lifecycleMutex);
+        QReadLocker moduleLocker(&m_moduleLock);
+        QMutexLocker observationLocker(&m_runObservationMutex);
+        m_runId = savedRunId;
+        m_frameId.store(savedFrameId, std::memory_order_release);
+        m_runStartTime = savedRunStartTime;
+        m_runAllSuccess = savedRunAllSuccess;
+        m_runFirstError = savedRunFirstError;
+        m_runObservation = savedRunObservation;
+        {
+            QMutexLocker outputLocker(&m_outputMutex);
+            for (auto it = savedOutputMap.constBegin(); it != savedOutputMap.constEnd(); ++it) {
+                if (m_moduleMap.contains(it.key()) && !savedInvalidated.contains(it.key())) {
+                    m_outputMap.insert(it.key(), it.value());
+                }
+            }
+        }
+        {
+            QMutexLocker lastLocker(&m_lastOutputMutex);
+            for (auto it = savedModuleOutputs.constBegin(); it != savedModuleOutputs.constEnd(); ++it) {
+                if (m_moduleMap.contains(it.key()) && !savedInvalidated.contains(it.key())) {
+                    m_moduleOutputs.insert(it.key(), it.value());
+                }
+            }
+            if (!savedLastOutputModuleName.isEmpty() && m_moduleMap.contains(savedLastOutputModuleName) &&
+                !savedInvalidated.contains(savedLastOutputModuleName)) {
+                m_lastOutput = savedLastOutput;
+                m_lastOutputModuleName = savedLastOutputModuleName;
+            }
+        }
+        for (auto it = savedNodeOutputs.constBegin(); it != savedNodeOutputs.constEnd(); ++it) {
+            if (m_moduleMap.contains(it.key()) && !savedInvalidated.contains(it.key())) {
+                m_nodeOutputs.insert(it.key(), it.value());
+            }
+        }
+        for (auto it = savedRunPortOutputs.constBegin(); it != savedRunPortOutputs.constEnd(); ++it) {
+            if (m_moduleMap.contains(it.key()) && !savedInvalidated.contains(it.key())) {
+                m_runPortOutputs.insert(it.key(), it.value());
+            }
+        }
+        {
+            QMutexLocker frameLocker(&m_displayFrameMutex);
+            m_latestDisplayFrames = savedLatestDisplayFrames;
+            m_latestRunSnapshot = savedLatestRunSnapshot;
+            for (auto it = savedLatestDisplayMedia.constBegin(); it != savedLatestDisplayMedia.constEnd(); ++it) {
+                const QString ownerId = it.key().section(QStringLiteral("::"), 0, 0);
+                if (m_moduleMap.contains(ownerId) && !savedInvalidated.contains(ownerId)) {
+                    m_latestDisplayMedia.insert(it.key(), it.value());
+                }
+            }
+        }
+        for (const QString& invId : savedInvalidated) {
+            if (m_moduleMap.contains(invId)) {
+                m_invalidatedInStep.insert(invId);
+            }
+        }
+        if (m_controlEdges.isEmpty()) {
+            // 若在原单步游标之前插入了新节点或失效节点，只回退到最早受影响节点；
+            // 否则（如在下游追加新节点）保持原单步游标不变，直接继续单步。
+            QString resumedCursor;
+            int resumedIdx = -1;
+            for (int idx = 0; idx < m_executionOrder.size(); ++idx) {
+                const QString& candidate = m_executionOrder.at(idx);
+                if (candidate == savedStepModule || savedInvalidated.contains(candidate) ||
+                    !savedExistingNames.contains(candidate)) {
+                    resumedCursor = candidate;
+                    resumedIdx = idx;
+                    break;
+                }
+            }
+            if (!resumedCursor.isEmpty()) {
+                m_stepCurrentModuleName = resumedCursor;
+                if (resumedCursor == savedStepModule) {
+                    m_stepPipelineData = savedStepPipelineData;
+                } else if (resumedIdx > 0) {
+                    QMutexLocker lastLocker(&m_lastOutputMutex);
+                    m_stepPipelineData = m_moduleOutputs.value(m_executionOrder.at(resumedIdx - 1));
+                }
+            }
+        } else {
+            const auto sameConnList = [](const QList<ModuleConnection>& a, const QList<ModuleConnection>& b) {
+                if (a.size() != b.size())
+                    return false;
+                for (int k = 0; k < a.size(); ++k) {
+                    if (a[k].fromModuleId != b[k].fromModuleId || a[k].fromPort != b[k].fromPort ||
+                        a[k].toModuleId != b[k].toModuleId || a[k].toPort != b[k].toPort ||
+                        a[k].edgeType != b[k].edgeType) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+            bool processedClean = true;
+            for (const QString& procId : savedControlProcessed) {
+                if (savedInvalidated.contains(procId)) {
+                    processedClean = false;
+                    break;
+                }
+            }
+            if (processedClean && sameConnList(m_controlEdges, savedControlEdges) &&
+                m_moduleMap.contains(savedStepModule)) {
+                m_controlQueue = savedControlQueue;
+                m_controlActivated = savedControlActivated;
+                m_controlProcessed = savedControlProcessed;
+                m_loopIndices = savedLoopIndices;
+                m_activeLoops = savedActiveLoops;
+                m_stepCurrentModuleName = savedStepModule;
+                m_stepPipelineData = savedStepPipelineData;
+            }
+        }
     }
     {
         QMutexLocker observationLocker(&m_runObservationMutex);

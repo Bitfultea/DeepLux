@@ -450,9 +450,12 @@ void MainWindow::refreshAfterStructureTransaction(const FlowOrderPlan& plan, con
         }
     }
 
-    // 结构变化后结果缓存失效（与 connectionAdded/Removed 处理保持一致）。
-    for (const ModuleInstance& instance : project->modules()) {
-        markModuleDirty(instance.id);
+    // 结构变化后的结果失效：仅无显式连接（线性链表按行序传递数据）时全链标脏；
+    // 显式连线图的数据依赖由连线增删精确按目标下游 markModuleDirty，重排不清空上游计时。
+    if (project->connections().isEmpty()) {
+        for (const ModuleInstance& instance : project->modules()) {
+            markModuleDirty(instance.id);
+        }
     }
 
     // 4) + 5) 引擎同步：顺序只由 Project 模块顺序与连接决定。

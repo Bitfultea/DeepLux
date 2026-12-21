@@ -219,6 +219,7 @@ void RunEngine::clearModulesLocked() {
     m_reentrantModules.clear();
     m_loopRegions.clear();
     m_nodeOutputs.clear();
+    m_invalidatedInStep.clear();
     {
         // 后台执行（设计 §6.1）：清空模块时同步清空亲和性缓存，避免重载工程沿用旧值。
         QMutexLocker affinityLocker(&m_affinityMutex);
@@ -525,7 +526,11 @@ bool RunEngine::runOutputSnapshot(const QString& runId, const QString& moduleNam
     return true;
 }
 
-void RunEngine::invalidateModuleOutput(const QString& moduleName) {
+void RunEngine::invalidateModuleOutput(const QString& moduleName, bool markDirtyInStep) {
+    if (markDirtyInStep) {
+        QMutexLocker lifecycleLocker(&m_lifecycleMutex);
+        m_invalidatedInStep.insert(moduleName);
+    }
     {
         QMutexLocker locker(&m_outputMutex);
         m_outputMap.remove(moduleName);

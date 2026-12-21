@@ -348,7 +348,7 @@ public:
                                                                ImageData& image) const;
     bool runOutputSnapshot(const QString& runId, const QString& moduleName, ImageData& image,
                            QMap<QString, QVariant>& values, PortValueMap& ports) const;
-    void invalidateModuleOutput(const QString& moduleName);
+    void invalidateModuleOutput(const QString& moduleName, bool markDirtyInStep = true);
 
     // 阶段 4.8：只读快照（前置条件：!isBusy()；GUI 线程调用）。
     // isBusy() 为真时返回空/默认值并 qWarning，禁止与工作线程写 m_nodeOutputs 竞争。
@@ -733,6 +733,8 @@ private:
     QString m_cycleSessionId;
     QString m_stepCurrentModuleName;
     ImageData m_stepPipelineData;
+    // 单步编辑保护：记录单步期间因改参/改线被失效的模块，供同工程增量同步保留未失效缓存与单步游标。
+    QSet<QString> m_invalidatedInStep;
     bool m_lastExecuteResult = true;
     bool m_lastControlResult = true;
     QString m_lastModuleError;
