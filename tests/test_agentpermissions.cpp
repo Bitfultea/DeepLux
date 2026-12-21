@@ -1198,7 +1198,7 @@ private slots:
         QCOMPARE(logs.value("entries").toArray().first().toObject().value("message").toString(),
                  QStringLiteral("observer-readonly-contract"));
 
-        controller.actor()->setViewportImageProvider([](QString*) {
+        controller.actor()->setViewportImageProvider([](const QString&, QString*) {
             QImage image(32, 24, QImage::Format_RGB32);
             image.fill(Qt::green);
             return image;

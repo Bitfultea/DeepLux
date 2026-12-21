@@ -904,4 +904,13 @@ QString logLevelName(LogLevel level) {
     return QStringLiteral("info");
 }
 
+QList<PortSpec> resolveModuleOutputPorts(const ModuleInstance& instance, const PluginInfo& fallbackInfo) {
+    std::unique_ptr<IModule> module(PluginManager::instance().createModule(instance.moduleId));
+    if (!module)
+        return fallbackInfo.outputPorts;
+    if (!instance.params.isEmpty())
+        module->setParams(instance.params);
+    return module->outputPorts();
+}
+
 } // namespace DeepLux::AgentActorDetail

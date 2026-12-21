@@ -769,6 +769,26 @@ QImage ViewportWidget::currentImage() const {
     return m_imageWidget ? m_imageWidget->currentImage() : QImage();
 }
 
+QImage ViewportWidget::captureRenderSnapshot() const {
+    if (m_displayMode == DisplayMode::Auto3D) {
+        if (m_3dContent && m_3dContent->isValid()) {
+            const QImage rendered = m_3dHost ? m_3dHost->composeSnapshot() : m_3dContent->grabFramebuffer();
+            if (!rendered.isNull())
+                return rendered;
+        }
+        if (m_imageWidget && m_imageWidget->hasImage()) {
+            const QImage grabbed = m_imageWidget->grab().toImage();
+            if (!grabbed.isNull())
+                return grabbed;
+        }
+    } else if (m_imageWidget && m_imageWidget->hasImage()) {
+        const QImage grabbed = m_imageWidget->grab().toImage();
+        if (!grabbed.isNull())
+            return grabbed;
+    }
+    return currentImage();
+}
+
 void ViewportWidget::displayImage(const QImage& image, bool preserveView, const ImageCoordinateProvenance& provenance) {
     advanceContentGeneration();
     ++m_cloudGeneration;

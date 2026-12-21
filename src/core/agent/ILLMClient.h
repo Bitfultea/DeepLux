@@ -51,7 +51,9 @@ enum class ReasoningEcho { None, CurrentTurn, Full };
 struct AgentConversation {
     QList<AgentMessage> messages;
     QString systemPrompt;
-    QString requestId; // internal correlation only; never serialized to provider messages
+    QString requestId;        // internal correlation only; never serialized to provider messages
+    QString ephemeralContext; // per-turn dynamic runtime context injected at prompt tail for prefix-cache stability
+    QString promptCacheKey;   // optional provider cache routing key
 
     QJsonArray toOpenAIMessages() const;
     QJsonArray toOpenAIMessages(ReasoningEcho echo, const QString& imageDetail = QString()) const;
@@ -119,6 +121,7 @@ struct AgentResponse {
     QString reasoningContent;                                // DeepSeek thinking mode 推理内容
     int promptTokens = 0;
     int completionTokens = 0;
+    int cachedTokens = 0;
     bool truncatedByMaxTokens = false; // finish_reason == "length"（内容被模型截断）
 };
 

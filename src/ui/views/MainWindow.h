@@ -250,6 +250,9 @@ protected:
     bool m_isStepMode = false;
     bool m_closeWhenRunFinishes = false;
     bool m_closeAwaitingServiceJob = false;
+    // 检查点回滚期间抑制 Agent 会话自动恢复（checkpointRestored → onProjectOpened 链路）：
+    // 回滚自带对话状态，空检查点不得被最新 session.json 覆盖。
+    bool m_suppressAgentAutoRestore = false;
     QMetaObject::Connection m_deferredCloseJobFinishedConn;
     QMetaObject::Connection m_deferredCloseJobFailedConn;
     bool m_closeUnsavedChangesResolved = false;

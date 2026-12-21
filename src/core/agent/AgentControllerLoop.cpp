@@ -79,6 +79,14 @@ void AgentController::onLLMResponse(const AgentResponse& resp) {
     const QJsonArray toolCalls = uniqueToolCallIds(resp.toolCalls);
 
     m_lastResponseReasoning = resp.reasoningContent;
+    if (resp.promptTokens > 0 || resp.completionTokens > 0 || resp.cachedTokens > 0) {
+        m_sessionPromptTokens += resp.promptTokens;
+        m_sessionCompletionTokens += resp.completionTokens;
+        m_sessionCachedTokens += resp.cachedTokens;
+        emit llmUsageReported(resp.promptTokens, resp.completionTokens);
+        emit usageStatsUpdated(resp.promptTokens, resp.completionTokens, resp.cachedTokens, m_sessionPromptTokens,
+                               m_sessionCachedTokens);
+    }
 
     AgentMessage am;
     am.role = "assistant";
@@ -290,6 +298,11 @@ void AgentController::onLLMResponse(const AgentResponse& resp) {
     if (!m_conversationHistory.isEmpty() && m_conversationHistory.last().role == QLatin1String("assistant"))
         m_conversationHistory.last().content = finalContent;
     transitionTo(AgentState::Idle);
+    // 会话自动持久化（重启上下文恢复的前提）：轮次收尾即绑定 .dproj 保存会话；
+    // 工程未落盘（无 filePath）时静默跳过。手动「保存当前会话」菜单不受影响。
+    if (ConfigManager::instance().groupBool("agent", "sessionPersistence", true)) {
+        saveSessionForCurrentProject();
+    }
     emit llmResponseReceived(finalContent, {});
 }
 
@@ -1086,7 +1099,7 @@ void AgentController::sendLLMRequest(AgentConversation ctx) {
         return;
     ctx.requestId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     m_activeLLMRequestId = ctx.requestId;
-    m_llmClient->sendRequest(ctx, ToolSchema::instance().allTools());
+    m_llmClient->sendRequest(ctx, activeToolsForRequest());
 }
 
 // ========== Helpers ==========

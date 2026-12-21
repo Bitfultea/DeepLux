@@ -997,6 +997,8 @@ private slots:
     void testMeasurementResultsTabPopulatesAndSyncsSelection();
     void testInspectorInputSourceSelectorAndCanvasExpand();
     void testCropUserInputPauseEditDoesNotCrash();
+    void testInsertingPluginMidStepPreservesUpstreamTimingsAndStepCursor();
+    void testAgentViewportLayoutBindingSoloAndPopout();
 
 private:
     QTemporaryDir m_appDataDir;
@@ -22815,6 +22817,183 @@ void TestMainWindow::testCropUserInputPauseEditDoesNotCrash() {
         QTest::mouseClick(stopBtn, Qt::LeftButton);
         QCoreApplication::processEvents();
     }
+}
+
+void TestMainWindow::testInsertingPluginMidStepPreservesUpstreamTimingsAndStepCursor() {
+    MainWindow window;
+    window.show();
+    Project* project = ProjectManager::instance().newProject();
+    QVERIFY(project != nullptr);
+
+    QStringList executionLog;
+    auto addProbe = [&](const QString& id, const QString& name) -> MainWindowOutputProbeModule* {
+        ModuleInstance inst;
+        inst.id = id;
+        inst.moduleId = QStringLiteral("OutputProbe");
+        inst.name = name;
+        project->addModule(inst);
+        auto* probe = new MainWindowOutputProbeModule(id);
+        probe->executionLog = &executionLog;
+        if (!probe->initialize()) {
+            delete probe;
+            return nullptr;
+        }
+        window.registerFlowModule(id, probe);
+        return probe;
+    };
+
+    MainWindowOutputProbeModule* p1 = addProbe(QStringLiteral("step_s1"), QStringLiteral("步骤1"));
+    MainWindowOutputProbeModule* p2 = addProbe(QStringLiteral("step_s2"), QStringLiteral("步骤2"));
+    MainWindowOutputProbeModule* p3 = addProbe(QStringLiteral("step_s3"), QStringLiteral("步骤3"));
+    QVERIFY(p1 && p2 && p3);
+
+    auto addEdge = [&](const QString& fromId, const QString& toId) {
+        ModuleConnection conn;
+        conn.fromModuleId = fromId;
+        conn.toModuleId = toId;
+        conn.fromPort = QStringLiteral("image");
+        conn.toPort = QStringLiteral("image");
+        conn.edgeType = QStringLiteral("data");
+        project->addConnection(conn);
+    };
+    addEdge(QStringLiteral("step_s1"), QStringLiteral("step_s2"));
+    addEdge(QStringLiteral("step_s2"), QStringLiteral("step_s3"));
+    QCoreApplication::processEvents();
+
+    auto* tree = window.findChild<QTreeWidget*>(QStringLiteral("ProcessTree"));
+    auto* stepBtn = window.findChild<QToolButton*>(QStringLiteral("FlowStepButton"));
+    QVERIFY(tree != nullptr && stepBtn != nullptr);
+    auto itemById = [&](const QString& id) -> QTreeWidgetItem* {
+        for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+            if (QTreeWidgetItem* item = tree->topLevelItem(i); item->data(0, Qt::UserRole + 1).toString() == id) {
+                return item;
+            }
+        }
+        return nullptr;
+    };
+
+    // 1) 单步执行前两个节点：step_s1 与 step_s2 依次产出“... ms”计时
+    QTest::mouseClick(stepBtn, Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(executionLog, (QStringList{QStringLiteral("step_s1")}), 3000);
+    QVERIFY(waitForServiceIdle());
+    QTest::mouseClick(stepBtn, Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(executionLog, (QStringList{QStringLiteral("step_s1"), QStringLiteral("step_s2")}), 3000);
+    QVERIFY(waitForServiceIdle());
+
+    QTreeWidgetItem* item1 = itemById(QStringLiteral("step_s1"));
+    QTreeWidgetItem* item2 = itemById(QStringLiteral("step_s2"));
+    QVERIFY(item1 && item2);
+    QTRY_VERIFY(item1->text(1).endsWith(QStringLiteral(" ms")));
+    QTRY_VERIFY(item2->text(1).endsWith(QStringLiteral(" ms")));
+
+    // 2) 单步中途插入新节点 step_s4 并从 step_s2 连线到 step_s4：
+    //    上游 step_s1 / step_s2 的流程计时不得清零，仅新增下游 step_s4 标记为“待运行”。
+    QVERIFY(addProbe(QStringLiteral("step_s4"), QStringLiteral("步骤4")) != nullptr);
+    addEdge(QStringLiteral("step_s2"), QStringLiteral("step_s4"));
+    QCoreApplication::processEvents();
+    QVERIFY2(item1->text(1).endsWith(QStringLiteral(" ms")),
+             qPrintable(QStringLiteral("step_s1 timing was wiped: %1").arg(item1->text(1))));
+    QVERIFY2(item2->text(1).endsWith(QStringLiteral(" ms")),
+             qPrintable(QStringLiteral("step_s2 timing was wiped: %1").arg(item2->text(1))));
+    QTreeWidgetItem* item4 = itemById(QStringLiteral("step_s4"));
+    QVERIFY(item4 != nullptr);
+    QCOMPARE(item4->text(1), QStringLiteral("待运行"));
+
+    // 3) 继续点击单步运行：应从 step_s3 → step_s4 接续执行，绝不从 step_s1 重新从头开始。
+    QTest::mouseClick(stepBtn, Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(
+        executionLog, (QStringList{QStringLiteral("step_s1"), QStringLiteral("step_s2"), QStringLiteral("step_s3")}),
+        3000);
+    QVERIFY(waitForServiceIdle());
+
+    QTest::mouseClick(stepBtn, Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(executionLog,
+                              (QStringList{QStringLiteral("step_s1"), QStringLiteral("step_s2"),
+                                           QStringLiteral("step_s3"), QStringLiteral("step_s4")}),
+                              3000);
+    QVERIFY(waitForServiceIdle());
+
+    // 4) 第二轮单步到 step_s3 前（step_s1、step_s2 已跑完），修改 step_s2 参数再点单步：
+    //    step_s1 计时保留且不再重复执行，单步仅回退到被修改的 step_s2。
+    executionLog.clear();
+    QTest::mouseClick(stepBtn, Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(executionLog, (QStringList{QStringLiteral("step_s1")}), 3000);
+    QVERIFY(waitForServiceIdle());
+    QTest::mouseClick(stepBtn, Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(executionLog, (QStringList{QStringLiteral("step_s1"), QStringLiteral("step_s2")}), 3000);
+    QVERIFY(waitForServiceIdle());
+
+    auto mod2 = project->moduleById(QStringLiteral("step_s2"));
+    QVERIFY(mod2.has_value());
+    mod2->params.insert(QStringLiteral("probeTag"), 1);
+    project->updateModule(mod2->id, *mod2);
+    QCoreApplication::processEvents();
+    QVERIFY(item1->text(1).endsWith(QStringLiteral(" ms")));
+    QCOMPARE(item2->text(1), QStringLiteral("待运行"));
+
+    QTest::mouseClick(stepBtn, Qt::LeftButton);
+    QTRY_COMPARE_WITH_TIMEOUT(
+        executionLog, (QStringList{QStringLiteral("step_s1"), QStringLiteral("step_s2"), QStringLiteral("step_s2")}),
+        3000);
+    QVERIFY(waitForServiceIdle());
+}
+
+void TestMainWindow::testAgentViewportLayoutBindingSoloAndPopout() {
+    MainWindow w;
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+
+    AgentActor* actor = AgentController::instance().actor();
+    QVERIFY(actor != nullptr);
+
+    const QJsonObject createRes = actor->executeTool("create_project", QJsonObject{{"name", "AgentViewportTest"}});
+    QCOMPARE(createRes.value("status").toString(), QStringLiteral("created"));
+    const QJsonObject addRes =
+        actor->executeTool("add_module", QJsonObject{{"plugin", "GrabImage"}, {"instanceName", "grab_vp"}});
+    const QString grabId = addRes.value("instanceId").toString();
+    QVERIFY(!grabId.isEmpty());
+
+    const QJsonObject layoutRes = actor->executeTool("set_viewport_layout", QJsonObject{{"preset", "split3"}});
+    QCOMPARE(layoutRes.value("status").toString(), QStringLiteral("ok"));
+    QCOMPARE(layoutRes.value("viewportCount").toInt(), 3);
+
+    const QJsonObject bindRes = actor->executeTool(
+        "set_viewport_binding",
+        QJsonObject{{"viewportId", "viewport_2"}, {"mode", "pinned_node"}, {"pinnedNodeId", grabId}});
+    QCOMPARE(bindRes.value("status").toString(), QStringLiteral("ok"));
+
+    const QJsonObject soloRes = actor->executeTool("toggle_solo_viewport", QJsonObject{{"viewportId", "viewport_2"}});
+    QCOMPARE(soloRes.value("status").toString(), QStringLiteral("ok"));
+    QCOMPARE(soloRes.value("isSolo").toBool(), true);
+
+    const QJsonObject soloListRes = actor->executeTool("list_viewports", QJsonObject{});
+    QCOMPARE(soloListRes.value("soloViewportId").toString(), QStringLiteral("viewport_2"));
+
+    const QJsonObject popRes =
+        actor->executeTool("set_viewport_popout", QJsonObject{{"viewportId", "viewport_2"}, {"poppedOut", true}});
+    QCOMPARE(popRes.value("status").toString(), QStringLiteral("ok"));
+    QCOMPARE(popRes.value("poppedOut").toBool(), true);
+
+    const QJsonObject listRes = actor->executeTool("list_viewports", QJsonObject{});
+    QCOMPARE(listRes.value("status").toString(), QStringLiteral("ok"));
+    QCOMPARE(listRes.value("layoutPreset").toString(), QStringLiteral("split3"));
+    QCOMPARE(listRes.value("total").toInt(), 3);
+
+    bool foundVp2 = false;
+    for (const QJsonValue& vpVal : listRes.value("viewports").toArray()) {
+        const QJsonObject vp = vpVal.toObject();
+        if (vp.value("viewportId").toString() != QStringLiteral("viewport_2"))
+            continue;
+        foundVp2 = true;
+        QCOMPARE(vp.value("poppedOut").toBool(), true);
+        QCOMPARE(vp.value("binding").toObject().value("mode").toString(), QStringLiteral("pinned_node"));
+        QCOMPARE(vp.value("binding").toObject().value("pinnedNodeId").toString(), grabId);
+    }
+    QVERIFY(foundVp2);
+
+    const QJsonObject reattachRes =
+        actor->executeTool("set_viewport_popout", QJsonObject{{"viewportId", "viewport_2"}, {"poppedOut", false}});
+    QCOMPARE(reattachRes.value("poppedOut").toBool(), false);
 }
 
 int main(int argc, char* argv[]) {

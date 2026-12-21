@@ -106,6 +106,7 @@ set(TEST_SOURCES
     test_agentstream.cpp
     test_agentstreamui.cpp
     test_agentaudit.cpp
+    test_agenteval.cpp
     test_mcpbridge.cpp
     test_variable_system_plugins.cpp
     test_measurementdata.cpp

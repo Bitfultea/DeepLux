@@ -69,6 +69,7 @@ QJsonObject toolNoOp(const QString& reason);
 const PortSpec* findPort(const QList<PortSpec>& ports, const QString& id);
 bool portTypesCompatible(const PortSpec& output, const PortSpec& input);
 QJsonArray portSpecsToJson(const QList<PortSpec>& ports);
+QList<PortSpec> resolveModuleOutputPorts(const ModuleInstance& instance, const PluginInfo& fallbackInfo);
 QByteArray projectFingerprint(const Project* project);
 bool isAgentVariableType(VarDataType type);
 QJsonValue variableValueToJson(const QVariant& value);

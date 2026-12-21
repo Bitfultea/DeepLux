@@ -1,6 +1,8 @@
 #include "ToolSchema.h"
 
+#include <QHash>
 #include <QtGlobal>
+#include <algorithm>
 
 namespace DeepLux {
 
@@ -80,7 +82,16 @@ QJsonObject ToolParam::toJson() const {
     return obj;
 }
 
-QJsonObject ToolDefinition::toOpenAIFunction() const {
+namespace {
+/// JSON Schema 可空类型数组：["<原类型>", "null"]——第二个元素必须是**字符串** "null"
+/// （JSON Schema 类型名），而非 JSON null 值；["string", null] 是非法 schema，
+/// 会被 OpenAI 等严格网关以 HTTP 400 拒收（审核第二轮问题 #3）。
+QJsonArray nullableTypeArray(const QString& originalType) {
+    return QJsonArray{QJsonValue(originalType), QJsonValue(QStringLiteral("null"))};
+}
+} // namespace
+
+QJsonObject ToolDefinition::toOpenAIFunction(bool strictSchema) const {
     QJsonObject function;
     function["name"] = name;
     function["description"] = description;
@@ -99,6 +110,61 @@ QJsonObject ToolDefinition::toOpenAIFunction() const {
     parameters["properties"] = properties;
     if (!required.isEmpty()) {
         parameters["required"] = required;
+    }
+    if (strictSchema) {
+        // Structured Outputs（strict: true）规范形状：全部属性进 required、schema 封闭；
+        // 可选参数用 [原类型, "null"] 联合表达（anyOf 联合追加 null 分支，枚举值追加 null）。
+        QJsonArray allRequired;
+        for (const ToolParam& p : params) {
+            allRequired.append(p.name);
+            QJsonObject prop = properties[p.name].toObject();
+            // 严格网关兼容：剥离 default（默认值由执行器补齐，Schema 不承载）。
+            prop.remove(QStringLiteral("default"));
+            // anyOf 规范化适用于全部 json 类型参数（含必选）：object 分支剥离
+            // additionalProperties:true；仅可选参数追加 null 分支（可空表达）。
+            if (prop.contains(QStringLiteral("anyOf"))) {
+                QJsonArray alternatives = prop.value(QStringLiteral("anyOf")).toArray();
+                QJsonArray normalizedAlts;
+                bool hasNullBranch = false;
+                for (const QJsonValue& alt : alternatives) {
+                    QJsonObject altObj = alt.toObject();
+                    if (altObj.value(QStringLiteral("type")).toString() == QLatin1String("null"))
+                        hasNullBranch = true;
+                    if (altObj.value(QStringLiteral("additionalProperties")).toBool(false))
+                        altObj.remove(QStringLiteral("additionalProperties"));
+                    normalizedAlts.append(altObj);
+                }
+                if (!hasNullBranch && !p.required)
+                    normalizedAlts.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("null")}});
+                prop[QStringLiteral("anyOf")] = normalizedAlts;
+            } else if (!p.required) {
+                if (prop.contains(QStringLiteral("enum"))) {
+                    QJsonArray enumValues = prop.value(QStringLiteral("enum")).toArray();
+                    // null 值去重：枚举已含 null 时不重复追加。
+                    bool hasNullValue = false;
+                    for (const QJsonValue& v : enumValues) {
+                        if (v.isNull()) {
+                            hasNullValue = true;
+                            break;
+                        }
+                    }
+                    if (!hasNullValue)
+                        enumValues.append(QJsonValue::Null);
+                    prop[QStringLiteral("enum")] = enumValues;
+                    const QString originalType = prop.value(QStringLiteral("type")).toString(QStringLiteral("string"));
+                    prop[QStringLiteral("type")] = nullableTypeArray(originalType);
+                } else if (prop.contains(QStringLiteral("type"))) {
+                    const QString originalType = prop.value(QStringLiteral("type")).toString();
+                    prop[QStringLiteral("type")] = nullableTypeArray(originalType);
+                }
+            }
+            properties[p.name] = prop;
+        }
+        // QJsonObject 值语义：规范化后的 properties 必须回写（上方赋值是循环前的副本）。
+        parameters[QStringLiteral("properties")] = properties;
+        parameters[QStringLiteral("required")] = allRequired;
+        parameters[QStringLiteral("additionalProperties")] = false;
+        function[QStringLiteral("strict")] = true;
     }
     function["parameters"] = parameters;
 
@@ -154,6 +220,79 @@ void ToolSchema::registerTool(const ToolDefinition& tool) {
 
 QList<ToolDefinition> ToolSchema::allTools() const {
     return m_tools;
+}
+
+QList<ToolDefinition> ToolSchema::coreTools() const {
+    QList<ToolDefinition> result;
+    for (const ToolDefinition& tool : m_tools) {
+        if (tool.coreDefault)
+            result.append(tool);
+    }
+    return result;
+}
+
+QList<ToolDefinition> ToolSchema::toolsForSelection(const QSet<QString>& categories,
+                                                    const QSet<QString>& extraToolNames) const {
+    QList<ToolDefinition> result;
+    for (const ToolDefinition& tool : m_tools) {
+        if (tool.coreDefault || categories.contains(tool.category) || extraToolNames.contains(tool.name))
+            result.append(tool);
+    }
+    return result;
+}
+
+QList<ToolDefinition> ToolSchema::searchTools(const QString& query, const QString& category, int limit) const {
+    const QString q = query.trimmed().toLower();
+    const QString cat = category.trimmed().toLower();
+    struct Scored {
+        int score = 0;
+        ToolDefinition tool;
+    };
+    QList<Scored> matches;
+    for (const ToolDefinition& tool : m_tools) {
+        if (!cat.isEmpty() && tool.category.toLower() != cat)
+            continue;
+        if (q.isEmpty()) {
+            matches.append({tool.coreDefault ? 2 : 1, tool});
+            continue;
+        }
+        int score = 0;
+        const QString nameLower = tool.name.toLower();
+        const QString descLower = tool.description.toLower();
+        const QString catLower = tool.category.toLower();
+        if (nameLower == q)
+            score += 100;
+        else if (nameLower.contains(q))
+            score += 40;
+        if (catLower.contains(q))
+            score += 20;
+        if (descLower.contains(q))
+            score += 15;
+        for (const QString& token : q.split(' ', Qt::SkipEmptyParts)) {
+            if (nameLower.contains(token))
+                score += 15;
+            if (descLower.contains(token))
+                score += 8;
+        }
+        if (score > 0)
+            matches.append({score, tool});
+    }
+    std::stable_sort(matches.begin(), matches.end(),
+                     [](const Scored& a, const Scored& b) { return a.score > b.score; });
+    QList<ToolDefinition> result;
+    const int capped = qBound(1, limit, 50);
+    for (int i = 0; i < matches.size() && i < capped; ++i)
+        result.append(matches.at(i).tool);
+    return result;
+}
+
+QStringList ToolSchema::categories() const {
+    QSet<QString> set;
+    for (const ToolDefinition& tool : m_tools)
+        set.insert(tool.category);
+    QStringList list = set.values();
+    list.sort();
+    return list;
 }
 
 ToolDefinition ToolSchema::findTool(const QString& name) const {
@@ -316,10 +455,43 @@ void ToolSchema::registerDefaultTools() {
                   {{"viewportId", "string", "Exact viewport ID from list_viewports", true}},
                   true});
 
-    registerTool({"list_viewports",
-                  "List current GUI viewports by exact ID, mode, visibility, and displayed image/point-cloud content. "
-                  "Does not require an open project.",
-                  {}});
+    registerTool(
+        {"list_viewports",
+         "List current GUI viewports by exact ID, mode, visibility, layoutPreset, soloViewportId, poppedOut state, "
+         "source binding (follow_selection / pinned_node / flow_overview), and displayed image/point-cloud content. "
+         "Does not require an open project.",
+         {}});
+    registerTool({"set_viewport_layout",
+                  "Set the multi-viewport split layout preset (single, split2, split3, grid4). Updates the current "
+                  "project's viewport layout when a project is open.",
+                  {{"preset",
+                    "string",
+                    "Viewport layout preset",
+                    true,
+                    QJsonValue(),
+                    {"single", "split2", "split3", "grid4"}}}});
+    registerTool({"set_viewport_binding",
+                  "Bind an exact viewport to follow selection, show flow overview, or pin a specific module (and "
+                  "optional CropImage region ID). Persists to the open project and re-renders from the latest frame.",
+                  {{"viewportId", "string", "Exact viewport ID from list_viewports", true},
+                   {"mode",
+                    "string",
+                    "Viewport source binding mode",
+                    true,
+                    QJsonValue(),
+                    {"follow_selection", "pinned_node", "flow_overview"}},
+                   {"pinnedNodeId", "string", "Target module instance ID (required when mode is pinned_node)", false},
+                   {"pinnedRegionId", "string", "Optional CropImage region ID when mode is pinned_node", false}}});
+    registerTool(makeReadOnlyTool(
+        "toggle_solo_viewport",
+        "Temporarily expand or restore one viewport in multi-viewport split mode without altering saved layout or "
+        "bindings.",
+        {{"viewportId", "string", "Exact viewport ID from list_viewports", true}}));
+    registerTool(makeReadOnlyTool(
+        "set_viewport_popout",
+        "Pop out a viewport into an independent host window or reattach it back into the main grid.",
+        {{"viewportId", "string", "Exact viewport ID from list_viewports", true},
+         {"poppedOut", "boolean", "True to pop out into a standalone window, false to reattach", true}}));
     registerTool({"begin_quick_measurement",
                   "Begin one human-assisted measurement in an exact compatible viewport. The user must perform "
                   "the listed image-coordinate clicks/ROI drag or point-cloud picks; query the returned requestId "
@@ -1106,12 +1278,19 @@ void ToolSchema::registerDefaultTools() {
         300000));
 
     // capture_viewport_image（readOnly：只写工具自命名的 temp 产物）
+    // 多视口/多区域升级（Visual-in-the-Loop）：viewportId 截指定视口合成画面；
+    // regionId 截固定到该 CropImage 区域的视口（回退 region:<id> 输出图）。
     registerTool(makeReadOnlyTool(
         "capture_viewport_image",
-        "Capture the image currently shown in the main data-source viewport (falls back to the last flow output) "
-        "into a temporary PNG. The returned imagePath is attached to the next model turn automatically when the "
-        "model supports images.",
-        {}));
+        "Capture a viewport's current display into a temporary PNG. No params: the primary data-source viewport "
+        "(falls back to the last flow output). viewportId (from list_viewports, e.g. viewport_2): that viewport's "
+        "composited display, including ROI/fit overlays and 3D rendering. regionId (e.g. rect_1): the viewport "
+        "pinned to that CropImage region, falling back to the module's region:<id> output image. Capture several "
+        "viewports to compare an overview against a pinned region result.",
+        {{"viewportId", "string", "Target viewport id (viewport_1..viewport_4); empty = primary viewport", false},
+         {"regionId", "string",
+          "CropImage region id (rect_k or region:rect_k); resolved via viewport binding, else region output image",
+          false}}));
 
     // export_node_output（readOnly：只写工具自命名的 temp 产物）
     registerTool(makeReadOnlyTool(
@@ -1120,6 +1299,253 @@ void ToolSchema::registerDefaultTools() {
         "to a temporary PNG/JPG. The returned imagePath is attached to the next model turn automatically.",
         {{"nodeName", "string", "Module instance name (preferred) or instance id", true},
          {"format", "enum", "Image format", false, QJsonValue("png"), {"png", "jpg"}}}));
+
+    registerTool(makeReadOnlyTool(
+        "list_flows",
+        "List all flows in the current project, including flow ID, display name, activeFlowId, and module/connection "
+        "counts.",
+        {}));
+    registerTool({"create_flow",
+                  "Create a new flow in the current project and optionally switch to it as the active flow.",
+                  {{"name", "string", "Display name for the new flow", true},
+                   {"flowId", "string", "Optional explicit flow ID; auto-generated when omitted", false},
+                   {"switchTo", "boolean", "Switch active flow to the newly created flow (default true)", false,
+                    QJsonValue(true)}}});
+    registerTool({"set_active_flow",
+                  "Switch the active flow in the current project by exact flowId.",
+                  {{"flowId", "string", "Exact flow ID from list_flows or get_flow_state", true}}});
+
+    registerTool(makeReadOnlyTool(
+        "search_tools",
+        "Search and activate specialized DeepLux tools by keyword or category (e.g. 'sam', 'camera', 'viewport', "
+        "'datasource', 'variables', 'knowledge', 'flow', 'plugins', 'ui'). Activated tools become directly callable "
+        "in subsequent turns.",
+        {{"query", "string", "Keyword(s) matching tool name, purpose, or domain", false},
+         {"category", "string",
+          "Optional domain category filter: core, viewport, flow, sam, camera, datasource, variables, knowledge, "
+          "plugins, ui",
+          false},
+         {"limit", "integer", "Max results to return (1..50, default 15)", false, QJsonValue(15)}}));
+
+    registerTool(makeReadOnlyTool(
+        "find_plugins_by_port",
+        "Discover DeepLux vision/algorithm plugins by input port type, output port type, category, or keyword "
+        "(e.g. PointCloud3D, Image2D, Region2D, Plane3D), including runtime load and SDK availability.",
+        {{"inputType", "string", "Optional input port data type filter (e.g. Image2D, PointCloud3D, Region2D)", false},
+         {"outputType", "string", "Optional output port data type filter", false},
+         {"category", "string", "Optional plugin category filter", false},
+         {"keyword", "string", "Optional keyword matching plugin name or description", false}}));
+
+    registerTool(makeReadOnlyTool(
+        "update_plan",
+        "Publish or update a structured step-by-step progress checklist shown to the user in the Agent chat panel.",
+        {{"steps", "array",
+          "Ordered list of {title: string, status: 'pending'|'in_progress'|'done'|'skipped'|'failed'}", true}}));
+
+    registerTool(makeReadOnlyTool(
+        "inspect_viewport_or_port",
+        "Capture a bounded preview image from an exact GUI viewport (viewport_1..viewport_4) or a specific module "
+        "image output port (including CropImage region:<id> ports) into a temporary PNG/JPG for visual inspection.",
+        {{"viewportId", "string", "Exact viewport ID (e.g. viewport_1..viewport_4); optional if nodeName is given",
+          false},
+         {"nodeName", "string", "Module instance name or ID when capturing a module output port", false},
+         {"port", "string", "Output port name (default 'image', supports dynamic 'region:<id>' ports)", false,
+          QJsonValue("image")},
+         {"format", "enum", "Image format", false, QJsonValue("png"), {"png", "jpg"}}}));
+
+    registerTool(makeDangerousTool(
+        "tune_node_with_rollback",
+        "Atomically apply 1..32 validated parameters on one module, run verification, check optional expectations "
+        "(requiredSuccess, requiredOutputs), and automatically roll back parameters on failure or regression when "
+        "rollbackOnFailure is true.",
+        {{"nodeName", "string", "Module instance name (preferred) or instance id", true},
+         {"parameters", "object", "Parameter patch: key -> value, 1..32 keys", true},
+         {"rollbackOnFailure", "boolean", "Automatically restore prior params if verification fails (default true)",
+          false, QJsonValue(true)},
+         {"expectation", "object",
+          "Optional verification constraints: {requiredSuccess?: bool, requiredOutputs?: string[]}", false},
+         {"timeoutMs", "integer", "Run wait timeout in ms, clamped to [1000,300000]", false, QJsonValue(60000)}},
+        300000));
+
+    // 单源元数据补齐与分层标记：确保历史只读工具与 MCP/Observer 同源，并为每个工具赋予领域分组。
+    static const QSet<QString> legacyReadOnlyNames{
+        QStringLiteral("close_viewport"),
+        QStringLiteral("get_active_annotation_prompt_status"),
+        QStringLiteral("get_annotation_session"),
+        QStringLiteral("get_camera_details"),
+        QStringLiteral("get_camera_discovery_operation"),
+        QStringLiteral("get_camera_operation"),
+        QStringLiteral("get_data_source_view_state"),
+        QStringLiteral("get_flow_state"),
+        QStringLiteral("get_global_variable"),
+        QStringLiteral("get_module_output"),
+        QStringLiteral("get_quick_measurement_status"),
+        QStringLiteral("list_active_annotation_categories"),
+        QStringLiteral("list_active_annotation_objects"),
+        QStringLiteral("list_communications"),
+        QStringLiteral("list_data_sources"),
+        QStringLiteral("list_global_variables"),
+        QStringLiteral("list_recent_projects"),
+        QStringLiteral("list_viewports"),
+        QStringLiteral("open_about_dialog"),
+        QStringLiteral("open_agent_settings_dialog"),
+        QStringLiteral("open_global_variables_dialog"),
+        QStringLiteral("open_knowledge_base_dialog"),
+        QStringLiteral("open_sam_annotator_dialog"),
+        QStringLiteral("open_sam_environment_setup"),
+        QStringLiteral("open_sam_image_picker_for_user"),
+        QStringLiteral("open_system_settings"),
+        QStringLiteral("open_user_login_dialog"),
+        QStringLiteral("scroll_agent_chat_to_latest"),
+        QStringLiteral("select_flow_module"),
+        QStringLiteral("select_log_panel_tab"),
+        QStringLiteral("set_inspector_collapsed"),
+        QStringLiteral("set_inspector_pinned"),
+        QStringLiteral("set_inspector_visibility"),
+        QStringLiteral("set_log_level_filter"),
+        QStringLiteral("set_point_cloud_render_mode"),
+        QStringLiteral("set_primary_viewport_display_mode"),
+        QStringLiteral("set_primary_viewport_point_size"),
+        QStringLiteral("set_primary_viewport_zoom"),
+        QStringLiteral("set_workspace_panel_visibility"),
+        QStringLiteral("validate_flow"),
+        QStringLiteral("wait_for_run"),
+    };
+    static const QSet<QString> coreToolNames{
+        QStringLiteral("search_tools"),
+        QStringLiteral("create_project"),
+        QStringLiteral("open_project"),
+        QStringLiteral("save_project"),
+        QStringLiteral("get_flow_state"),
+        QStringLiteral("get_available_plugins"),
+        QStringLiteral("find_plugins_by_port"),
+        QStringLiteral("get_module_params_schema"),
+        QStringLiteral("add_module"),
+        QStringLiteral("remove_module"),
+        QStringLiteral("move_module"),
+        QStringLiteral("rename_module"),
+        QStringLiteral("set_module_enabled"),
+        QStringLiteral("set_param"),
+        QStringLiteral("set_module_params"),
+        QStringLiteral("reset_module_params"),
+        QStringLiteral("connect_modules"),
+        QStringLiteral("disconnect_modules"),
+        QStringLiteral("validate_workflow"),
+        QStringLiteral("validate_flow"),
+        QStringLiteral("run_flow"),
+        QStringLiteral("step_once"),
+        QStringLiteral("reset_step"),
+        QStringLiteral("stop_flow"),
+        QStringLiteral("pause_flow"),
+        QStringLiteral("resume_flow"),
+        QStringLiteral("wait_for_run"),
+        QStringLiteral("get_run_results"),
+        QStringLiteral("get_module_output"),
+        QStringLiteral("get_node_runtime_outputs"),
+        QStringLiteral("get_execution_logs"),
+        QStringLiteral("tune_node_and_verify"),
+        QStringLiteral("tune_node_with_rollback"),
+        QStringLiteral("capture_viewport_image"),
+        QStringLiteral("export_node_output"),
+        QStringLiteral("inspect_viewport_or_port"),
+        QStringLiteral("read_documentation"),
+        QStringLiteral("update_plan"),
+    };
+    static const QHash<QString, QString> categoryByTool{
+        {QStringLiteral("list_viewports"), QStringLiteral("viewport")},
+        {QStringLiteral("set_viewport_layout"), QStringLiteral("viewport")},
+        {QStringLiteral("set_viewport_binding"), QStringLiteral("viewport")},
+        {QStringLiteral("toggle_solo_viewport"), QStringLiteral("viewport")},
+        {QStringLiteral("set_viewport_popout"), QStringLiteral("viewport")},
+        {QStringLiteral("set_primary_viewport_zoom"), QStringLiteral("viewport")},
+        {QStringLiteral("set_primary_viewport_point_size"), QStringLiteral("viewport")},
+        {QStringLiteral("set_primary_viewport_display_mode"), QStringLiteral("viewport")},
+        {QStringLiteral("set_point_cloud_render_mode"), QStringLiteral("viewport")},
+        {QStringLiteral("close_viewport"), QStringLiteral("viewport")},
+        {QStringLiteral("save_viewport_snapshot_for_user"), QStringLiteral("viewport")},
+        {QStringLiteral("begin_quick_measurement"), QStringLiteral("viewport")},
+        {QStringLiteral("get_quick_measurement_status"), QStringLiteral("viewport")},
+        {QStringLiteral("cancel_quick_measurement"), QStringLiteral("viewport")},
+        {QStringLiteral("select_flow_module"), QStringLiteral("viewport")},
+        {QStringLiteral("set_module_position"), QStringLiteral("viewport")},
+        {QStringLiteral("set_breakpoint"), QStringLiteral("viewport")},
+        {QStringLiteral("set_module_note"), QStringLiteral("viewport")},
+        {QStringLiteral("list_flows"), QStringLiteral("flow")},
+        {QStringLiteral("create_flow"), QStringLiteral("flow")},
+        {QStringLiteral("set_active_flow"), QStringLiteral("flow")},
+        {QStringLiteral("sam_predict"), QStringLiteral("sam")},
+        {QStringLiteral("sam_annotate"), QStringLiteral("sam")},
+        {QStringLiteral("open_sam_environment_setup"), QStringLiteral("sam")},
+        {QStringLiteral("open_sam_annotator_dialog"), QStringLiteral("sam")},
+        {QStringLiteral("open_sam_image_picker_for_user"), QStringLiteral("sam")},
+        {QStringLiteral("get_annotation_session"), QStringLiteral("sam")},
+        {QStringLiteral("export_annotation_session"), QStringLiteral("sam")},
+        {QStringLiteral("transform_annotation_session"), QStringLiteral("sam")},
+        {QStringLiteral("list_active_annotation_objects"), QStringLiteral("sam")},
+        {QStringLiteral("edit_active_annotation_masks"), QStringLiteral("sam")},
+        {QStringLiteral("list_active_annotation_categories"), QStringLiteral("sam")},
+        {QStringLiteral("edit_active_annotation_categories"), QStringLiteral("sam")},
+        {QStringLiteral("get_active_annotation_prompt_status"), QStringLiteral("sam")},
+        {QStringLiteral("cancel_active_annotation_prompt"), QStringLiteral("sam")},
+        {QStringLiteral("save_active_annotation_session"), QStringLiteral("sam")},
+        {QStringLiteral("open_active_annotation_session"), QStringLiteral("sam")},
+        {QStringLiteral("list_cameras"), QStringLiteral("camera")},
+        {QStringLiteral("get_camera_discovery_targets"), QStringLiteral("camera")},
+        {QStringLiteral("discover_cameras"), QStringLiteral("camera")},
+        {QStringLiteral("get_camera_discovery_operation"), QStringLiteral("camera")},
+        {QStringLiteral("list_communications"), QStringLiteral("camera")},
+        {QStringLiteral("get_camera_details"), QStringLiteral("camera")},
+        {QStringLiteral("get_camera_operation"), QStringLiteral("camera")},
+        {QStringLiteral("set_camera_parameter"), QStringLiteral("camera")},
+        {QStringLiteral("connect_camera"), QStringLiteral("camera")},
+        {QStringLiteral("disconnect_camera"), QStringLiteral("camera")},
+        {QStringLiteral("list_data_sources"), QStringLiteral("datasource")},
+        {QStringLiteral("remove_data_source_reference"), QStringLiteral("datasource")},
+        {QStringLiteral("import_data_source"), QStringLiteral("datasource")},
+        {QStringLiteral("get_data_source_view_state"), QStringLiteral("datasource")},
+        {QStringLiteral("display_data_source"), QStringLiteral("datasource")},
+        {QStringLiteral("display_data_source_in_dedicated_viewport"), QStringLiteral("datasource")},
+        {QStringLiteral("set_data_source_visibility"), QStringLiteral("datasource")},
+        {QStringLiteral("copy_data_source_path_to_clipboard"), QStringLiteral("datasource")},
+        {QStringLiteral("open_data_source_folder_for_user"), QStringLiteral("datasource")},
+        {QStringLiteral("list_global_variables"), QStringLiteral("variables")},
+        {QStringLiteral("get_global_variable"), QStringLiteral("variables")},
+        {QStringLiteral("create_global_variable"), QStringLiteral("variables")},
+        {QStringLiteral("set_global_variable"), QStringLiteral("variables")},
+        {QStringLiteral("remove_global_variable"), QStringLiteral("variables")},
+        {QStringLiteral("open_global_variables_dialog"), QStringLiteral("variables")},
+        {QStringLiteral("list_knowledge_documents"), QStringLiteral("knowledge")},
+        {QStringLiteral("preview_knowledge_document"), QStringLiteral("knowledge")},
+        {QStringLiteral("add_knowledge_document"), QStringLiteral("knowledge")},
+        {QStringLiteral("remove_knowledge_document"), QStringLiteral("knowledge")},
+        {QStringLiteral("open_knowledge_base_dialog"), QStringLiteral("knowledge")},
+        {QStringLiteral("open_user_knowledge_folder_for_user"), QStringLiteral("knowledge")},
+        {QStringLiteral("load_module_plugin"), QStringLiteral("plugins")},
+        {QStringLiteral("unload_module_plugin"), QStringLiteral("plugins")},
+        {QStringLiteral("list_recent_projects"), QStringLiteral("ui")},
+        {QStringLiteral("set_theme"), QStringLiteral("ui")},
+        {QStringLiteral("open_system_settings"), QStringLiteral("ui")},
+        {QStringLiteral("open_user_login_dialog"), QStringLiteral("ui")},
+        {QStringLiteral("open_agent_settings_dialog"), QStringLiteral("ui")},
+        {QStringLiteral("open_about_dialog"), QStringLiteral("ui")},
+        {QStringLiteral("set_inspector_pinned"), QStringLiteral("ui")},
+        {QStringLiteral("set_inspector_collapsed"), QStringLiteral("ui")},
+        {QStringLiteral("set_inspector_visibility"), QStringLiteral("ui")},
+        {QStringLiteral("set_workspace_panel_visibility"), QStringLiteral("ui")},
+        {QStringLiteral("set_log_level_filter"), QStringLiteral("ui")},
+        {QStringLiteral("select_log_panel_tab"), QStringLiteral("ui")},
+        {QStringLiteral("scroll_agent_chat_to_latest"), QStringLiteral("ui")},
+        {QStringLiteral("clear_runtime_logs"), QStringLiteral("ui")},
+    };
+    for (ToolDefinition& tool : m_tools) {
+        if (!tool.dangerous && legacyReadOnlyNames.contains(tool.name))
+            tool.readOnly = true;
+        tool.coreDefault = coreToolNames.contains(tool.name);
+        if (tool.coreDefault)
+            tool.category = QStringLiteral("core");
+        else
+            tool.category = categoryByTool.value(tool.name, QStringLiteral("general"));
+    }
 }
 
 } // namespace DeepLux

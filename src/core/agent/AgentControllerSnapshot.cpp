@@ -67,7 +67,8 @@ int takeElapsedMs(QJsonObject& result) {
 }
 
 bool isImageProducingTool(const QString& toolName) {
-    static const QSet<QString> tools{QStringLiteral("capture_viewport_image"), QStringLiteral("export_node_output")};
+    static const QSet<QString> tools{QStringLiteral("capture_viewport_image"), QStringLiteral("export_node_output"),
+                                     QStringLiteral("inspect_viewport_or_port")};
     return tools.contains(toolName);
 }
 
@@ -142,63 +143,7 @@ QString batchFailureSummary(const QString& heading, const QList<ToolOutcome>& ou
 }
 
 bool isReadOnlyToolName(const QString& toolName) {
-    static const QStringList readOnlyTools = {
-        "get_flow_state",
-        "get_available_plugins",
-        "get_module_params_schema",
-        "get_run_results",
-        "get_module_output",
-        "wait_for_run",
-        "read_documentation",
-        "list_knowledge_documents",
-        "preview_knowledge_document",
-        "open_system_settings",
-        "open_global_variables_dialog",
-        "open_sam_environment_setup",
-        "open_sam_annotator_dialog",
-        "open_sam_image_picker_for_user",
-        "open_user_login_dialog",
-        "open_agent_settings_dialog",
-        "open_about_dialog",
-        "open_knowledge_base_dialog",
-        "get_annotation_session",
-        "list_global_variables",
-        "get_global_variable",
-        "list_data_sources",
-        "list_recent_projects",
-        "list_active_annotation_objects",
-        "list_active_annotation_categories",
-        "get_active_annotation_prompt_status",
-        "get_data_source_view_state",
-        "set_log_level_filter",
-        "select_log_panel_tab",
-        "scroll_agent_chat_to_latest",
-        "set_workspace_panel_visibility",
-        "set_inspector_pinned",
-        "set_inspector_collapsed",
-        "set_inspector_visibility",
-        "set_primary_viewport_zoom",
-        "set_primary_viewport_point_size",
-        "set_primary_viewport_display_mode",
-        "set_point_cloud_render_mode",
-        "close_viewport",
-        "list_viewports",
-        "get_quick_measurement_status",
-        "select_flow_module",
-        "validate_flow",
-        "validate_workflow",
-        "get_node_runtime_outputs",
-        "get_execution_logs",
-        "capture_viewport_image",
-        "export_node_output",
-        "list_cameras",
-        "get_camera_discovery_targets",
-        "get_camera_discovery_operation",
-        "get_camera_details",
-        "get_camera_operation",
-        "list_communications",
-    };
-    return readOnlyTools.contains(toolName);
+    return ToolSchema::instance().findTool(toolName).readOnly;
 }
 
 QString toolCallName(const QJsonObject& tc) {

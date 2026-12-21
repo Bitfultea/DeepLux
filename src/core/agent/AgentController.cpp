@@ -4,6 +4,7 @@
 #include "AgentAuditLog.h"
 #include "AgentBridge.h"
 #include "AgentObserver.h"
+#include "AgentSessionStore.h"
 #include "AgentToolImage.h"
 #include "AnnotationSessionExport.h"
 #include "AnnotationSessionTransform.h"
@@ -86,11 +87,18 @@ bool AgentController::initialize() {
     connect(m_observer, &AgentObserver::guiEventOccurred, this, &AgentController::onGuiEvent);
     AgentBridge::instance().setToolCallCallback(
         [this](const QString& n, const QJsonObject& p) { return handleToolCall(n, p); });
-    connect(m_actor, &AgentActor::toolExecuted, this,
-            [this](const QString& t, const QJsonObject& r) { emit agentActionCompleted(t, r); });
+    connect(m_actor, &AgentActor::toolExecuted, this, [this](const QString& t, const QJsonObject& r) {
+        if (t == QLatin1String("search_tools") && !r.contains(QLatin1String("error")))
+            activateDiscoveredToolsFromResult(r);
+        else if (t == QLatin1String("update_plan") && !r.contains(QLatin1String("error")))
+            applyPlanUpdate(r.value(QStringLiteral("steps")).toArray());
+        emit agentActionCompleted(t, r);
+    });
     connect(m_actor, &AgentActor::toolError, this, [this](const QString& t, const QString& e) {
         emit agentActionCompleted(t, {{"error", e}});
     });
+    if (m_conversationSessionId.isEmpty())
+        m_conversationSessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     m_systemPrompt = ConfigManager::instance().groupString("agent", "systemPrompt", defaultSystemPrompt());
     m_initialized = true;
     AgentAuditLog::instance().initialize(this);
@@ -329,7 +337,7 @@ void AgentController::logAction(const AgentActionLogEntry& entry) {
     emit actionLogEntryAdded(entry);
 }
 
-void AgentController::clearConversation() {
+void AgentController::clearConversation(bool preservePendingTransaction) {
     m_resumeAfterLoginPending = false;
     if (!m_activeLLMRequestId.isEmpty() && m_llmClient)
         m_llmClient->cancelRequest();
@@ -337,34 +345,52 @@ void AgentController::clearConversation() {
     cancelPendingQueries(QStringLiteral("conversation_cleared"));
     m_conversationHistory.clear();
     ++m_waitGeneration;
-    m_pendingToolCalls = QJsonArray();
-    m_dispatchQueued = false;
-    m_pendingFileTargetPaths = QJsonObject();
-    m_pendingFileTargetsCaptured = false;
-    m_continueAfterPendingTools = true;
-    // 阶段1 §4：清理对话即丢弃待确认批次（零副作用）,快照与确认 id 一并复位
-    m_pendingConfirmationId.clear();
-    m_pendingHasProject = false;
-    m_pendingProjectPath.clear();
-    m_pendingProjectName.clear();
-    m_pendingProjectFingerprint.clear();
-    m_pendingDataSourceEpochCaptured = false;
-    m_pendingDataSourceProjectIdentity = 0;
-    m_pendingDataSourceGeneration = 0;
-    m_pendingDataSourceViewOwnerCaptured = false;
-    m_pendingDataSourceViewOwner.clear();
-    m_pendingDataSourceViewOwnerIdentity = 0;
-    m_pendingUndoIndex = -1;
-    m_pendingUndoCount = -1;
-    m_pendingResumeSnapshotValid = false;
-    m_pendingResumeRunId.clear();
-    m_pendingResumeSessionId.clear();
-    m_pendingResumeState = 0;
-    m_pendingResumeLifecycleGeneration = 0;
+    // 工程关闭隔离（preservePendingTransaction=true）：在途确认批次连同 Confirming
+    // 状态保留——确认时由工程指纹过期机制优雅拒绝；整体清空会短路该路径。
+    const bool confirmationPending =
+        preservePendingTransaction && !m_pendingConfirmationId.isEmpty() && !m_pendingToolCalls.isEmpty();
+    if (!confirmationPending) {
+        m_pendingToolCalls = QJsonArray();
+        m_dispatchQueued = false;
+        m_pendingFileTargetPaths = QJsonObject();
+        m_pendingFileTargetsCaptured = false;
+        m_continueAfterPendingTools = true;
+        // 阶段1 §4：清理对话即丢弃待确认批次（零副作用）,快照与确认 id 一并复位
+        m_pendingConfirmationId.clear();
+        m_pendingHasProject = false;
+        m_pendingProjectPath.clear();
+        m_pendingProjectName.clear();
+        m_pendingProjectFingerprint.clear();
+        m_pendingDataSourceEpochCaptured = false;
+        m_pendingDataSourceProjectIdentity = 0;
+        m_pendingDataSourceGeneration = 0;
+        m_pendingDataSourceViewOwnerCaptured = false;
+        m_pendingDataSourceViewOwner.clear();
+        m_pendingDataSourceViewOwnerIdentity = 0;
+        m_pendingUndoIndex = -1;
+        m_pendingUndoCount = -1;
+        m_pendingResumeSnapshotValid = false;
+        m_pendingResumeRunId.clear();
+        m_pendingResumeSessionId.clear();
+        m_pendingResumeState = 0;
+        m_pendingResumeLifecycleGeneration = 0;
+    }
     m_agentTurnCount = 0;
     m_parameterCorrectionRetries = 0;
     m_parameterFailureSignatures.clear();
-    transitionTo(AgentState::Idle);
+    m_conversationSessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    m_sessionPromptTokens = 0;
+    m_sessionCompletionTokens = 0;
+    m_sessionCachedTokens = 0;
+    m_activatedToolCategories.clear();
+    m_activatedToolNames.clear();
+    if (!m_currentPlanSteps.isEmpty()) {
+        m_currentPlanSteps = QJsonArray();
+        emit planUpdated(m_currentPlanSteps);
+    }
+    emit usageStatsUpdated(0, 0, 0, 0, 0);
+    if (!confirmationPending)
+        transitionTo(AgentState::Idle);
 }
 
 bool AgentController::undoLastAgentAction() {
@@ -453,13 +479,24 @@ QString AgentController::stateName(AgentState state) {
 
 // ========== Context ==========
 
-QString AgentController::buildContext() {
-    QString ctx = m_systemPrompt;
+QString AgentController::staticSystemPrompt() const {
+    QString prompt = m_systemPrompt;
+    if (m_llmClient && !m_llmClient->supportsToolCalling()) {
+        prompt += "\n\n## Tool Availability\nTool calling is disabled for this request. Do not claim to inspect or "
+                  "change the project, run a workflow, or access external devices. Answer from the supplied "
+                  "conversation and context only, and state clearly when the request requires enabling tools.\n";
+    }
+    return prompt;
+}
+
+QString AgentController::dynamicStateContext(int maxChars) const {
+    QString state;
     Project* proj = ProjectManager::instance().currentProject();
     if (proj) {
-        ctx += QString("\n\n## Current State\n- Project: %1\n- Modules (%2): ")
-                   .arg(proj->name())
-                   .arg(proj->modules().size());
+        state += QString("\n\n## Current State\n- Project: %1\n- ActiveFlow: %2 (%3 flows)\n- Modules (%4): ")
+                     .arg(proj->name(), proj->activeFlowId())
+                     .arg(qMax(1, proj->flows().size()))
+                     .arg(proj->modules().size());
         const QList<ModuleInstance> modules = proj->modules();
         QStringList modNames;
         const int previewCount =
@@ -468,44 +505,219 @@ QString AgentController::buildContext() {
             const ModuleInstance& m = modules.at(i);
             modNames.append(QString("%1(id=%2)").arg(m.moduleId).arg(m.id));
         }
-        ctx += modNames.join(", ");
+        state += modNames.join(", ");
         if (previewCount < modules.size())
-            ctx += QString(" (+%1 more; call get_flow_state for the full list)").arg(modules.size() - previewCount);
-        ctx += QString("\n- Connections: %1\n- RunEngine: %2\n")
-                   .arg(proj->connections().size())
-                   .arg(RunEngine::instance().isRunning() ? "Running" : "Idle");
+            state += QString(" (+%1 more; call get_flow_state for the full list)").arg(modules.size() - previewCount);
+        state += QString("\n- Connections: %1\n- RunEngine: %2\n")
+                     .arg(proj->connections().size())
+                     .arg(RunEngine::instance().isRunning() ? "Running" : "Idle");
     } else {
-        ctx += "\n\n## Current State\n- No project opened.\n";
-    }
-    if (m_llmClient && !m_llmClient->supportsToolCalling()) {
-        ctx += "\n## Tool Availability\nTool calling is disabled for this request. Do not claim to inspect or change "
-               "the project, run a workflow, or access external devices. Answer from the supplied conversation and "
-               "context only, and state clearly when the request requires enabling tools.\n";
+        state += "\n\n## Current State\n- No project opened.\n";
     }
     QList<GuiEvent> recent = m_observer->recentEvents(5);
     if (!recent.isEmpty()) {
-        ctx += "\n## Recent Events\n";
+        state += "\n## Recent Events\n";
         for (const GuiEvent& e : recent) {
-            ctx += QString("[%1] %2").arg(e.timestamp.toString("hh:mm:ss")).arg(e.typeString());
+            state += QString("[%1] %2").arg(e.timestamp.toString("hh:mm:ss")).arg(e.typeString());
             if (e.type == GuiEventType::RunFinished && !e.details.value(QStringLiteral("success")).toBool()) {
                 for (const QString& key :
                      {QStringLiteral("moduleId"), QStringLiteral("port"), QStringLiteral("errorCode"),
                       QStringLiteral("error"), QStringLiteral("diagnostics")}) {
                     const QString value = e.details.value(key).toVariant().toString().left(256);
                     if (!value.isEmpty())
-                        ctx += QStringLiteral(" %1=%2").arg(key, value);
+                        state += QStringLiteral(" %1=%2").arg(key, value);
                 }
             }
-            ctx += QLatin1Char('\n');
+            state += QLatin1Char('\n');
         }
     }
+    if (maxChars > 0 && state.size() > maxChars) {
+        const QString truncationMarker = QStringLiteral("…[context truncated]");
+        if (maxChars > truncationMarker.size()) {
+            state.truncate(maxChars - truncationMarker.size());
+            state += truncationMarker;
+        } else {
+            state.truncate(maxChars);
+        }
+    }
+    return state;
+}
+
+QString AgentController::buildContext() {
     constexpr int kMaxContextChars = 16384;
+    const QString staticPart = staticSystemPrompt();
+    const QString dynamicPart = dynamicStateContext(-1);
+    QString ctx = staticPart + dynamicPart;
     const QString truncationMarker = QStringLiteral("…[context truncated]");
     if (ctx.size() > kMaxContextChars) {
         ctx.truncate(kMaxContextChars - truncationMarker.size());
         ctx += truncationMarker;
     }
     return ctx;
+}
+
+bool AgentController::isLayeredToolsEnabled() const {
+    if (!ConfigManager::instance().isInitialized())
+        return true;
+    return ConfigManager::instance().groupBool("agent", "layeredToolsEnabled", true);
+}
+
+QList<ToolDefinition> AgentController::activeToolsForRequest() const {
+    const QList<ToolDefinition> all = ToolSchema::instance().allTools();
+    if (!isLayeredToolsEnabled())
+        return all;
+
+    QSet<QString> categories = m_activatedToolCategories;
+    QString latestUserText;
+    for (int i = m_conversationHistory.size() - 1; i >= 0; --i) {
+        const AgentMessage& msg = m_conversationHistory.at(i);
+        if (msg.role == QLatin1String("user") && !msg.internalAutoInjected) {
+            latestUserText = msg.content.toLower();
+            break;
+        }
+    }
+    const auto matchesAny = [&latestUserText](std::initializer_list<const char*> terms) {
+        for (const char* t : terms) {
+            if (latestUserText.contains(QString::fromUtf8(t)))
+                return true;
+        }
+        return false;
+    };
+    if (matchesAny({"viewport", "视口",    "分屏",   "split", "layout",     "布局", "solo",
+                    "放大",     "弹出",    "popout", "point", "点云",       "zoom", "缩放",
+                    "测量",     "measure", "note",   "备注",  "breakpoint", "断点", "position"})) {
+        categories.insert(QStringLiteral("viewport"));
+    }
+    if (matchesAny({"flow", "流程", "工位", "station"}))
+        categories.insert(QStringLiteral("flow"));
+    if (matchesAny({"sam", "标注", "annotat", "mask", "掩膜", "category", "类别"}))
+        categories.insert(QStringLiteral("sam"));
+    if (matchesAny({"camera", "相机", "plc", "serial", "串口", "tcp", "通信", "comm"}))
+        categories.insert(QStringLiteral("camera"));
+    if (matchesAny({"data source", "datasource", "数据源", "导入", "import"}))
+        categories.insert(QStringLiteral("datasource"));
+    if (matchesAny({"variable", "全局变量", "变量", "$"}))
+        categories.insert(QStringLiteral("variables"));
+    if (matchesAny({"knowledge", "知识库", "文档", "document"}))
+        categories.insert(QStringLiteral("knowledge"));
+    if (matchesAny({"load_module", "unload_module", "加载插件", "卸载插件"}))
+        categories.insert(QStringLiteral("plugins"));
+    if (matchesAny({"theme", "主题", "settings", "设置", "inspector", "检查器", "log", "日志", "recent", "最近",
+                    "login", "登录", "about", "关于", "panel", "面板"})) {
+        categories.insert(QStringLiteral("ui"));
+    }
+
+    if (Project* proj = ProjectManager::instance().currentProject()) {
+        if (proj->flows().size() > 1)
+            categories.insert(QStringLiteral("flow"));
+        if (proj->viewportLayout() != ViewportLayoutPreset::Single)
+            categories.insert(QStringLiteral("viewport"));
+    }
+
+    return ToolSchema::instance().toolsForSelection(categories, m_activatedToolNames);
+}
+
+void AgentController::activateDiscoveredToolsFromResult(const QJsonObject& searchResult) {
+    const QJsonArray tools = searchResult.value(QStringLiteral("tools")).toArray();
+    for (const QJsonValue& val : tools) {
+        const QJsonObject obj = val.toObject();
+        const QString name = obj.value(QStringLiteral("name")).toString();
+        const QString category = obj.value(QStringLiteral("category")).toString();
+        if (!name.isEmpty())
+            m_activatedToolNames.insert(name);
+        if (!category.isEmpty() && category != QLatin1String("core"))
+            m_activatedToolCategories.insert(category);
+    }
+}
+
+void AgentController::applyPlanUpdate(const QJsonArray& steps) {
+    m_currentPlanSteps = steps;
+    emit planUpdated(m_currentPlanSteps);
+}
+
+bool AgentController::saveSessionForCurrentProject() const {
+    Project* proj = ProjectManager::instance().currentProject();
+    if (!proj || proj->filePath().trimmed().isEmpty())
+        return false;
+    AgentSessionStore::SessionData data;
+    data.sessionId = m_conversationSessionId;
+    data.projectKey = AgentSessionStore::projectKeyFor(proj);
+    data.messages = m_conversationHistory;
+    data.planSteps = m_currentPlanSteps;
+    data.promptTokens = m_sessionPromptTokens;
+    data.cachedTokens = m_sessionCachedTokens;
+    data.completionTokens = m_sessionCompletionTokens;
+    return AgentSessionStore::saveSession(proj, data);
+}
+
+bool AgentController::restoreSessionForCurrentProject() {
+    Project* proj = ProjectManager::instance().currentProject();
+    if (!proj || proj->filePath().trimmed().isEmpty())
+        return false;
+    AgentSessionStore::SessionData data;
+    if (!AgentSessionStore::loadSession(proj, &data))
+        return false;
+    m_conversationHistory = std::move(data.messages);
+    repairOrphanToolGroups();
+    if (!data.sessionId.isEmpty())
+        m_conversationSessionId = data.sessionId;
+    m_currentPlanSteps = data.planSteps;
+    m_sessionPromptTokens = data.promptTokens;
+    m_sessionCachedTokens = data.cachedTokens;
+    m_sessionCompletionTokens = data.completionTokens;
+    emit planUpdated(m_currentPlanSteps);
+    emit usageStatsUpdated(0, 0, 0, m_sessionPromptTokens, m_sessionCachedTokens);
+    emit sessionRestored(m_conversationHistory);
+    return true;
+}
+
+QString AgentController::createProjectCheckpoint(const QString& label) {
+    Project* proj = ProjectManager::instance().currentProject();
+    if (!proj)
+        return {};
+    return AgentSessionStore::saveCheckpoint(label, proj, m_conversationHistory);
+}
+
+bool AgentController::restoreProjectCheckpoint(const QString& checkpointId) {
+    Project* proj = ProjectManager::instance().currentProject();
+    if (!proj || RunEngine::instance().isBusy())
+        return false;
+    QJsonObject projJson;
+    QList<AgentMessage> restoredHistory;
+    if (!AgentSessionStore::loadCheckpoint(proj, checkpointId, &projJson, &restoredHistory))
+        return false;
+    if (!proj->fromJson(projJson))
+        return false;
+    proj->setModified(true);
+    emit proj->flowsChanged();
+    emit proj->activeFlowChanged(proj->activeFlowId());
+    emit proj->structureChanged(StructureEditOrigin::Agent);
+
+    // 在途 LLM 请求不属于回滚目标状态：先取消，避免旧轮回调写入恢复后的对话。
+    if (!m_activeLLMRequestId.isEmpty() && m_llmClient)
+        m_llmClient->cancelRequest();
+    m_activeLLMRequestId.clear();
+
+    m_conversationHistory = std::move(restoredHistory);
+    repairOrphanToolGroups();
+    m_agentTurnCount = 0;
+    m_pendingToolCalls = QJsonArray();
+    m_pendingConfirmationId.clear();
+    // 会话展示状态随回滚复位：计划卡片、已激活工具组、token 统计。
+    if (!m_currentPlanSteps.isEmpty()) {
+        m_currentPlanSteps = QJsonArray();
+        emit planUpdated(m_currentPlanSteps);
+    }
+    m_activatedToolCategories.clear();
+    m_activatedToolNames.clear();
+    m_sessionPromptTokens = 0;
+    m_sessionCompletionTokens = 0;
+    m_sessionCachedTokens = 0;
+    emit usageStatsUpdated(0, 0, 0, 0, 0);
+    transitionTo(AgentState::Idle);
+    emit checkpointRestored();
+    emit sessionRestored(m_conversationHistory);
+    return true;
 }
 
 // ========== User Input ==========
@@ -891,7 +1103,13 @@ QString AgentController::defaultSystemPrompt() {
         "its schema and error "
         "details. Never repeat an unchanged failing call; permission denials, user rejections, and uncertain side "
         "effects are final and must not be retried. The controller allows at most three parameter corrections.\n"
-        "10. Be concise. Industrial users prefer direct answers.\n");
+        "10. Specialized domains (SAM, cameras, data sources, viewports, variables, flows, UI) can be unlocked via "
+        "search_tools(query, category). Use find_plugins_by_port to discover compatible downstream plugins, "
+        "update_plan "
+        "to report progress on multi-step workflows, inspect_viewport_or_port(viewportId|nodeName, port) to inspect "
+        "specific split viewports or CropImage region:<id> ports, and tune_node_with_rollback when tuning needs "
+        "automatic rollback on failure.\n"
+        "11. Be concise. Industrial users prefer direct answers.\n");
 }
 
 } // namespace DeepLux

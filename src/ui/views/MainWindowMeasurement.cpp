@@ -448,6 +448,31 @@ QJsonObject MainWindow::executeAgentQuickMeasurementAction(const QString& toolNa
     if (toolName == QLatin1String("list_viewports")) {
         if (!m_displayManager)
             return error(QStringLiteral("Viewport manager is unavailable"), QStringLiteral("GUI_UNAVAILABLE"));
+        auto presetToString = [](ViewportLayoutPreset preset) {
+            switch (preset) {
+            case ViewportLayoutPreset::Single:
+                return QStringLiteral("single");
+            case ViewportLayoutPreset::Split2:
+                return QStringLiteral("split2");
+            case ViewportLayoutPreset::Split3:
+                return QStringLiteral("split3");
+            case ViewportLayoutPreset::Grid4:
+                return QStringLiteral("grid4");
+            }
+            return QStringLiteral("single");
+        };
+        auto sourceModeToString = [](ViewportSourceMode mode) {
+            switch (mode) {
+            case ViewportSourceMode::FollowSelection:
+                return QStringLiteral("follow_selection");
+            case ViewportSourceMode::PinnedNode:
+                return QStringLiteral("pinned_node");
+            case ViewportSourceMode::FlowOverview:
+                return QStringLiteral("flow_overview");
+            }
+            return QStringLiteral("follow_selection");
+        };
+        const QString soloId = m_displayManager->soloViewportId();
         QJsonArray viewports;
         for (ViewportWidget* viewport : m_displayManager->allViewports()) {
             if (!viewport)
@@ -457,14 +482,25 @@ QJsonObject MainWindow::executeAgentQuickMeasurementAction(const QString& toolNa
             const bool hasPointCloud = viewport->hasCachedPointCloud();
             const QString mode = viewport->displayMode() == ViewportWidget::DisplayMode::Auto2D ? QStringLiteral("2d")
                                                                                                 : QStringLiteral("3d");
-            viewports.append(QJsonObject{{QStringLiteral("viewportId"), viewport->viewportId()},
-                                         {QStringLiteral("title"), viewport->title()},
-                                         {QStringLiteral("visible"), viewport->isVisible()},
-                                         {QStringLiteral("mode"), mode},
-                                         {QStringLiteral("hasImage"), hasImage},
-                                         {QStringLiteral("hasPointCloud"), hasPointCloud}});
+            const ViewportBinding binding = m_displayManager->viewportBinding(viewport->viewportId());
+            const QJsonObject bindingJson{{QStringLiteral("mode"), sourceModeToString(binding.sourceMode)},
+                                          {QStringLiteral("pinnedNodeId"), binding.pinnedNodeId},
+                                          {QStringLiteral("pinnedRegionId"), binding.pinnedRegionId},
+                                          {QStringLiteral("flowId"), binding.flowId}};
+            viewports.append(QJsonObject{
+                {QStringLiteral("viewportId"), viewport->viewportId()},
+                {QStringLiteral("title"), viewport->title()},
+                {QStringLiteral("visible"), viewport->isVisible()},
+                {QStringLiteral("mode"), mode},
+                {QStringLiteral("hasImage"), hasImage},
+                {QStringLiteral("hasPointCloud"), hasPointCloud},
+                {QStringLiteral("poppedOut"), m_displayManager->isViewportPoppedOut(viewport->viewportId())},
+                {QStringLiteral("isSolo"), !soloId.isEmpty() && soloId == viewport->viewportId()},
+                {QStringLiteral("binding"), bindingJson}});
         }
         return {{QStringLiteral("status"), QStringLiteral("ok")},
+                {QStringLiteral("layoutPreset"), presetToString(m_displayManager->layoutPreset())},
+                {QStringLiteral("soloViewportId"), soloId},
                 {QStringLiteral("viewports"), viewports},
                 {QStringLiteral("total"), viewports.size()}};
     }

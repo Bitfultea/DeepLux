@@ -48,6 +48,11 @@ public:
     }
     void setPermissionLevel(PermissionLevel level);
 
+    /// 对话历史非空？（工程打开时自动恢复会话的守卫：不覆盖进行中的对话。）
+    bool hasConversationHistory() const {
+        return !m_conversationHistory.isEmpty();
+    }
+
     enum class AgentState { Idle, Thinking, Confirming, Executing };
     AgentState state() const {
         QMutexLocker locker(&m_stateMutex);
@@ -90,8 +95,18 @@ public:
     void resumeAfterLogin();
     void sendUserMessageWithImages(const QString& message, const QList<QPixmap>& images);
     bool cancelCurrentRequest();
-    void clearConversation();
+    /// 清空对话状态。preservePendingTransaction=true（工程关闭/切换隔离）时，
+    /// 若在途确认批次（pendingToolCalls + confirmationId 非空）则保留该批次与
+    /// Confirming 状态——确认时由工程指纹过期机制（confirmationContextStillValid）
+    /// 优雅拒绝（"确认已失效"），整体清空会短路该路径。默认 false = 完整清空。
+    void clearConversation(bool preservePendingTransaction = false);
     bool undoLastAgentAction();
+    int compactConversationNow(qint64* savedTokens = nullptr);
+    bool isCompactionEnabled() const;
+    bool saveSessionForCurrentProject() const;
+    bool restoreSessionForCurrentProject();
+    QString createProjectCheckpoint(const QString& label = QString());
+    bool restoreProjectCheckpoint(const QString& checkpointId);
     void abortCurrentTurn();
     quint64 turnGeneration() const {
         return m_turnGeneration;
@@ -147,6 +162,12 @@ signals:
     void toolsPendingConfirmation(const QJsonArray& toolCalls);
     void agentLoopIterating();
     void llmUsageReported(int promptTokens, int completionTokens);
+    void usageStatsUpdated(int promptTokens, int completionTokens, int cachedTokens, qint64 sessionPromptTokens,
+                           qint64 sessionCachedTokens);
+    void planUpdated(const QJsonArray& steps);
+    void contextCompacted(int collapsedMessages, qint64 estimatedTokensAfter);
+    void sessionRestored(const QList<AgentMessage>& history);
+    void checkpointRestored();
     void agentStateChanged(AgentState state);
     void agentTurnAborted();
     void agentStreamStarted();
@@ -174,7 +195,16 @@ DEEPLUX_TEST_VISIBILITY slots : void onLLMResponse(const struct AgentResponse& r
     DEEPLUX_TEST_VISIBILITY : explicit AgentController(QObject* parent = nullptr);
     ~AgentController() override;
 
+    QString staticSystemPrompt() const;
+    QString dynamicStateContext(int maxChars = 16384) const;
     QString buildContext();
+    bool isLayeredToolsEnabled() const;
+    QList<ToolDefinition> activeToolsForRequest() const;
+    void activateDiscoveredToolsFromResult(const QJsonObject& searchResult);
+    void applyPlanUpdate(const QJsonArray& steps);
+    QJsonArray currentPlanSteps() const {
+        return m_currentPlanSteps;
+    }
     void extendAgentLoop(const QJsonArray& toolCalls, const QString& confirmationId = QString());
     void pollPendingQueries(int generation);
     void cancelPendingQueries(const QString& reason);
@@ -215,13 +245,15 @@ DEEPLUX_TEST_VISIBILITY slots : void onLLMResponse(const struct AgentResponse& r
     bool confirmationExpired() const;
     void expirePendingConfirmation(const QString& reason);
     QSet<int> protectedHistoryIndices() const;
-    bool historyPairsValid(QString* error) const;
+    DEEPLUX_TEST_VISIBILITY : bool historyPairsValid(QString* error) const;
     void repairOrphanToolGroups();
     bool dropOldestUserTurn();
     bool dropOldestToolGroup();
     qint64 estimateHistoryTokens();
     qint64 estimateTokensFor(const QList<AgentMessage>& messages, const QString& systemPrompt,
                              bool countReasoning) const;
+    qint64 estimateTokensFor(const QList<AgentMessage>& messages, const QString& systemPrompt,
+                             const QList<ToolDefinition>& tools, bool countReasoning) const;
     bool echoesReasoning() const;
 
 public:
@@ -323,6 +355,13 @@ public:
     int m_waitGeneration = 0;
     bool m_resumeAfterLoginPending = false;
     QString m_activeLLMRequestId;
+    QString m_conversationSessionId;
+    qint64 m_sessionPromptTokens = 0;
+    qint64 m_sessionCompletionTokens = 0;
+    qint64 m_sessionCachedTokens = 0;
+    QSet<QString> m_activatedToolCategories;
+    QSet<QString> m_activatedToolNames;
+    QJsonArray m_currentPlanSteps;
     AgentState m_state = AgentState::Idle;
     mutable QMutex m_stateMutex;
 

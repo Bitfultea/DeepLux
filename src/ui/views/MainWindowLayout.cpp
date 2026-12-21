@@ -36,6 +36,7 @@
 #include "core/agent/AgentActor.h"
 #include "core/agent/AgentAuditLog.h"
 #include "core/agent/AgentController.h"
+#include "core/agent/AgentSessionStore.h"
 #include "core/agent/AnnotationSessionExport.h"
 #include "core/agent/AnnotationSessionOpen.h"
 #include "core/agent/OpenAILLMClient.h"
@@ -56,6 +57,7 @@
 #include "core/io/PlyLoader.h"
 #include "core/io/TiffLoader.h"
 #include "core/manager/ConfigManager.h"
+#include "core/manager/GlobalVarManager.h"
 #include "core/manager/PluginManager.h"
 #include "core/manager/ProjectManager.h"
 #include "core/model/Annotation.h"
@@ -1222,6 +1224,118 @@ void MainWindow::setupMainLayout() {
                 m_agentTokenLabel->setText(tr("tokens: %1+%2").arg(promptTokens).arg(completionTokens));
                 m_agentTokenLabel->show();
             });
+    connect(&AgentController::instance(), &AgentController::usageStatsUpdated, m_agentChatPanel,
+            &AgentChatPanel::setUsageStats);
+    connect(&AgentController::instance(), &AgentController::planUpdated, m_agentChatPanel,
+            &AgentChatPanel::setPlanSteps);
+    connect(&AgentController::instance(), &AgentController::sessionRestored, m_agentChatPanel,
+            &AgentChatPanel::restoreMessages);
+    connect(&AgentController::instance(), &AgentController::checkpointRestored, this, [this]() {
+        if (Project* project = ProjectManager::instance().currentProject()) {
+            // 检查点回滚自带对话状态：抑制 onProjectOpened 的会话自动恢复，
+            // 否则空对话检查点会被最新 session.json 回填覆盖。
+            m_suppressAgentAutoRestore = true;
+            onProjectOpened(project);
+            m_suppressAgentAutoRestore = false;
+        }
+    });
+    connect(m_agentChatPanel, &AgentChatPanel::compactRequested, this, [this]() {
+        qint64 saved = 0;
+        const int collapsed = AgentController::instance().compactConversationNow(&saved);
+        if (collapsed > 0) {
+            m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                         tr("已压缩 %1 条较早历史，节省约 %2 tokens。").arg(collapsed).arg(saved));
+        } else {
+            m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System, tr("当前对话无需压缩。"));
+        }
+    });
+    connect(m_agentChatPanel, &AgentChatPanel::checkpointMenuRequested, this, [this](const QPoint& globalPos) {
+        QMenu menu(this);
+        QAction* saveCpAction = menu.addAction(tr("保存工程检查点…"));
+        connect(saveCpAction, &QAction::triggered, this, [this]() {
+            Project* project = ProjectManager::instance().currentProject();
+            if (!project) {
+                m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                             tr("当前未打开工程，无法保存检查点。"));
+                return;
+            }
+            bool ok = false;
+            const QString label = QInputDialog::getText(this, tr("保存检查点"), tr("检查点名称："), QLineEdit::Normal,
+                                                        tr("手动检查点"), &ok);
+            if (!ok)
+                return;
+            const QString id = AgentController::instance().createProjectCheckpoint(label);
+            m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                         id.isEmpty() ? tr("检查点保存失败。")
+                                                      : tr("已保存检查点：%1 (%2)").arg(label, id));
+        });
+
+        QAction* saveSessAction = menu.addAction(tr("保存当前会话"));
+        connect(saveSessAction, &QAction::triggered, this, [this]() {
+            const bool saved = AgentController::instance().saveSessionForCurrentProject();
+            m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                         saved ? tr("已保存当前工程的 Agent 会话。")
+                                               : tr("请先将工程保存到磁盘后再保存会话。"));
+        });
+
+        QAction* restoreSessAction = menu.addAction(tr("恢复上次会话"));
+        connect(restoreSessAction, &QAction::triggered, this, [this]() {
+            if (!AgentController::instance().restoreSessionForCurrentProject()) {
+                m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System, tr("未找到当前工程已保存的会话。"));
+            }
+        });
+
+        QAction* clearAction = menu.addAction(tr("新建/清空对话"));
+        connect(clearAction, &QAction::triggered, this, [this]() {
+            AgentController::instance().clearConversation();
+            m_agentChatPanel->restoreMessages({});
+        });
+
+        if (Project* project = ProjectManager::instance().currentProject()) {
+            const QList<AgentSessionStore::CheckpointInfo> checkpoints = AgentSessionStore::listCheckpoints(project);
+            if (!checkpoints.isEmpty()) {
+                menu.addSeparator();
+                QMenu* cpSub = menu.addMenu(tr("回滚到检查点"));
+                const int count = qMin(10, checkpoints.size());
+                for (int i = 0; i < count; ++i) {
+                    const AgentSessionStore::CheckpointInfo& cp = checkpoints.at(i);
+                    QAction* act = cpSub->addAction(
+                        tr("%1 (%2模块 / %3)").arg(cp.label).arg(cp.moduleCount).arg(cp.timestamp.left(19)));
+                    const QString cpId = cp.id;
+                    connect(act, &QAction::triggered, this, [this, cpId]() {
+                        if (!AgentController::instance().restoreProjectCheckpoint(cpId)) {
+                            m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                                         tr("回滚检查点失败（请确认流程未在运行）。"));
+                        } else {
+                            m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                                         tr("已回滚工程和对话至检查点 %1。").arg(cpId));
+                        }
+                    });
+                }
+            }
+        }
+        menu.exec(globalPos);
+    });
+    m_agentChatPanel->setMentionProvider([](QChar trigger) -> QList<AgentChatPanel::MentionEntry> {
+        QList<AgentChatPanel::MentionEntry> items;
+        Project* project = ProjectManager::instance().currentProject();
+        if (trigger == QLatin1Char('@') && project) {
+            for (const ModuleInstance& m : project->modules()) {
+                const QString label = m.name.isEmpty() ? m.moduleId : m.name;
+                items.append({label, QStringLiteral("@%1(id=%2)").arg(label, m.id), m.moduleId});
+            }
+        } else if (trigger == QLatin1Char('#') && project) {
+            for (const ProjectFlow& flow : project->flows()) {
+                items.append(
+                    {flow.name.isEmpty() ? flow.id : flow.name, QStringLiteral("#flow:%1").arg(flow.id), flow.id});
+            }
+        } else if (trigger == QLatin1Char('$')) {
+            for (const GlobalVariableSnapshot& var : GlobalVarManager::instance().userVariableSnapshots()) {
+                items.append({var.name, QStringLiteral("$%1").arg(var.name), VarModel::dataTypeToString(var.type)});
+            }
+        }
+        return items;
+    });
 
     // ===== Tab 4: Agent 操作日志 =====
     m_agentActionLogWidget = new AgentActionLogWidget(m_logTerminalTabs);

@@ -1022,7 +1022,8 @@ QJsonObject AgentActor::connectModules(const QJsonObject& params) {
     if (fromPort.isEmpty())
         fromPort = QStringLiteral("image");
     QString toPort = params.value("toPort").toString().trimmed();
-    const PortSpec* output = findPort(fromInfo.outputPorts, fromPort);
+    const QList<PortSpec> fromOutputs = resolveModuleOutputPorts(*fromModule, fromInfo);
+    const PortSpec* output = findPort(fromOutputs, fromPort);
     const bool fromIsControl = fromPort == QLatin1String("next") || (output && output->control);
     if (toPort.isEmpty()) {
         toPort = fromIsControl ? QStringLiteral("control")

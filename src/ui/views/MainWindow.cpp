@@ -1495,9 +1495,8 @@ void MainWindow::onProjectOpened(Project* project) {
             m_flowCanvas->m_syncingFromProject = false;
         }
         m_modulesNeedSync = true;
-        for (const ModuleInstance& module : project->modules()) {
-            markModuleDirty(module.id);
-        }
+        // 仅令入边目标模块及其下游失效：上游与兄弟分支的已运行输出与流程计时保持完整。
+        markModuleDirty(conn.toModuleId);
         if (!m_selectedModuleId.isEmpty()) {
             refreshInspectorInputSources(m_selectedModuleId);
         }
@@ -1516,9 +1515,7 @@ void MainWindow::onProjectOpened(Project* project) {
             m_flowCanvas->m_syncingFromProject = false;
         }
         m_modulesNeedSync = true;
-        for (const ModuleInstance& module : project->modules()) {
-            markModuleDirty(module.id);
-        }
+        markModuleDirty(toId);
         if (!m_selectedModuleId.isEmpty()) {
             refreshInspectorInputSources(m_selectedModuleId);
         }
@@ -1533,9 +1530,7 @@ void MainWindow::onProjectOpened(Project* project) {
                 m_flowCanvas->m_syncingFromProject = false;
             }
             m_modulesNeedSync = true;
-            for (const ModuleInstance& module : project->modules()) {
-                markModuleDirty(module.id);
-            }
+            markModuleDirty(toId);
             if (!m_selectedModuleId.isEmpty()) {
                 refreshInspectorInputSources(m_selectedModuleId);
             }
@@ -1552,12 +1547,31 @@ void MainWindow::onProjectOpened(Project* project) {
     if (m_flowLayoutCoordinator) {
         m_flowLayoutCoordinator->setProject(project);
     }
+
+    // 工程打开时自动恢复上次 Agent 会话（重启上下文恢复）：配置允许且当前对话为空时才恢复，
+    // 不覆盖进行中的对话；sessionRestored/planUpdated/usageStatsUpdated 信号驱动面板刷新。
+    // 检查点回滚触发的重入（m_suppressAgentAutoRestore）不恢复——回滚自带对话状态。
+    if (ConfigManager::instance().groupBool("agent", "autoRestoreSession", true) && !m_suppressAgentAutoRestore &&
+        !AgentController::instance().hasConversationHistory()) {
+        AgentController::instance().restoreSessionForCurrentProject();
+    }
 }
 
 void MainWindow::onProjectClosed() {
     if (m_flowLayoutCoordinator) {
         m_flowLayoutCoordinator->setProject(nullptr);
     }
+
+    // 工程关闭/切换时隔离 Agent 对话：会话已随轮末自动保存持久化到 .dproj 目录，
+    // 此处只清内存状态——否则新工程因「对话非空」跳过自动恢复，旧工程聊天记录
+    // 泄漏进新工程，且下一轮末保存会把旧对话覆盖写入新工程的 session.json。
+    // 在途确认批次保留（preservePendingTransaction）：由工程指纹过期机制优雅失效。
+    AgentController::instance().clearConversation(true);
+    if (m_agentChatPanel)
+        m_agentChatPanel->restoreMessages(QList<AgentMessage>());
+    // token 标签由 llmUsageReported 显示并残留；工程关闭时显式隐藏，避免旧工程用量滞留状态栏。
+    if (m_agentTokenLabel)
+        m_agentTokenLabel->hide();
 
     m_pendingUserInputPauseModuleId.clear();
     m_pendingStepAfterUserInput = false;
@@ -3093,12 +3107,33 @@ void MainWindow::loadAgentSettings() {
     if (AgentActor* actor = AgentController::instance().actor()) {
         // QPointer 守卫：AgentController 是进程级单例，MainWindow 可能先于它析构
         QPointer<MainWindow> guard(this);
-        actor->setViewportImageProvider([guard](QString* error) -> QImage {
+        actor->setViewportImageProvider([guard](const QString& viewportId, QString* error) -> QImage {
             if (guard) {
-                if (ViewportWidget* viewport = guard->primaryDataSourceViewport()) {
+                // 指定视口：截合成画面（含叠加/3D 渲染）；空 id：遗留主数据源视口语义。
+                ViewportWidget* viewport = nullptr;
+                if (viewportId.isEmpty()) {
+                    viewport = guard->primaryDataSourceViewport();
+                } else if (guard->m_displayManager) {
+                    viewport = guard->m_displayManager->viewport(viewportId);
+                }
+                if (viewport) {
+                    if (!viewportId.isEmpty()) {
+                        const QImage composited = viewport->captureRenderSnapshot();
+                        if (!composited.isNull())
+                            return composited;
+                    }
                     const QImage image = viewport->currentImage();
                     if (!image.isNull())
                         return image;
+                    if (!viewportId.isEmpty()) {
+                        if (error)
+                            *error = QString("Viewport '%1' has no displayable content").arg(viewportId);
+                        return {}; // 指定视口不回退 lastOutput（避免「要 B 给 A」）
+                    }
+                } else if (!viewportId.isEmpty()) {
+                    if (error)
+                        *error = QString("Unknown viewport: %1").arg(viewportId);
+                    return {};
                 }
             }
             const ImageData lastOutput = RunEngine::instance().lastOutput();
@@ -3130,6 +3165,9 @@ void MainWindow::loadAgentSettings() {
         client->setTemperature(cfg.groupDouble("agent", "temperature", 0.3));
         client->setMaxTokens(cfg.groupInt("agent", "maxTokens", 4096));
         client->setToolsEnabled(cfg.groupBool("agent", "toolsEnabled", true));
+        // Tool Calling 约束（P0-1）：parallel_tool_calls 与 strict Structured Outputs（默认关）。
+        client->setParallelToolCalls(cfg.groupBool("agent", "parallelToolCalls", false));
+        client->setStrictToolSchema(cfg.groupBool("agent", "strictToolSchema", false));
         // L3：visionEnabled 缺省时用模型名启发式（不写回配置，避免把猜测变成用户设置）
         if (cfg.containsGroupKey("agent", "visionEnabled"))
             client->setVisionEnabled(cfg.groupBool("agent", "visionEnabled", true));

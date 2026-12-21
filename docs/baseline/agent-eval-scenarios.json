@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "description": "DeepLux Embedded Agent Industrial Vision Evaluation Baseline",
+  "scenarios": [
+    {
+      "id": "eval_01_layered_tool_disclosure",
+      "category": "architecture",
+      "goal": "Core tier excludes specialized SAM/camera schemas initially; search_tools unlocks them on demand.",
+      "expectedTools": ["search_tools"]
+    },
+    {
+      "id": "eval_02_prompt_cache_prefix_stability",
+      "category": "architecture",
+      "goal": "Static systemPrompt stays byte-identical across turns while dynamicStateContext moves to ephemeralContext.",
+      "expectedBehavior": "staticSystemPrompt invariant when project modules/events mutate"
+    },
+    {
+      "id": "eval_03_port_graph_plugin_discovery",
+      "category": "vision_3d",
+      "goal": "Discover PointCloud3D-compatible plugins including HymsonPlanarDegree and DefectDetection via find_plugins_by_port.",
+      "expectedTools": ["find_plugins_by_port"]
+    },
+    {
+      "id": "eval_04_bm25_bilingual_knowledge_search",
+      "category": "knowledge",
+      "goal": "Retrieve HymsonPlanarDegree / CropImage / Multi-Viewport documentation from Chinese synonym queries via read_documentation.",
+      "expectedTools": ["read_documentation"]
+    },
+    {
+      "id": "eval_05_tune_with_auto_rollback",
+      "category": "closed_loop",
+      "goal": "tune_node_with_rollback restores prior module parameters when verification fails or required outputs are missing.",
+      "expectedTools": ["tune_node_with_rollback"]
+    },
+    {
+      "id": "eval_06_compaction_and_checkpoint_rollback",
+      "category": "persistence",
+      "goal": "Soft context compaction summarizes earlier turns while preserving invariants; AgentSessionStore checkpoints restore project and chat state.",
+      "expectedTools": ["update_plan"]
+    }
+  ]
+}

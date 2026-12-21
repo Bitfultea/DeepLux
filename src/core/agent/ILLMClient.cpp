@@ -70,7 +70,35 @@ QJsonArray AgentConversation::toOpenAIMessages(ReasoningEcho echo, const QString
             obj["tool_call_id"] = msg.toolCallId;
         }
 
+        // 若本条已是末尾真实 user 消息且存在动态上下文，内联前置以保前缀缓存（不污染早期消息、不改变多模态分片数量）。
+        const bool isTailUser =
+            !ephemeralContext.isEmpty() && i == messages.size() - 1 && msg.role == QStringLiteral("user");
+        if (isTailUser) {
+            const QString contextBlock =
+                QStringLiteral("<runtime_context>\n%1\n</runtime_context>\n\n").arg(ephemeralContext);
+            if (obj["content"].isArray()) {
+                QJsonArray contentArr = obj["content"].toArray();
+                if (!contentArr.isEmpty() &&
+                    contentArr.first().toObject().value(QStringLiteral("type")).toString() == QLatin1String("text")) {
+                    QJsonObject first = contentArr.first().toObject();
+                    first[QStringLiteral("text")] = contextBlock + first.value(QStringLiteral("text")).toString();
+                    contentArr[0] = first;
+                } else {
+                    contentArr.prepend(QJsonObject{{"type", "text"}, {"text", contextBlock}});
+                }
+                obj["content"] = contentArr;
+            } else {
+                obj["content"] = contextBlock + obj["content"].toString();
+            }
+        }
+
         arr.append(obj);
+    }
+
+    if (!ephemeralContext.isEmpty() && (messages.isEmpty() || messages.constLast().role != QStringLiteral("user"))) {
+        arr.append(QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
+                               {QStringLiteral("content"),
+                                QStringLiteral("<runtime_context>\n%1\n</runtime_context>").arg(ephemeralContext)}});
     }
 
     return arr;

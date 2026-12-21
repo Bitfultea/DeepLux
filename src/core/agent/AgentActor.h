@@ -74,7 +74,9 @@ public:
     static QString resultFailureCode(const QJsonObject& result);
     QStringList supportedTools() const;
     bool toolUndoable(const QString& toolName) const;
-    using ViewportImageProvider = std::function<QImage(QString* error)>;
+    // 视口图像提供者：viewportId 为空 = 主数据源视口（遗留语义）；非空 = 指定视口的
+    // 合成画面（含叠加/3D 渲染，由 MainWindow 侧 captureRenderSnapshot 提供）。
+    using ViewportImageProvider = std::function<QImage(const QString& viewportId, QString* error)>;
     void setViewportImageProvider(ViewportImageProvider provider);
     void abortRunningTool();
 
@@ -182,6 +184,9 @@ private:
     QJsonObject validateFlow(const QJsonObject& params);
     QJsonObject stopFlow(const QJsonObject& params);
     QJsonObject getFlowState(const QJsonObject& params);
+    QJsonObject listFlows(const QJsonObject& params);
+    QJsonObject createFlow(const QJsonObject& params);
+    QJsonObject setActiveFlow(const QJsonObject& params);
     QJsonObject getAvailablePlugins(const QJsonObject& params);
     QJsonObject listCameras(const QJsonObject& params);
     QJsonObject getCameraDiscoveryTargets(const QJsonObject& params);
@@ -211,8 +216,13 @@ private:
     QJsonObject getNodeRuntimeOutputs(const QJsonObject& params);
     QJsonObject getExecutionLogs(const QJsonObject& params);
     QJsonObject tuneNodeAndVerify(const QJsonObject& params);
+    QJsonObject tuneNodeWithRollback(const QJsonObject& params);
     QJsonObject captureViewportImage(const QJsonObject& params);
     QJsonObject exportNodeOutput(const QJsonObject& params);
+    QJsonObject inspectViewportOrPort(const QJsonObject& params);
+    QJsonObject searchTools(const QJsonObject& params);
+    QJsonObject findPluginsByPort(const QJsonObject& params);
+    QJsonObject updatePlan(const QJsonObject& params);
     bool ensureEngineLoaded(QString* error, bool forceReload = false);
     bool engineMatchesProject(const Project* project) const;
     RunWaitResult runAndWait(const QString& mode, int timeoutMs, bool forceReload,

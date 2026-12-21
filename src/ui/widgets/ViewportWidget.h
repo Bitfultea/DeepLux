@@ -67,6 +67,7 @@ public:
         return m_3dContent;
     }
     QImage currentImage() const;
+    QImage captureRenderSnapshot() const;
     ImageCoordinateProvenance imageCoordinateProvenance() const {
         return m_imageCoordinateProvenance;
     }

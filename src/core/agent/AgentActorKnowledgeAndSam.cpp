@@ -320,9 +320,54 @@ QJsonObject AgentActor::readDocumentation(const QJsonObject& params) {
                            {"hasMore", false}};
     }
 
-    // 遍历全部知识库文档（内置 + 用户添加），按二、三级标题分节，匹配 topic 关键词。
-    // 插件手册以三级标题组织具体模块；细分后可避免分类长段落截断掉靠后的模块。
-    QStringList relevant;
+    // 遍历全部知识库文档（内置 + 用户添加），按二、三级标题分节；
+    // 兼顾精确子串命中、中英文分词/二元切片与 BM25 相关性排序，提高中文语义与多词检索召回率。
+    struct DocSection {
+        QString docName;
+        QString titleLower;
+        QString textLower;
+        QString formatted;
+        QHash<QString, int> termFreq;
+        int tokenCount = 0;
+        int order = 0;
+    };
+    auto tokenizeText = [](const QString& input) -> QStringList {
+        const QString lower = input.toLower();
+        QStringList tokens;
+        static const QRegularExpression wordRe(QStringLiteral("[a-z0-9_.:-]+"));
+        QRegularExpressionMatchIterator it = wordRe.globalMatch(lower);
+        while (it.hasNext()) {
+            const QString w = it.next().captured(0);
+            if (!w.isEmpty())
+                tokens.append(w);
+        }
+        // 提取连续 CJK 字符做 2-gram + 单字补齐，无需外部分词器即可匹配中文术语
+        QString cjkRun;
+        auto flushCjk = [&]() {
+            if (cjkRun.isEmpty())
+                return;
+            if (cjkRun.size() == 1) {
+                tokens.append(cjkRun);
+            } else {
+                for (int i = 0; i + 1 < cjkRun.size(); ++i)
+                    tokens.append(cjkRun.mid(i, 2));
+                if (cjkRun.size() <= 6)
+                    tokens.append(cjkRun);
+            }
+            cjkRun.clear();
+        };
+        for (const QChar ch : lower) {
+            if (ch.unicode() >= 0x4E00 && ch.unicode() <= 0x9FFF)
+                cjkRun.append(ch);
+            else
+                flushCjk();
+        }
+        flushCjk();
+        return tokens;
+    };
+
+    QList<DocSection> allSections;
+    int seq = 0;
     for (const QString& path : knowledgePaths) {
         QFile file(path);
         if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -346,13 +391,118 @@ QJsonObject AgentActor::readDocumentation(const QJsonObject& params) {
         if (!currentSection.isEmpty())
             sections.append(currentSection);
         for (const QString& sec : sections) {
-            if (sec.toLower().contains(topic) || topic == "all") {
-                // 截断过长段落
-                QString body =
-                    sec.length() > 2000 ? sec.left(2000) + "\n... (truncated, use more specific topic)" : sec.trimmed();
-                relevant.append(QStringLiteral("[来源: %1]\n%2").arg(docName, body));
+            const QString body =
+                sec.length() > 2000 ? sec.left(2000) + "\n... (truncated, use more specific topic)" : sec.trimmed();
+            const int nl = sec.indexOf(QLatin1Char('\n'));
+            const QString heading = (nl >= 0 ? sec.left(nl) : sec).toLower();
+            DocSection record;
+            record.docName = docName;
+            record.titleLower = heading;
+            record.textLower = sec.toLower();
+            record.formatted = QStringLiteral("[来源: %1]\n%2").arg(docName, body);
+            record.order = seq++;
+            const QStringList tokens = tokenizeText(sec);
+            record.tokenCount = qMax(1, tokens.size());
+            for (const QString& tok : tokens)
+                record.termFreq[tok] += 1;
+            allSections.append(std::move(record));
+        }
+    }
+
+    QStringList relevant;
+    if (topic == QLatin1String("all")) {
+        for (const DocSection& s : allSections)
+            relevant.append(s.formatted);
+    } else if (!allSections.isEmpty()) {
+        // 机器视觉领域中英文同义扩展（仅追加，不丢原始词）
+        static const QVector<QStringList> synonymGroups{
+            {QStringLiteral("点云"), QStringLiteral("pointcloud"), QStringLiteral("point_cloud"),
+             QStringLiteral("pointcloud3d"), QStringLiteral("3d")},
+            {QStringLiteral("平面度"), QStringLiteral("flatness"), QStringLiteral("hymsonplanardegree"),
+             QStringLiteral("planardegree"), QStringLiteral("fitplane")},
+            {QStringLiteral("缺陷"), QStringLiteral("defect"), QStringLiteral("defectdetection")},
+            {QStringLiteral("间隙"), QStringLiteral("gap"), QStringLiteral("gapmeasure3d"),
+             QStringLiteral("measuregap")},
+            {QStringLiteral("裁剪"), QStringLiteral("crop"), QStringLiteral("cropimage"), QStringLiteral("rectangles"),
+             QStringLiteral("region")},
+            {QStringLiteral("视口"), QStringLiteral("分屏"), QStringLiteral("viewport"), QStringLiteral("split2"),
+             QStringLiteral("split3"), QStringLiteral("grid4")},
+            {QStringLiteral("流程"), QStringLiteral("flow"), QStringLiteral("工位"), QStringLiteral("workflow")},
+            {QStringLiteral("标定"), QStringLiteral("calibration"), QStringLiteral("npoint")},
+        };
+        QSet<QString> queryTerms;
+        for (const QString& tok : tokenizeText(topic))
+            queryTerms.insert(tok);
+        for (const QStringList& group : synonymGroups) {
+            bool hit = false;
+            for (const QString& g : group) {
+                if (topic.contains(g) || queryTerms.contains(g)) {
+                    hit = true;
+                    break;
+                }
+            }
+            if (hit) {
+                for (const QString& g : group) {
+                    queryTerms.insert(g);
+                    for (const QString& sub : tokenizeText(g))
+                        queryTerms.insert(sub);
+                }
             }
         }
+
+        double avgDocLen = 0.0;
+        for (const DocSection& s : allSections)
+            avgDocLen += s.tokenCount;
+        avgDocLen = qMax(1.0, avgDocLen / static_cast<double>(allSections.size()));
+
+        QHash<QString, int> docFreq;
+        for (const QString& term : queryTerms) {
+            int df = 0;
+            for (const DocSection& s : allSections) {
+                if (s.termFreq.contains(term))
+                    ++df;
+            }
+            docFreq.insert(term, df);
+        }
+
+        struct ScoredSection {
+            double score = 0.0;
+            int order = 0;
+            QString formatted;
+        };
+        QList<ScoredSection> scored;
+        constexpr double k1 = 1.2;
+        constexpr double b = 0.75;
+        const double totalDocs = static_cast<double>(allSections.size());
+        for (const DocSection& s : allSections) {
+            double score = 0.0;
+            const bool exactBodyHit = s.textLower.contains(topic);
+            const bool exactTitleHit = s.titleLower.contains(topic);
+            if (exactTitleHit)
+                score += 2000.0;
+            else if (exactBodyHit)
+                score += 1000.0;
+
+            for (const QString& term : queryTerms) {
+                const int tf = s.termFreq.value(term, 0);
+                if (tf <= 0)
+                    continue;
+                const int df = docFreq.value(term, 0);
+                const double idf = std::log((totalDocs - df + 0.5) / (df + 0.5) + 1.0);
+                const double norm = tf * (k1 + 1.0) / (tf + k1 * (1.0 - b + b * s.tokenCount / avgDocLen));
+                const double titleBoost = s.titleLower.contains(term) ? 2.0 : 1.0;
+                score += idf * norm * titleBoost;
+            }
+            if (score > 0.0)
+                scored.append({score, s.order, s.formatted});
+        }
+        std::sort(scored.begin(), scored.end(), [](const ScoredSection& a, const ScoredSection& b) {
+            if (std::abs(a.score - b.score) > 1e-6)
+                return a.score > b.score;
+            return a.order < b.order;
+        });
+        for (const ScoredSection& item : scored)
+            relevant.append(item.formatted);
     }
 
     const int totalSections = relevant.size();
@@ -1109,36 +1259,121 @@ QJsonObject AgentActor::tuneNodeAndVerify(const QJsonObject& params) {
 }
 
 QJsonObject AgentActor::captureViewportImage(const QJsonObject& params) {
-    Q_UNUSED(params)
+    // 多视口/多区域截图（Visual-in-the-Loop 升级）：
+    // - viewportId：指定视口的合成画面（含 ROI/拟合叠加与 3D 渲染结果）；
+    // - regionId：CropImage 区域——先解析固定到该区域的视口绑定，回退模块 region:<id> 端口输出图；
+    // - 两者皆空：遗留路径（主数据源视口 → 上一帧流程输出）。
+    const QString requestedViewportId = params.value(QStringLiteral("viewportId")).toString().trimmed();
+    QString regionId = params.value(QStringLiteral("regionId")).toString().trimmed();
+    if (regionId.startsWith(QStringLiteral("region:"))) {
+        regionId = regionId.section(QLatin1Char(':'), 1); // 兼容端口 id 写法 region:rect_1
+    }
+    Project* proj = ProjectManager::instance().currentProject();
+    RunEngine& engine = RunEngine::instance();
+
+    // regionId → 固定到该区域的视口（工程绑定，pinnedRegionId 兼容 region: 前缀）。
+    QString effectiveViewportId = requestedViewportId;
+    QImage regionImage;
+    if (!regionId.isEmpty() && effectiveViewportId.isEmpty() && proj) {
+        for (const ViewportBinding& binding : proj->viewportBindings()) {
+            QString pinnedRegion = binding.pinnedRegionId;
+            if (pinnedRegion.startsWith(QStringLiteral("region:"))) {
+                pinnedRegion = pinnedRegion.section(QLatin1Char(':'), 1);
+            }
+            if (pinnedRegion == regionId && !binding.viewportId.isEmpty()) {
+                effectiveViewportId = binding.viewportId;
+                break;
+            }
+        }
+    }
+    // 无绑定视口可解析 → 回退模块 region:<id> 端口的运行输出图（与 export_node_output 同源，忙时拒绝）。
+    if (!regionId.isEmpty() && effectiveViewportId.isEmpty()) {
+        if (engine.isBusy()) {
+            return errorObject(QStringLiteral("Flow is running; stop it before capturing a region output image"),
+                               QStringLiteral("engine_busy"));
+        }
+        if (!proj) {
+            return errorObject(QStringLiteral("No project opened"), QStringLiteral("no_project"));
+        }
+        for (const ModuleInstance& instance : proj->modules()) {
+            // 与 resolveNodeRef 一致地解析引擎注册键（显示名优先、实例 id 兜底）：
+            // loadProject 现以 instanceName=inst.id 注册，此处为防御性对齐——
+            // 未来注册键变化时不会静默查空、误报 region_not_resolved。
+            QString runtimeKey;
+            if (engine.getModule(instance.name))
+                runtimeKey = instance.name;
+            else if (engine.getModule(instance.id))
+                runtimeKey = instance.id;
+            else
+                continue;
+            const QVariant imageValue = engine.nodePortOutputs(runtimeKey).value(QStringLiteral("region:") + regionId);
+            if (imageValue.userType() == qMetaTypeId<ImageData>()) {
+                const ImageData data = imageValue.value<ImageData>();
+                if (data.isValid()) {
+                    regionImage = data.toQImage();
+                    break;
+                }
+            }
+        }
+        if (regionImage.isNull()) {
+            return errorObject(QString("Region '%1' is not pinned to any viewport and no module produced "
+                                       "region:%1 output — run the flow or pin a viewport to it first")
+                                   .arg(regionId),
+                               QStringLiteral("region_not_resolved"));
+        }
+    }
+
     QImage image;
     QString source;
     QString providerError;
-    if (m_viewportImageProvider) {
-        image = m_viewportImageProvider(&providerError);
-        if (!image.isNull())
-            source = QStringLiteral("viewport");
-    }
-    if (image.isNull()) {
-        const ImageData last = RunEngine::instance().lastOutput();
-        if (last.isValid()) {
-            image = last.toQImage();
-            source = QStringLiteral("last_output");
+    if (!effectiveViewportId.isEmpty()) {
+        // 显式视口：只认该视口内容，不回退 lastOutput（避免「要 B 给 A」的假成功）。
+        if (m_viewportImageProvider) {
+            image = m_viewportImageProvider(effectiveViewportId, &providerError);
         }
-    }
-    if (image.isNull()) {
-        return errorObject(providerError.isEmpty() ? QStringLiteral("No image available in the viewport")
-                                                   : providerError,
-                           QStringLiteral("no_image"));
+        if (image.isNull()) {
+            return errorObject(providerError.isEmpty()
+                                   ? QString("Viewport '%1' has no displayable content").arg(effectiveViewportId)
+                                   : providerError,
+                               QStringLiteral("no_image"));
+        }
+        source = QStringLiteral("viewport");
+    } else if (!regionImage.isNull()) {
+        image = regionImage;
+        source = QStringLiteral("region_output");
+    } else {
+        if (m_viewportImageProvider) {
+            image = m_viewportImageProvider(QString(), &providerError);
+            if (!image.isNull())
+                source = QStringLiteral("viewport");
+        }
+        if (image.isNull()) {
+            const ImageData last = engine.lastOutput();
+            if (last.isValid()) {
+                image = last.toQImage();
+                source = QStringLiteral("last_output");
+            }
+        }
+        if (image.isNull()) {
+            return errorObject(providerError.isEmpty() ? QStringLiteral("No image available in the viewport")
+                                                       : providerError,
+                               QStringLiteral("no_image"));
+        }
     }
     const QString path = AgentToolImage::writeImage(image, QStringLiteral("capture_viewport_image"));
     if (path.isEmpty())
         return errorObject(QStringLiteral("Failed to write image: cannot save PNG"),
                            QStringLiteral("image_write_failed"));
-    return QJsonObject{{QStringLiteral("imagePath"), path},
+    QJsonObject result{{QStringLiteral("imagePath"), path},
                        {QStringLiteral("width"), image.width()},
                        {QStringLiteral("height"), image.height()},
                        {QStringLiteral("source"), source},
                        {QStringLiteral("bytes"), static_cast<double>(QFileInfo(path).size())}};
+    if (!effectiveViewportId.isEmpty())
+        result.insert(QStringLiteral("viewportId"), effectiveViewportId);
+    if (!regionId.isEmpty())
+        result.insert(QStringLiteral("regionId"), regionId);
+    return result;
 }
 
 QJsonObject AgentActor::exportNodeOutput(const QJsonObject& params) {
@@ -1189,6 +1424,208 @@ QJsonObject AgentActor::exportNodeOutput(const QJsonObject& params) {
                        {QStringLiteral("source"), source},
                        {QStringLiteral("format"), format},
                        {QStringLiteral("bytes"), static_cast<double>(QFileInfo(path).size())}};
+}
+
+QJsonObject AgentActor::searchTools(const QJsonObject& params) {
+    const QString query = params.value(QStringLiteral("query")).toString().trimmed();
+    const QString category = params.value(QStringLiteral("category")).toString().trimmed();
+    // 空查询守卫：query 与 category 皆空会命中全部工具并一次性解锁多个领域分组，
+    // 削弱分层按需加载的省 token 效果（审核问题 #4）。
+    if (query.isEmpty() && category.isEmpty())
+        return errorObject(QStringLiteral("search_tools requires a non-empty 'query' or 'category'"),
+                           QStringLiteral("invalid_param"));
+    const int limit = qBound(1, params.value(QStringLiteral("limit")).toInt(15), 50);
+
+    const QList<ToolDefinition> matched = ToolSchema::instance().searchTools(query, category, limit);
+    QJsonArray toolsArray;
+    QSet<QString> activatedCategories;
+    for (const ToolDefinition& tool : matched) {
+        if (!tool.category.isEmpty() && tool.category != QLatin1String("core"))
+            activatedCategories.insert(tool.category);
+        QJsonArray paramNames;
+        for (const ToolParam& p : tool.params)
+            paramNames.append(p.name);
+        toolsArray.append(QJsonObject{{QStringLiteral("name"), tool.name},
+                                      {QStringLiteral("category"), tool.category},
+                                      {QStringLiteral("readOnly"), tool.readOnly},
+                                      {QStringLiteral("dangerous"), tool.dangerous},
+                                      {QStringLiteral("description"), tool.description},
+                                      {QStringLiteral("paramNames"), paramNames}});
+    }
+    QStringList cats = activatedCategories.values();
+    cats.sort();
+    QJsonArray catsJson;
+    for (const QString& c : cats)
+        catsJson.append(c);
+    return QJsonObject{
+        {QStringLiteral("status"), QStringLiteral("ok")},
+        {QStringLiteral("total"), toolsArray.size()},
+        {QStringLiteral("activatedCategories"), catsJson},
+        {QStringLiteral("availableCategories"), QJsonArray::fromStringList(ToolSchema::instance().categories())},
+        {QStringLiteral("tools"), toolsArray}};
+}
+
+QJsonObject AgentActor::updatePlan(const QJsonObject& params) {
+    const QJsonValue stepsValue = params.value(QStringLiteral("steps"));
+    if (!stepsValue.isArray())
+        return makeToolError(QStringLiteral("steps must be an array"), QStringLiteral("INVALID_PARAM"));
+    const QJsonArray rawSteps = stepsValue.toArray();
+    if (rawSteps.size() > 16)
+        return makeToolError(QStringLiteral("At most 16 plan steps are allowed"), QStringLiteral("INVALID_PARAM"));
+
+    static const QSet<QString> validStatuses{QStringLiteral("pending"), QStringLiteral("in_progress"),
+                                             QStringLiteral("done"), QStringLiteral("skipped"),
+                                             QStringLiteral("failed")};
+    QJsonArray normalizedSteps;
+    for (const QJsonValue& val : rawSteps) {
+        if (!val.isObject())
+            return makeToolError(QStringLiteral("Each plan step must be an object"), QStringLiteral("INVALID_PARAM"));
+        const QJsonObject step = val.toObject();
+        const QString title = step.value(QStringLiteral("title")).toString().trimmed();
+        const QString status = step.value(QStringLiteral("status")).toString(QStringLiteral("pending")).trimmed();
+        if (title.isEmpty() || !validStatuses.contains(status))
+            return makeToolError(QStringLiteral("Step requires non-empty title and valid status"),
+                                 QStringLiteral("INVALID_PARAM"));
+        normalizedSteps.append(QJsonObject{{QStringLiteral("title"), title}, {QStringLiteral("status"), status}});
+    }
+    return QJsonObject{{QStringLiteral("status"), QStringLiteral("ok")},
+                       {QStringLiteral("total"), normalizedSteps.size()},
+                       {QStringLiteral("steps"), normalizedSteps}};
+}
+
+QJsonObject AgentActor::inspectViewportOrPort(const QJsonObject& params) {
+    const QString viewportId = params.value(QStringLiteral("viewportId")).toString().trimmed();
+    const QString nodeName = params.value(QStringLiteral("nodeName")).toString().trimmed();
+    const QString port = params.value(QStringLiteral("port")).toString(QStringLiteral("image")).trimmed();
+    const QString format = params.value(QStringLiteral("format")).toString(QStringLiteral("png")).toLower();
+    if (format != QLatin1String("png") && format != QLatin1String("jpg"))
+        return errorObject(QStringLiteral("Unsupported image format"), QStringLiteral("INVALID_PARAM"));
+
+    if (!viewportId.isEmpty()) {
+        const QJsonObject guiRes = AgentController::instance().executeDataSourceViewAction(
+            QStringLiteral("__capture_viewport_image"),
+            QJsonObject{{QStringLiteral("viewportId"), viewportId}, {QStringLiteral("format"), format}});
+        if (!guiRes.contains(QStringLiteral("error")))
+            return guiRes;
+        if (nodeName.isEmpty())
+            return guiRes;
+    }
+
+    if (nodeName.isEmpty())
+        return errorObject(QStringLiteral("Either viewportId or nodeName is required"),
+                           QStringLiteral("MISSING_PARAM"));
+
+    Project* project = ProjectManager::instance().currentProject();
+    if (!project)
+        return errorObject(QStringLiteral("No project opened"), QStringLiteral("no_project"));
+    RunEngine& engine = RunEngine::instance();
+    if (engine.isBusy())
+        return errorObject(QStringLiteral("Flow is running; stop it before inspecting node output"),
+                           QStringLiteral("engine_busy"));
+    QString loadError;
+    if (!ensureEngineLoaded(&loadError))
+        return errorObject(loadError, QStringLiteral("engine_load_failed"));
+
+    NodeRef ref;
+    if (!resolveNodeRef(project, nodeName, &ref))
+        return errorObject(QString("Module not found: %1").arg(nodeName), QStringLiteral("node_not_found"));
+
+    const PortValueMap ports = engine.nodePortOutputs(ref.runtimeName);
+    QImage image;
+    const QVariant portValue = ports.value(port);
+    if (portValue.userType() == qMetaTypeId<ImageData>()) {
+        const ImageData data = portValue.value<ImageData>();
+        if (data.isValid())
+            image = data.toQImage();
+    }
+    if (image.isNull() && port == QLatin1String("image")) {
+        const ImageData fallback = engine.moduleOutput(ref.runtimeName);
+        if (fallback.isValid())
+            image = fallback.toQImage();
+    }
+    if (image.isNull())
+        return errorObject(QString("Port '%1.%2' has no image output").arg(ref.runtimeName, port),
+                           QStringLiteral("no_image_output"));
+
+    const QString path = AgentToolImage::writeImage(image, QStringLiteral("inspect_port"), format);
+    if (path.isEmpty())
+        return errorObject(QStringLiteral("Failed to write image"), QStringLiteral("image_write_failed"));
+    return QJsonObject{{QStringLiteral("imagePath"), path},
+                       {QStringLiteral("width"), image.width()},
+                       {QStringLiteral("height"), image.height()},
+                       {QStringLiteral("source"), QStringLiteral("module_port")},
+                       {QStringLiteral("node"), ref.runtimeName},
+                       {QStringLiteral("port"), port},
+                       {QStringLiteral("format"), format},
+                       {QStringLiteral("bytes"), static_cast<double>(QFileInfo(path).size())}};
+}
+
+QJsonObject AgentActor::tuneNodeWithRollback(const QJsonObject& params) {
+    Project* project = ProjectManager::instance().currentProject();
+    if (!project)
+        return QJsonObject{{"success", false}, {"error", "No project opened"}, {"code", "no_project"}};
+
+    // 包装层只做工程级解析：引擎图加载是 tuneNodeAndVerify（ensureEngineLoaded）的职责。
+    // 新会话中引擎尚未加载工程图时，resolveNodeRef 会误报 node_not_found。
+    ModuleInstance preInst;
+    const QString nodeName = params.value(QStringLiteral("nodeName")).toString();
+    if (!resolveProjectModule(project, nodeName, &preInst)) {
+        return QJsonObject{
+            {"success", false}, {"error", QString("Module not found: %1").arg(nodeName)}, {"code", "node_not_found"}};
+    }
+    const QJsonObject priorRawParams = preInst.params;
+    const QString targetInstanceId = preInst.id;
+
+    QJsonObject tuneParams = params;
+    tuneParams.insert(QStringLiteral("runMode"), QStringLiteral("flow"));
+    QJsonObject result = tuneNodeAndVerify(tuneParams);
+    if (result.value(QStringLiteral("applied")).toInt() <= 0)
+        return result;
+
+    const bool rollbackOnFailure = params.value(QStringLiteral("rollbackOnFailure")).toBool(true);
+    const QJsonObject expectation = params.value(QStringLiteral("expectation")).toObject();
+    const bool requiredSuccess = expectation.value(QStringLiteral("requiredSuccess")).toBool(true);
+    const QJsonArray requiredOutputs = expectation.value(QStringLiteral("requiredOutputs")).toArray();
+
+    bool expectationMet =
+        !requiredSuccess || (result.value(QStringLiteral("success")).toBool() &&
+                             result.value(QStringLiteral("lastStatus")).toString() == QLatin1String("success"));
+    QStringList missingOutputs;
+    const QJsonObject outputs = result.value(QStringLiteral("outputs")).toObject();
+    for (const QJsonValue& req : requiredOutputs) {
+        const QString key = req.toString();
+        if (!key.isEmpty() && !outputs.contains(key)) {
+            expectationMet = false;
+            missingOutputs.append(key);
+        }
+    }
+    if (!missingOutputs.isEmpty())
+        result.insert(QStringLiteral("missingRequiredOutputs"), QJsonArray::fromStringList(missingOutputs));
+    result.insert(QStringLiteral("expectationMet"), expectationMet);
+
+    if (!expectationMet && rollbackOnFailure) {
+        const QJsonObject patch = params.value(QStringLiteral("parameters")).toObject();
+        QJsonObject restoreValues;
+        QJsonArray keysToReset;
+        for (auto it = patch.constBegin(); it != patch.constEnd(); ++it) {
+            if (priorRawParams.contains(it.key()))
+                restoreValues.insert(it.key(), priorRawParams.value(it.key()));
+            else
+                keysToReset.append(it.key());
+        }
+        if (!restoreValues.isEmpty())
+            setModuleParams(QJsonObject{{QStringLiteral("instanceId"), targetInstanceId},
+                                        {QStringLiteral("values"), restoreValues}});
+        if (!keysToReset.isEmpty())
+            resetModuleParams(
+                QJsonObject{{QStringLiteral("instanceId"), targetInstanceId}, {QStringLiteral("keys"), keysToReset}});
+        m_engineProjectDirty = true;
+        result.insert(QStringLiteral("success"), false);
+        result.insert(QStringLiteral("parametersRolledBack"), true);
+        result.insert(QStringLiteral("note"),
+                      QStringLiteral("Verification failed or violated expectation; prior parameters restored."));
+    }
+    return result;
 }
 
 } // namespace DeepLux

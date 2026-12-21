@@ -1,9 +1,9 @@
 # Current Project Status
 
-- Date: 2026-11-19 (Asia/Shanghai)
-- Source revision: implementation commit `c4b651a` based on remote main `0930386`; PR #9's second hosted run passed Qt5, Qt6, TSan, and static gates, while Windows sync exposed another path-normalization issue now fixed in this revision.
-- Verification: `cmake --build build-codex-agent -j2` passed; full CTest passed 132/132 with 3 allowlisted skips using an isolated temporary HOME and loopback access. The skip gate, plugin-sync/isolation tests, docs-status tests 8/8, C++ format, whitespace, and ABI export checks 66/66 passed. Hosted run `44441072981` passed Qt5, Qt6, TSan, docs-status, format, and plugin-affinity; Windows plugin verification failed because cleanup deleted the staged DLL through a `Release/..` path comparison. The comparison is fixed in `c4b651a`; a new hosted run is pending.
-- Evidence: [PR integration validation](reports/pr-main-integration-validation-2026-11-18.md), [background execution acceptance](reports/background-execution-acceptance.md), [R2 negative-test evidence](superpowers/plans/2026-11-05-r2-nf-evidence.md), [R3 worker and plugin-isolation evidence](superpowers/plans/2026-11-13-r3-evidence.md), [R4 local evidence](superpowers/plans/2026-11-13-r4-evidence.md).
+- Date: 2026-12-21 (Asia/Shanghai)
+- Source revision: local main is two commits ahead of remote main `7613dea` — `f88ed1e` (multi-region routing, inspector source selector, canvas UX) and `697f1c3` (multi-viewport binding/routing, Split3/solo, detachable host windows, ShowImage targetViewport); this revision completes the Agent P0–P3 upgrade after two independent review rounds, alongside the engine single-step keep-alive and timing-retention fix.
+- Verification: `ctest --test-dir build` passed 144/144 (Qt 5.15.2 offscreen, including the 10 agent suites, the 9-scenario eval harness, and the ui_capture screenshot gate); `clang-format --dry-run --Werror` passed with zero violations across all changed files. Hosted CI and Windows/sanitizer results are not part of this local verification; the previously red docs-status baseline is addressed by this snapshot, and a new hosted run remains pending.
+- Evidence: [weekly report 2026-12-18](reports/weekly-2026-12-18.md) (remote CI baseline), [Agent eval scenario baseline](baseline/agent-eval-scenarios.json). Historical evidence retained: [PR integration validation](reports/pr-main-integration-validation-2026-11-18.md), [background execution acceptance](reports/background-execution-acceptance.md), [R2 negative-test evidence](superpowers/plans/2026-11-05-r2-nf-evidence.md), [R3 worker and plugin-isolation evidence](superpowers/plans/2026-11-13-r3-evidence.md), [R4 local evidence](superpowers/plans/2026-11-13-r4-evidence.md).
 - OPEN-BE-01: OPEN — the representative module window was about 153 ms, below the design's >500 ms requirement; see the acceptance report §13.3.
 
 ## Plan Progress
@@ -17,6 +17,15 @@
 | R4 ABI, CI, and release gates | Local PR gates pass; hosted rerun pending | Local Linux Qt 5.15.3 build, CTest 132/132, skip gate, plugin-sync verification, format, docs-status, plugin-affinity, and ABI export scan pass. Run `44441072981` passed Qt5, Qt6, TSan, and static gates; Windows DLL staging failed due to an unnormalized `Release/..` path and is fixed in `c4b651a`. Do not call hosted acceptance complete until the next run passes. |
 | D1-D4 documentation alignment | Implemented and independently reviewed | README, index, status, ABI/contribution/troubleshooting docs and historical snapshots are aligned. Phase 6 raw build evidence was not archived and is explicitly marked unavailable; final inclusion in the delivery PR remains. |
 | D5 documentation discipline gate | Implemented; hosted enforcement pending | Status-policy tests pass 8/8 and an independent review passed. Confirm the hosted job is required by repository branch protection before treating the gate as enforced. |
+
+## December 2026 Workstreams
+
+| Workstream | Status | Evidence / remaining gate |
+| --- | --- | --- |
+| Multi-region routing, inspector source selector, canvas UX | Complete | Committed as `f88ed1e`; covered by full CTest. |
+| Multi-viewport binding/routing, Split3/solo, detachable host windows, ShowImage targetViewport | Complete | Committed as `697f1c3`; `test_multiregion_viewport` and the viewport tests in `test_mainwindow`. Manual dual-screen smoke checklist remains user-side. |
+| Engine single-step keep-alive and timing retention (incremental-edit invalidation) | Complete | Separate fix commit; mid-step tests in `test_mainwindow`. |
+| Agent P0–P3 upgrade: progressive disclosure, prompt cache, single-source permissions, local-digest compaction, visual-in-the-loop capture, hybrid retrieval, plan/checkpoint/session persistence, contract-level eval harness | Complete | Two independent review rounds passed; agent suites and eval 9/9 within full CTest 144/144. Explicitly deferred: quantitative tune expectations (pixel-ratio/residual/count thresholds), 3D projection snapshots, LLM-summary compaction mode, and `DEEPLUX_EVAL_LIVE=1` real-provider eval set. |
 
 ## External Acceptance
 

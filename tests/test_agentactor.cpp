@@ -1801,8 +1801,8 @@ private slots:
         QVERIFY(defectContent.contains(QStringLiteral("[来源: DEEPLUX.md]")));
         QVERIFY(defectContent.contains(QStringLiteral("[来源: USER_MANUAL.md]")));
         QVERIFY(defectContent.contains(QStringLiteral("[来源: PLUGINS.md]")));
-        QVERIFY(defectContent.contains(QStringLiteral("HymsonVision3D SDK 未启用，缺陷检测不可用")));
-        QVERIFY(defectContent.contains(QStringLiteral("AND FALSE")));
+        QVERIFY(defectContent.contains(QStringLiteral("ENABLE_HYMSON3D=ON")));
+        QVERIFY(!defectContent.contains(QStringLiteral("AND FALSE")));
         QVERIFY(defectContent.contains(QStringLiteral("defect_point_cloud")));
 
         // 用户知识库目录由 DEEPLUX_APP_DATA_DIR 隔离（initTestCase 已设置临时目录）
@@ -5261,7 +5261,7 @@ private slots:
         QCOMPARE(actor.executeTool("capture_viewport_image", QJsonObject()).value("code").toString(),
                  QStringLiteral("no_image"));
 
-        actor.setViewportImageProvider([](QString*) {
+        actor.setViewportImageProvider([](const QString&, QString*) {
             QImage image(100, 80, QImage::Format_RGB32);
             image.fill(Qt::red);
             return image;
@@ -5287,6 +5287,91 @@ private slots:
         QJsonObject fallback = actor.executeTool("capture_viewport_image", QJsonObject());
         QCOMPARE(fallback.value("source").toString(), QStringLiteral("last_output"));
         QVERIFY(QFileInfo::exists(fallback.value("imagePath").toString()));
+
+        // 多视口升级（Visual-in-the-Loop）：显式 viewportId 按目标路由给 provider；
+        // 指定视口无内容时报错，绝不回退 last_output（避免「要 B 给 A」的假成功）。
+        QStringList requestedViewportIds;
+        actor.setViewportImageProvider([&requestedViewportIds](const QString& id, QString* err) -> QImage {
+            requestedViewportIds.append(id);
+            if (id == QLatin1String("viewport_blank")) {
+                if (err)
+                    *err = QStringLiteral("blank viewport");
+                return {};
+            }
+            QImage image(40, 30, QImage::Format_RGB32);
+            image.fill(Qt::blue);
+            return image;
+        });
+        QJsonObject byId = actor.executeTool("capture_viewport_image", QJsonObject{{"viewportId", "viewport_2"}});
+        QVERIFY2(!byId.contains("error"), qPrintable(byId.value("error").toString()));
+        QCOMPARE(byId.value("viewportId").toString(), QStringLiteral("viewport_2"));
+        QCOMPARE(requestedViewportIds.last(), QStringLiteral("viewport_2"));
+        QCOMPARE(byId.value("source").toString(), QStringLiteral("viewport"));
+        QJsonObject blank = actor.executeTool("capture_viewport_image", QJsonObject{{"viewportId", "viewport_blank"}});
+        QVERIFY(blank.contains("error"));
+
+        // regionId → 解析固定到该区域的视口绑定（兼容 region:rect_k 端口 id 写法）。
+        if (Project* proj = ProjectManager::instance().currentProject()) {
+            ViewportBinding pinned;
+            pinned.viewportId = QStringLiteral("viewport_2");
+            pinned.sourceMode = ViewportSourceMode::PinnedNode;
+            pinned.pinnedNodeId = QStringLiteral("grab");
+            pinned.pinnedRegionId = QStringLiteral("rect_1");
+            proj->setViewportBindings({pinned});
+            QJsonObject byRegion =
+                actor.executeTool("capture_viewport_image", QJsonObject{{"regionId", "region:rect_1"}});
+            QVERIFY2(!byRegion.contains("error"), qPrintable(byRegion.value("error").toString()));
+            QCOMPARE(byRegion.value("viewportId").toString(), QStringLiteral("viewport_2"));
+            QCOMPARE(byRegion.value("regionId").toString(), QStringLiteral("rect_1"));
+            QCOMPARE(requestedViewportIds.last(), QStringLiteral("viewport_2"));
+
+            // 无参遗留路径：provider 收到空 id（主数据源视口语义不变）。
+            QJsonObject legacy = actor.executeTool("capture_viewport_image", QJsonObject());
+            QVERIFY2(!legacy.contains("error"), qPrintable(legacy.value("error").toString()));
+            QCOMPARE(requestedViewportIds.last(), QString());
+            QCOMPARE(legacy.value("source").toString(), QStringLiteral("viewport"));
+        }
+
+        // regionId 端到端回退（审核问题 #1 回归）：未绑定区域 → 扫描模块 region:<id> 输出图；
+        // 注册键解析与 resolveNodeRef 对齐（现引擎以实例 id 为键，此乃防御性对齐）。
+        {
+            const QJsonObject addCrop =
+                actor.executeTool("add_module", QJsonObject{{"plugin", "CropImage"}, {"instanceName", "crop_fb"}});
+            const QString cropId = addCrop.value("instanceId").toString();
+            QVERIFY(!cropId.isEmpty());
+            const QJsonArray rects{QJsonArray{30.0, 30.0, 10.0, 10.0, 0.0}};
+            // regionSpecs 非 CropImage schema 参数（set_module_params 会拒收）；
+            // 未指定显式 id 时区域自动命名 rect_<i>——单矩形 → region:rect_0。
+            QVERIFY(
+                !actor
+                     .executeTool("set_module_params", QJsonObject{{"instanceId", cropId},
+                                                                   {"values", QJsonObject{{"rectangles", rects},
+                                                                                          {"outputFirstAsImage", true},
+                                                                                          {"mode", "2d"}}}})
+                     .contains("error"));
+            QVERIFY(!actor.executeTool("connect_modules", QJsonObject{{"fromId", "grab"}, {"toId", cropId}})
+                         .contains("error"));
+            QCOMPARE(actor.executeTool("run_flow", QJsonObject()).value("success").toBool(), true);
+            QJsonObject byRegion = actor.executeTool("capture_viewport_image", QJsonObject{{"regionId", "rect_0"}});
+            QVERIFY2(!byRegion.contains("error"), qPrintable(byRegion.value("error").toString()));
+            QCOMPARE(byRegion.value("regionId").toString(), QStringLiteral("rect_0"));
+            QVERIFY(QFileInfo::exists(byRegion.value("imagePath").toString()));
+        }
+    }
+
+    // 审核问题 #4：search_tools 空查询守卫——query 与 category 皆空会命中全部工具
+    // 并一次性解锁多个领域分组，削弱分层按需加载的省 token 效果。
+    void testSearchToolsEmptyQueryGuard() {
+        AgentActor actor;
+        QJsonObject emptySearch = actor.executeTool("search_tools", QJsonObject());
+        QVERIFY(emptySearch.contains("error"));
+        // 带查询词 → 正常返回。
+        QJsonObject byQuery = actor.executeTool("search_tools", QJsonObject{{"query", "capture"}});
+        QVERIFY2(!byQuery.contains("error"), qPrintable(byQuery.value("error").toString()));
+        QVERIFY(byQuery.value("tools").toArray().size() > 0);
+        // 仅按类别 → 正常（激活范围受限于该类别）。
+        QJsonObject byCategory = actor.executeTool("search_tools", QJsonObject{{"category", "viewport"}});
+        QVERIFY(!byCategory.contains("error"));
     }
 
     void testExportNodeOutput() {
@@ -5303,7 +5388,7 @@ private slots:
 
         // R3（设计 §4.6）：export_node_output 只接受节点运行输出，不得回退视口——
         // 即使宿主注入了 provider，无节点图像输出也必须失败关闭
-        actor.setViewportImageProvider([](QString*) {
+        actor.setViewportImageProvider([](const QString&, QString*) {
             QImage image(64, 48, QImage::Format_RGB32);
             image.fill(Qt::blue);
             return image;
@@ -5816,6 +5901,88 @@ private slots:
         QCOMPARE(connections.size(), 1);
         QCOMPARE(connections.at(0).toObject().value("from").toString(), QStringLiteral("grab_ok"));
         QCOMPARE(connections.at(0).toObject().value("to").toString(), broken.id);
+    }
+
+    void testMultiFlowToolsAndDynamicRegionPorts() {
+        AgentActor actor;
+        QCOMPARE(actor.executeTool("create_project", QJsonObject{{"name", "MultiFlowRegionTest"}})
+                     .value("status")
+                     .toString(),
+                 QStringLiteral("created"));
+
+        const QJsonObject flowListInitial = actor.executeTool("list_flows", QJsonObject{});
+        QCOMPARE(flowListInitial.value("status").toString(), QStringLiteral("ok"));
+        QCOMPARE(flowListInitial.value("activeFlowId").toString(), QStringLiteral("main"));
+        QCOMPARE(flowListInitial.value("total").toInt(), 1);
+
+        const QJsonObject createdFlow =
+            actor.executeTool("create_flow", QJsonObject{{"name", "SubStation"}, {"flowId", "sub_1"}});
+        QCOMPARE(createdFlow.value("status").toString(), QStringLiteral("created"));
+        QCOMPARE(createdFlow.value("flowId").toString(), QStringLiteral("sub_1"));
+        QCOMPARE(createdFlow.value("activeFlowId").toString(), QStringLiteral("sub_1"));
+
+        const QJsonObject switched = actor.executeTool("set_active_flow", QJsonObject{{"flowId", "main"}});
+        QCOMPARE(switched.value("status").toString(), QStringLiteral("ok"));
+        QCOMPARE(switched.value("activeFlowId").toString(), QStringLiteral("main"));
+        QCOMPARE(switched.value("changed").toBool(), true);
+
+        const QJsonObject stateBefore = actor.executeTool("get_flow_state", QJsonObject{});
+        QCOMPARE(stateBefore.value("activeFlowId").toString(), QStringLiteral("main"));
+        QCOMPARE(stateBefore.value("flows").toArray().size(), 2);
+
+        const QJsonObject addCrop =
+            actor.executeTool("add_module", QJsonObject{{"plugin", "CropImage"}, {"instanceName", "crop_multi"}});
+        const QString cropId = addCrop.value("instanceId").toString();
+        QVERIFY(!cropId.isEmpty());
+
+        const QJsonObject addCircle =
+            actor.executeTool("add_module", QJsonObject{{"plugin", "MeasureCircle"}, {"instanceName", "circle_1"}});
+        const QString circleId = addCircle.value("instanceId").toString();
+        QVERIFY(!circleId.isEmpty());
+
+        const QJsonArray rects{
+            QJsonArray{100.0, 100.0, 20.0, 20.0, 0.0},
+            QJsonArray{200.0, 200.0, 20.0, 20.0, 0.0},
+        };
+        const QJsonObject setRes = actor.executeTool(
+            "set_module_params", QJsonObject{{"instanceId", cropId}, {"values", QJsonObject{{"rectangles", rects}}}});
+        QVERIFY(!setRes.contains("error"));
+
+        const QJsonObject stateAfter = actor.executeTool("get_flow_state", QJsonObject{});
+        bool foundDynamicPort = false;
+        for (const QJsonValue& modVal : stateAfter.value("modules").toArray()) {
+            const QJsonObject mod = modVal.toObject();
+            if (mod.value("id").toString() != cropId)
+                continue;
+            const QJsonArray outputs = mod.value("ports").toObject().value("outputs").toArray();
+            for (const QJsonValue& portVal : outputs) {
+                if (portVal.toObject().value("id").toString() == QStringLiteral("region:rect_0")) {
+                    foundDynamicPort = true;
+                    break;
+                }
+            }
+        }
+        QVERIFY2(foundDynamicPort, "CropImage dynamic region:rect_0 port must appear in get_flow_state");
+
+        const QJsonObject connected = actor.executeTool(
+            "connect_modules",
+            QJsonObject{{"fromId", cropId}, {"fromPort", "region:rect_0"}, {"toId", circleId}, {"toPort", "image"}});
+        QCOMPARE(connected.value("status").toString(), QStringLiteral("connected"));
+        QCOMPARE(connected.value("fromPort").toString(), QStringLiteral("region:rect_0"));
+    }
+
+    void testKnowledgeReflectsNewFeatures() {
+        AgentActor actor;
+        const QJsonObject hymsonDoc = actor.executeTool("read_documentation", QJsonObject{{"topic", "Hymson 3D"}});
+        const QString hymsonContent = hymsonDoc.value("content").toString();
+        QVERIFY(hymsonContent.contains(QStringLiteral("ENABLE_HYMSON3D=ON")));
+        QVERIFY(!hymsonContent.contains(QStringLiteral("HymsonVision3D_FOUND AND FALSE")));
+
+        const QJsonObject viewportDoc =
+            actor.executeTool("read_documentation", QJsonObject{{"topic", "Multi-viewport"}});
+        const QString viewportContent = viewportDoc.value("content").toString();
+        QVERIFY(viewportContent.contains(QStringLiteral("set_viewport_layout")));
+        QVERIFY(viewportContent.contains(QStringLiteral("set_viewport_binding")));
     }
 };
 

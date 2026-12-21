@@ -78,7 +78,7 @@ flowchart LR
 - Delay 保留 `affinity=worker`，但 `threadSafe=false`，因此可在后台执行、不会进入并行池；上表只统计已完成并行一致性审计的插件，不含 Delay。
 - 按设计保持 `gui`：MeasurementInput、ShowPoint、SamPredict、全部相机/PLC/串口/TCP 插件（设备与通讯的 QObject/线程亲和性）。
 - 一致性冒烟未通过（需真实数据/工程参数）：SaveImage、3DPreProcessing、ColorRecognition、QRCode、MeasureCircle、MeasureGap、FitPlane、PointSurfaceDistance、N点标定、GapMeasure3D、FreeformSurface、SplitString、VarDefinePlugin、VarSetPlugin、Condition。
-- `DefectDetection`：在 2026-11-01 B9 审计构建时因 `ENABLE_HYMSON3D=OFF` 未执行一致性冒烟，目前仍保持 `gui`；后续新增的 `HymsonPlanarDegree` 已在元数据中声明 `execution.affinity=worker`（尚未纳入 2026-11-01 首批 30 个 B9 并行一致性审计基线表，进入并行池前仍需补齐双线程一致性冒烟）。
+- `DefectDetection`：在 2026-11-01 B9 审计构建时因 `ENABLE_HYMSON3D=OFF` 未执行一致性冒烟，目前仍保持 `gui`（当前默认构建已启用 `ENABLE_HYMSON3D=ON` 接入 HymsonVision3D SDK）；后续新增的 `HymsonPlanarDegree` 已在元数据中声明 `execution.affinity=worker`（尚未纳入 2026-11-01 首批 30 个 B9 并行一致性审计基线表，进入并行池前仍需补齐双线程一致性冒烟）。
 - **StrFormatPlugin**（t21 复核移出 worker）：`process()` 在 worker 线程写全局 `GlobalVarManager` 并 `new VarModel`（QObject），GUI 侧 `GlobalVarView` 会读写并 `delete` 这些 QObject，且 `count()/isEmpty()` 为无锁读者——属 UI 绑定未拆分，保持 `gui`，与 QueueIn/QueueOut 按共享状态延后同类。
 - **Matching** 为 design §6.4 的补审项（plan B9 候选清单未列），经一致性冒烟通过后标记 `worker`。
 
@@ -179,8 +179,8 @@ ctest --test-dir build -R test_workerpluginconsistency --output-on-failure
 ### `ShowImage` - 图像显示
 
 - **用途**：显示输入图像，适合在流程中明确设置一个可视化检查点。
-- **使用**：接在希望观察的节点之后，设置窗口标题；生产流程应避免过长的显示延迟。
-- **关键配置**：窗口标题、延迟。元数据：[metadata.json](../src/plugins/image_processing/ShowImage/metadata.json)。
+- **使用**：接在希望观察的节点之后，设置窗口标题与可选 `targetViewport`（`""` 自动 / `viewport_1`–`viewport_4` 直投指定视口）；生产流程应避免过长的显示延迟。
+- **关键配置**：窗口标题、`targetViewport`、延迟。元数据：[metadata.json](../src/plugins/image_processing/ShowImage/metadata.json)。
 - **检查**：确认显示内容为本节点输入，必要时在同位置用主视图和检查器交叉检查。
 
 ## 检测识别（10）

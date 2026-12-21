@@ -76,6 +76,7 @@ set(CORE_SOURCES
     agent/AgentActorOutputs.cpp
     agent/AgentActorKnowledgeAndSam.cpp
     agent/AgentRunWaiter.cpp
+    agent/AgentSessionStore.cpp
     agent/AgentToolImage.cpp
     agent/ToolSchema.cpp
     agent/ILLMClient.cpp
@@ -144,6 +145,7 @@ set(CORE_HEADERS
     agent/AgentObserver.h
     agent/AgentActor.h
     agent/AgentRunWaiter.h
+    agent/AgentSessionStore.h
     agent/AgentToolImage.h
     agent/ToolSchema.h
     agent/ILLMClient.h

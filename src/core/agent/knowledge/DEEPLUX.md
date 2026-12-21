@@ -16,8 +16,9 @@ DeepLux is an industrial machine vision software. You create inspection **projec
 - **Flow**: Modules connected in order. Data flows from one module to the next (ImageData pipeline).
 - **Connection**: Links two modules. Use `connect_modules(fromId, toId)`.
 - **Run**: Execute the flow. Use `run_flow(mode="once"|"cycle")`. Results and images are displayed.
-- **Single-step**: Use `step_once` to execute one module with the same RunEngine single-step behavior as the GUI; each call is synchronous and may have file/device/network side effects, so confirmation is required. Use `reset_step` to restart the next single-step call at the flow entry.
+- **Single-step**: Use `step_once` to execute one module with the same RunEngine single-step behavior as the GUI; each call is synchronous and may have file/device/network side effects, so confirmation is required. Compatible project edits (such as inserting a module or reconnecting downstream) preserve the current single-step position and unaffected cached module outputs/timings instead of resetting the entire run. Use `reset_step` to restart the next single-step call at the flow entry.
 - **Preflight validation**: After changing a project, use `validate_workflow` before running. It checks the current project without executing modules and synchronizes the runtime model if stale, which may clear old runtime outputs and the single-step position. Use `validate_flow` only when the runtime is already synchronized; it is read-only and fails closed with `ENGINE_OUT_OF_SYNC` rather than synchronizing an edited project. If that happens, continue with `validate_workflow` and do not repeat earlier edits. `validate_flow` reports `valid`, all missing-required-input findings, and at most the first structural graph/port error per call, with locations when available.
+- **Tool discovery & planning**: Core workflow tools are loaded by default; use `search_tools(query, category)` to discover and activate specialized tools (`viewport`, `flow`, `sam`, `camera`, `datasource`, `variables`, `knowledge`, `plugins`, `ui`). Use `find_plugins_by_port(inputType?, outputType?, keyword?)` to discover compatible plugins, `update_plan(steps)` to display task progress in the chat panel, `inspect_viewport_or_port(viewportId?, nodeName?, port?)` for exact viewport or `region:<id>` visual checks, and `tune_node_with_rollback` for auto-rollback parameter tuning.
 
 ### Workflow Order (Critical)
 1. `create_project` or `open_project` — must be first
@@ -49,7 +50,7 @@ Do not infer module parameters from a duplicated summary in this file. Use the s
 the knowledge base:
 
 - `USER_MANUAL.md`: GUI operation, parameter tuning, 2D/3D workflows, Agent/SAM, troubleshooting, and acceptance.
-- `PLUGINS.md`: all 69 runtime plugins, their upstream data, key configuration, outputs, and failure conditions.
+- `PLUGINS.md`: all 70 runtime plugins, their upstream data, key configuration, outputs, and failure conditions.
 - `get_module_params_schema(instanceId)`: the exact current parameters and values for a module instance.
 
 For an unfamiliar module, first call `read_documentation` with the exact module name, then call
@@ -66,12 +67,16 @@ save when requested, run once, wait for completion, and then call `get_run_resul
 
 ### Hymson 3D plugin availability
 
-`DefectDetection` is currently an unavailable framework plugin. With `ENABLE_HYMSON3D=OFF`, it builds in demo mode;
-the plugin CMake also currently disables the SDK algorithm branch with `HymsonVision3D_FOUND AND FALSE`. Running it
-fails with `HymsonVision3D SDK 未启用，缺陷检测不可用` and produces no detection result. Its declared output ports
-(`defect_point_cloud`, `has_defects`, `defect_count`) remain visible in the module schema, but the current build cannot
-produce queryable values for them because the algorithm run fails. Do not present this plugin as a working inspection
-algorithm or use its result for a product decision until the SDK path is enabled and a valid business fixture passes.
+`HymsonVision3D` is enabled by default (`ENABLE_HYMSON3D=ON`), providing `DefectDetection` (`defect_point_cloud`, `has_defects`, `defect_count`) and `HymsonPlanarDegree` (`flatness`, `max_deviation`, `min_deviation`, `deviation_point_cloud`, etc.). Only builds explicitly configured with `-DENABLE_HYMSON3D=OFF` (or missing the HymsonVision3D SDK) run these plugins in unavailable/demo mode. Always inspect `get_module_params_schema(instanceId)` and `read_documentation` before tuning their 3D point-cloud parameters.
+
+## Multi-Viewport & Windowing
+
+Use `list_viewports` to inspect viewport IDs (`viewport_1`..`viewport_4`), `layoutPreset`, `soloViewportId`, `poppedOut`, and each viewport's `binding`. Use `set_viewport_layout` (`single`, `split2`, `split3` asymmetric 1+2, `grid4`), `set_viewport_binding` (`follow_selection`, `flow_overview`, or `pinned_node` with `pinnedNodeId` and optional `pinnedRegionId`), `toggle_solo_viewport`, and `set_viewport_popout` to configure the display workspace. `ShowImage` also accepts `targetViewport` (`""` for auto or `viewport_1`..`viewport_4`) to route display frames directly.
+
+## Multi-Flow & Multi-Region Workflows
+
+- **Multi-flow**: A project can contain multiple flows (`list_flows`, `create_flow`, `set_active_flow`, and `get_flow_state` reporting `activeFlowId` and `flows`). Explicit `flowId` selectors on `run_flow` / `step_once` / `reset_step` / `validate_flow` / `get_flow_state` still return `FLOW_UNAVAILABLE`; switch the active flow with `set_active_flow` first when needed.
+- **Multi-region CropImage & Auto-Map**: `CropImage` defaults to an empty `rectangles` list and pauses for `UserInput` if run with no rectangles configured. Defining `regionSpecs` (`id`, `label`) exports per-region output ports (`region:<id>`) that `connect_modules` can wire to separate downstream branches, as well as the `regions` (`Image2D`, `multiple: true`) collection port for engine Auto-Map fan-out.
 
 ---
 ## Direct SAM Tools

@@ -5,7 +5,9 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QList>
+#include <QSet>
 #include <QString>
+#include <QStringList>
 
 namespace DeepLux {
 
@@ -45,8 +47,12 @@ struct ToolDefinition {
     bool dangerous = false; // 第 4 位：破坏性/写外部资源/不可撤销（保持既有位置语义）
     bool readOnly = false;  // 只观察：不改变工程状态、不写外部持久资源
     int timeoutMs = 0;      // 单次调用允许的最长等待；0 表示使用 ToolSchema::kDefaultToolTimeoutMs
+    QString category = QStringLiteral("general"); // 分层工具分组（必须位于第 6 位之后，保持位置初始化不变）
+    bool coreDefault = false;                     // 是否作为核心工具默认下发
 
-    QJsonObject toOpenAIFunction() const;
+    // strictSchema=true 时输出 Structured Outputs 兼容形状：strict 标志 + 全属性 required +
+    // additionalProperties:false，可选参数类型转为 [原类型,"null"] 联合（枚举同步追加 null）。
+    QJsonObject toOpenAIFunction(bool strictSchema = false) const;
     QJsonObject toClaudeTool() const;
     QJsonObject toJsonSchema() const;
 };
@@ -78,6 +84,11 @@ public:
 
     void registerTool(const ToolDefinition& tool);
     QList<ToolDefinition> allTools() const;
+    QList<ToolDefinition> coreTools() const;
+    QList<ToolDefinition> toolsForSelection(const QSet<QString>& categories,
+                                            const QSet<QString>& extraToolNames = {}) const;
+    QList<ToolDefinition> searchTools(const QString& query, const QString& category = QString(), int limit = 20) const;
+    QStringList categories() const;
     ToolDefinition findTool(const QString& name) const;
     bool hasTool(const QString& name) const;
 

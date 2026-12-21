@@ -1,6 +1,7 @@
 #include "AgentChatPanel.h"
 
 #include "AppIconProvider.h"
+#include "core/agent/ILLMClient.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -10,13 +11,16 @@
 #include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QInputMethodEvent>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QListWidget>
 #include <QMimeData>
 #include <QPlainTextEdit>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTextBlock>
+#include <QTextCursor>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -45,15 +49,37 @@ void AgentChatPanel::setupUi() {
     m_statusLabel->setObjectName("AgentChatStatusLabel");
     status->addWidget(m_statusLabel);
     status->addStretch();
+    m_usageLabel = new QLabel(this);
+    m_usageLabel->setObjectName("AgentChatUsageLabel");
+    m_usageLabel->hide();
     m_messageCountLabel = new QLabel(this);
     m_messageCountLabel->setObjectName("AgentChatMessageCountLabel");
     m_toolCountLabel = new QLabel(this);
     m_toolCountLabel->setObjectName("AgentChatToolCountLabel");
     m_attachmentCountLabel = new QLabel(this);
     m_attachmentCountLabel->setObjectName("AgentChatAttachmentCountLabel");
+    status->addWidget(m_usageLabel);
     status->addWidget(m_messageCountLabel);
     status->addWidget(m_toolCountLabel);
     status->addWidget(m_attachmentCountLabel);
+    m_compactButton = new QToolButton(this);
+    m_compactButton->setObjectName("AgentCompactButton");
+    m_compactButton->setFixedSize(22, 22);
+    m_compactButton->setText(QStringLiteral("压"));
+    m_compactButton->setToolTip(tr("压缩历史上下文（或输入 /compact）"));
+    m_compactButton->setAccessibleName(tr("压缩历史上下文"));
+    connect(m_compactButton, &QToolButton::clicked, this, &AgentChatPanel::compactRequested);
+    status->addWidget(m_compactButton);
+    m_checkpointButton = new QToolButton(this);
+    m_checkpointButton->setObjectName("AgentCheckpointButton");
+    m_checkpointButton->setFixedSize(22, 22);
+    m_checkpointButton->setText(QStringLiteral("档"));
+    m_checkpointButton->setToolTip(tr("会话与工程检查点"));
+    m_checkpointButton->setAccessibleName(tr("会话与工程检查点"));
+    connect(m_checkpointButton, &QToolButton::clicked, this, [this]() {
+        emit checkpointMenuRequested(m_checkpointButton->mapToGlobal(QPoint(0, m_checkpointButton->height())));
+    });
+    status->addWidget(m_checkpointButton);
     m_latestButton = new QToolButton(this);
     m_latestButton->setObjectName("AgentLatestMessage");
     m_latestButton->setFixedSize(24, 24);
@@ -63,6 +89,21 @@ void AgentChatPanel::setupUi() {
     status->addWidget(m_latestButton);
     m_latestButton->hide();
     main->addWidget(m_statusStrip);
+
+    m_planCard = new QWidget(this);
+    m_planCard->setObjectName("AgentPlanCard");
+    auto* planLayout = new QVBoxLayout(m_planCard);
+    planLayout->setContentsMargins(12, 6, 12, 6);
+    planLayout->setSpacing(3);
+    m_planHeaderLabel = new QLabel(m_planCard);
+    m_planHeaderLabel->setObjectName("AgentPlanHeader");
+    planLayout->addWidget(m_planHeaderLabel);
+    m_planStepsLayout = new QVBoxLayout();
+    m_planStepsLayout->setContentsMargins(0, 0, 0, 0);
+    m_planStepsLayout->setSpacing(2);
+    planLayout->addLayout(m_planStepsLayout);
+    m_planCard->hide();
+    main->addWidget(m_planCard);
 
     m_scrollArea = new QScrollArea(this);
     m_scrollArea->setObjectName("AgentMessageScroll");
@@ -131,9 +172,23 @@ void AgentChatPanel::setupUi() {
     inputLayout->addWidget(m_attachButton, 0, Qt::AlignBottom);
     m_inputEdit = new QPlainTextEdit(composer);
     m_inputEdit->setObjectName("AgentMessageInput");
-    m_inputEdit->setPlaceholderText(tr("输入 Agent 指令…"));
+    m_inputEdit->setPlaceholderText(tr("输入 Agent 指令（@模块、#流程、$变量、/compact）…"));
     m_inputEdit->setAccessibleName(tr("Agent 消息"));
-    m_inputEdit->setToolTip(tr("Enter 发送，Shift+Enter 换行"));
+    m_inputEdit->setToolTip(tr("Enter 发送，Shift+Enter 换行；支持 @模块 / #流程 / $变量 补全"));
+
+    m_mentionPopup = new QListWidget(this);
+    m_mentionPopup->setObjectName("AgentMentionPopup");
+    m_mentionPopup->setWindowFlags(Qt::ToolTip | Qt::FramelessWindowHint);
+    m_mentionPopup->setFocusPolicy(Qt::NoFocus);
+    m_mentionPopup->setMaximumHeight(160);
+    m_mentionPopup->setMinimumWidth(220);
+    m_mentionPopup->hide();
+    connect(m_mentionPopup, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
+        if (item) {
+            m_mentionPopup->setCurrentItem(item);
+            applySelectedMention();
+        }
+    });
     m_inputEdit->installEventFilter(this);
     m_inputEdit->setFrameShape(QFrame::NoFrame);
     m_inputEdit->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -172,6 +227,7 @@ void AgentChatPanel::setupUi() {
 void AgentChatPanel::onInputChanged() {
     updateInputHeight();
     updateSendButton();
+    updateMentionPopup();
 }
 
 void AgentChatPanel::updateInputHeight() {
@@ -513,6 +569,14 @@ void AgentChatPanel::onSendClicked() {
     const QList<QPixmap> images = m_imageAttachments; // 清空前快照
     if (text.isEmpty() && images.isEmpty())
         return;
+    if (m_mentionPopup)
+        m_mentionPopup->hide();
+    if (text == QLatin1String("/compact") && images.isEmpty()) {
+        m_inputEdit->clear();
+        emit compactRequested();
+        m_inputEdit->setFocus();
+        return;
+    }
     addMessage(AgentMessageBubble::Sender::User, text, images);
     // 批3 复核四轮（P2-5，隔离树实测）：先清空再 emit——控制器同步拒绝时
     // MainWindow 接线在 emit 返回前调用 restoreDraft 回填；若清空发生在
@@ -558,6 +622,27 @@ bool AgentChatPanel::eventFilter(QObject* obj, QEvent* event) {
             m_composing = !static_cast<QInputMethodEvent*>(event)->preeditString().isEmpty();
         if (event->type() == QEvent::KeyPress) {
             auto* key = static_cast<QKeyEvent*>(event);
+            if (m_mentionPopup && m_mentionPopup->isVisible()) {
+                if (key->key() == Qt::Key_Down) {
+                    const int next = qMin(m_mentionPopup->count() - 1, m_mentionPopup->currentRow() + 1);
+                    m_mentionPopup->setCurrentRow(next);
+                    return true;
+                }
+                if (key->key() == Qt::Key_Up) {
+                    const int prev = qMax(0, m_mentionPopup->currentRow() - 1);
+                    m_mentionPopup->setCurrentRow(prev);
+                    return true;
+                }
+                if (key->key() == Qt::Key_Escape) {
+                    m_mentionPopup->hide();
+                    return true;
+                }
+                if (key->key() == Qt::Key_Tab || ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
+                                                  !(key->modifiers() & Qt::ShiftModifier))) {
+                    if (applySelectedMention())
+                        return true;
+                }
+            }
             if (key->matches(QKeySequence::Paste)) {
                 const auto* mime = QApplication::clipboard()->mimeData();
                 if (mime->hasImage()) {
@@ -692,6 +777,188 @@ void AgentChatPanel::restoreDraft(const QString& text, const QList<QPixmap>& ima
 
 QString AgentChatPanel::inputDraftText() const {
     return m_inputEdit->toPlainText();
+}
+
+void AgentChatPanel::setMentionProvider(MentionProvider provider) {
+    m_mentionProvider = std::move(provider);
+}
+
+void AgentChatPanel::updateMentionPopup() {
+    if (!m_mentionPopup || !m_mentionProvider || !m_inputEdit) {
+        if (m_mentionPopup)
+            m_mentionPopup->hide();
+        return;
+    }
+    const QTextCursor cursor = m_inputEdit->textCursor();
+    const QString text = m_inputEdit->toPlainText();
+    const int pos = qMin(cursor.position(), text.size());
+    int triggerIdx = -1;
+    QChar triggerChar;
+    for (int i = pos - 1; i >= 0; --i) {
+        const QChar ch = text.at(i);
+        if (ch.isSpace())
+            break;
+        if (ch == QLatin1Char('@') || ch == QLatin1Char('#') || ch == QLatin1Char('$')) {
+            if (i == 0 || text.at(i - 1).isSpace()) {
+                triggerIdx = i;
+                triggerChar = ch;
+            }
+            break;
+        }
+    }
+    if (triggerIdx < 0) {
+        m_mentionStartPos = -1;
+        m_mentionPopup->hide();
+        return;
+    }
+    const QString filter = text.mid(triggerIdx + 1, pos - triggerIdx - 1).toLower();
+    const QList<MentionEntry> entries = m_mentionProvider(triggerChar);
+    m_mentionPopup->clear();
+    for (const MentionEntry& entry : entries) {
+        if (!filter.isEmpty() && !entry.display.toLower().contains(filter) &&
+            !entry.insertText.toLower().contains(filter) && !entry.detail.toLower().contains(filter)) {
+            continue;
+        }
+        auto* item = new QListWidgetItem(
+            entry.detail.isEmpty() ? entry.display : QStringLiteral("%1  —  %2").arg(entry.display, entry.detail));
+        item->setData(Qt::UserRole, entry.insertText);
+        m_mentionPopup->addItem(item);
+    }
+    if (m_mentionPopup->count() == 0) {
+        m_mentionStartPos = -1;
+        m_mentionPopup->hide();
+        return;
+    }
+    m_mentionStartPos = triggerIdx;
+    m_mentionPopup->setCurrentRow(0);
+    const QRect cursorRect = m_inputEdit->cursorRect();
+    const QPoint globalPos = m_inputEdit->mapToGlobal(cursorRect.topLeft());
+    const int popupHeight = qMin(160, m_mentionPopup->sizeHintForRow(0) * m_mentionPopup->count() + 8);
+    m_mentionPopup->resize(qMax(240, m_inputEdit->width() / 2), popupHeight);
+    m_mentionPopup->move(globalPos.x(), globalPos.y() - popupHeight - 4);
+    m_mentionPopup->show();
+}
+
+bool AgentChatPanel::applySelectedMention() {
+    if (!m_mentionPopup || !m_mentionPopup->isVisible() || m_mentionStartPos < 0)
+        return false;
+    QListWidgetItem* item = m_mentionPopup->currentItem();
+    if (!item)
+        return false;
+    const QString insertText = item->data(Qt::UserRole).toString();
+    if (insertText.isEmpty())
+        return false;
+    QTextCursor cursor = m_inputEdit->textCursor();
+    const int pos = cursor.position();
+    if (pos < m_mentionStartPos)
+        return false;
+    cursor.setPosition(m_mentionStartPos);
+    cursor.setPosition(pos, QTextCursor::KeepAnchor);
+    cursor.insertText(insertText + QLatin1Char(' '));
+    m_inputEdit->setTextCursor(cursor);
+    m_mentionStartPos = -1;
+    m_mentionPopup->hide();
+    return true;
+}
+
+void AgentChatPanel::setPlanSteps(const QJsonArray& steps) {
+    m_planSteps = steps;
+    if (!m_planCard || !m_planStepsLayout || !m_planHeaderLabel)
+        return;
+    while (QLayoutItem* item = m_planStepsLayout->takeAt(0)) {
+        if (item->widget()) {
+            item->widget()->hide();
+            item->widget()->deleteLater();
+        }
+        delete item;
+    }
+    if (steps.isEmpty()) {
+        m_planCard->hide();
+        return;
+    }
+    int doneCount = 0;
+    const ChatTheme theme = m_isDark ? ChatTheme::dark() : ChatTheme::light();
+    for (const QJsonValue& val : steps) {
+        const QJsonObject step = val.toObject();
+        const QString title = step.value(QStringLiteral("title")).toString();
+        const QString status = step.value(QStringLiteral("status")).toString();
+        QString marker = QStringLiteral("○");
+        QColor color = theme.timestampColor;
+        if (status == QLatin1String("done")) {
+            marker = QStringLiteral("✓");
+            color = QColor(QStringLiteral("#16A34A"));
+            ++doneCount;
+        } else if (status == QLatin1String("in_progress")) {
+            marker = QStringLiteral("▶");
+            color = theme.userName;
+        } else if (status == QLatin1String("failed")) {
+            marker = QStringLiteral("×");
+            color = theme.errorColor;
+        } else if (status == QLatin1String("skipped")) {
+            marker = QStringLiteral("–");
+        }
+        auto* rowLabel = new QLabel(QStringLiteral("%1 %2").arg(marker, title), m_planCard);
+        rowLabel->setWordWrap(true);
+        rowLabel->setStyleSheet(QStringLiteral("color:%1; font-size:11px;").arg(color.name()));
+        m_planStepsLayout->addWidget(rowLabel);
+    }
+    m_planHeaderLabel->setText(tr("任务计划 (%1/%2)").arg(doneCount).arg(steps.size()));
+    m_planHeaderLabel->setStyleSheet(
+        QStringLiteral("color:%1; font-size:11px; font-weight:600;").arg(theme.statusColor.name()));
+    m_planCard->setStyleSheet(QStringLiteral("QWidget#AgentPlanCard { background:%1; border-bottom:1px solid %2; }")
+                                  .arg(theme.inlineCodeBg.name(), theme.inputBorder.name()));
+    m_planCard->show();
+}
+
+void AgentChatPanel::setUsageStats(int promptTokens, int completionTokens, int cachedTokens, qint64 sessionPromptTokens,
+                                   qint64 sessionCachedTokens) {
+    Q_UNUSED(promptTokens);
+    Q_UNUSED(completionTokens);
+    Q_UNUSED(cachedTokens);
+    m_sessionPromptTokens = sessionPromptTokens;
+    m_sessionCachedTokens = sessionCachedTokens;
+    if (!m_usageLabel)
+        return;
+    if (sessionPromptTokens <= 0) {
+        m_usageLabel->hide();
+        return;
+    }
+    const int cachePct = static_cast<int>(qBound<qint64>(0, sessionCachedTokens * 100 / sessionPromptTokens, 100));
+    m_usageLabel->setText(tr("Token %1 · 缓存 %2%").arg(sessionPromptTokens).arg(cachePct));
+    m_usageLabel->show();
+}
+
+void AgentChatPanel::restoreMessages(const QList<AgentMessage>& history) {
+    if (!m_messagesLayout || !m_messagesContainer || !m_emptyLabel)
+        return;
+    m_streamBubble = nullptr;
+    m_lastAgentBubble = nullptr;
+    m_streamActive = false;
+    clearToolPreview();
+    for (int i = m_messagesLayout->count() - 1; i >= 0; --i) {
+        QLayoutItem* item = m_messagesLayout->itemAt(i);
+        if (!item || !item->widget())
+            continue;
+        QWidget* w = item->widget();
+        if (w == m_emptyLabel)
+            continue;
+        m_messagesLayout->takeAt(i);
+        w->hide();
+        w->deleteLater();
+        delete item;
+    }
+    m_messageCount = 0;
+    for (const AgentMessage& msg : history) {
+        if (msg.internalAutoInjected)
+            continue;
+        if (msg.role == QLatin1String("user") && !msg.content.trimmed().isEmpty()) {
+            addMessage(AgentMessageBubble::Sender::User, msg.content);
+        } else if (msg.role == QLatin1String("assistant") && !msg.content.trimmed().isEmpty()) {
+            addMessage(AgentMessageBubble::Sender::Agent, msg.content);
+        }
+    }
+    m_emptyLabel->setVisible(m_messageCount == 0);
+    updateStatusStrip();
 }
 
 } // namespace DeepLux

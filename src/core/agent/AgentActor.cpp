@@ -432,6 +432,12 @@ QJsonObject AgentActor::executeToolWithCameraTargetInternal(
         result = stopFlow(params);
     else if (toolName == "get_flow_state")
         result = getFlowState(params);
+    else if (toolName == "list_flows")
+        result = listFlows(params);
+    else if (toolName == "create_flow")
+        result = createFlow(params);
+    else if (toolName == "set_active_flow")
+        result = setActiveFlow(params);
     else if (toolName == "get_available_plugins")
         result = getAvailablePlugins(params);
     else if (toolName == "list_cameras")
@@ -606,6 +612,8 @@ QJsonObject AgentActor::executeToolWithCameraTargetInternal(
                toolName == QLatin1String("copy_data_source_path_to_clipboard") ||
                toolName == QLatin1String("open_data_source_folder_for_user") ||
                toolName == QLatin1String("select_flow_module") || toolName == QLatin1String("list_viewports") ||
+               toolName == QLatin1String("set_viewport_layout") || toolName == QLatin1String("set_viewport_binding") ||
+               toolName == QLatin1String("toggle_solo_viewport") || toolName == QLatin1String("set_viewport_popout") ||
                toolName == QLatin1String("begin_quick_measurement") ||
                toolName == QLatin1String("get_quick_measurement_status") ||
                toolName == QLatin1String("cancel_quick_measurement") ||
@@ -708,10 +716,20 @@ QJsonObject AgentActor::executeToolWithCameraTargetInternal(
         result = getExecutionLogs(params);
     else if (toolName == QLatin1String("tune_node_and_verify"))
         result = tuneNodeAndVerify(params);
+    else if (toolName == QLatin1String("tune_node_with_rollback"))
+        result = tuneNodeWithRollback(params);
     else if (toolName == QLatin1String("capture_viewport_image"))
         result = captureViewportImage(params);
     else if (toolName == QLatin1String("export_node_output"))
         result = exportNodeOutput(params);
+    else if (toolName == QLatin1String("inspect_viewport_or_port"))
+        result = inspectViewportOrPort(params);
+    else if (toolName == QLatin1String("search_tools"))
+        result = searchTools(params);
+    else if (toolName == QLatin1String("find_plugins_by_port"))
+        result = findPluginsByPort(params);
+    else if (toolName == QLatin1String("update_plan"))
+        result = updatePlan(params);
     else {
         QString err = QString("Tool not yet implemented: %1").arg(toolName);
         emit toolError(toolName, err);
@@ -725,7 +743,8 @@ QJsonObject AgentActor::executeToolWithCameraTargetInternal(
         toolName == QLatin1String("set_breakpoint") || toolName == QLatin1String("set_module_note") ||
         toolName == QLatin1String("set_param") || toolName == QLatin1String("set_module_params") ||
         toolName == QLatin1String("reset_module_params") || toolName == QLatin1String("connect_modules") ||
-        toolName == QLatin1String("disconnect_modules"))
+        toolName == QLatin1String("disconnect_modules") || toolName == QLatin1String("create_flow") ||
+        toolName == QLatin1String("set_active_flow"))
         m_engineProjectDirty = true;
     emit toolExecuted(toolName, result);
     return result;
