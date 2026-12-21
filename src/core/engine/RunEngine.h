@@ -400,6 +400,10 @@ private:
     bool isParallelEligibleForTest(const QString& moduleName) const;
     void setFinalizeHookForTest(std::function<void()> hook);
     void clearFinalizeHookForTest();
+    // 单步游标/流水线数据/失效集观察（增量同步回归测试用）。
+    ImageData stepPipelineDataForTest() const;
+    QString stepCurrentModuleNameForTest() const;
+    QSet<QString> invalidatedInStepForTest() const;
     void setBeforeFinalDisplayFrameHookForTest(std::function<void()> hook);
     void clearBeforeFinalDisplayFrameHookForTest();
     void setExecutionFaultInjectionForTest(std::function<void()> hook);

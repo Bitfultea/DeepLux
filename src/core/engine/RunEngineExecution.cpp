@@ -942,7 +942,9 @@ void RunEngine::clearLoopIterationOutputs(const QString& loopModule) {
             QMutexLocker locker(&m_runObservationMutex);
             m_runPortOutputs.remove(moduleName);
         }
-        invalidateModuleOutput(moduleName);
+        // 循环正常迭代不是用户编辑：不标记单步失效，否则增量同步会把整段循环
+        // 误判为 savedInvalidated（processedClean=false）丢掉单步游标。
+        invalidateModuleOutput(moduleName, /*markDirtyInStep=*/false);
     }
 }
 

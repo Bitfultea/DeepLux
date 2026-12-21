@@ -17,6 +17,8 @@ class Project;
  * 按工程（filePath 或 projectId）将对话消息、工具规划步骤与轻量 .dproj 快照
  * 保存在 <AppData>/agent_sessions/ 下；自动遵循 DEEPLUX_APP_DATA_DIR 测试隔离。
  */
+// 会话持久化只落盘消息文本与 imageRefs（附件的描述文本），不持久化附件图片本体
+// （AgentImageAttachment::data）——会话恢复后附件图片按缺失处理。
 class AgentSessionStore {
 public:
     struct SessionData {

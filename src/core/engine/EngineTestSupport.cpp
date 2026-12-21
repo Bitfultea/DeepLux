@@ -20,6 +20,18 @@ QVariantMap RunEngineTestAccess::loopMetadataForTest() const {
     return m_engine.loopMetadataForTest();
 }
 
+ImageData RunEngineTestAccess::stepPipelineDataForTest() const {
+    return m_engine.stepPipelineDataForTest();
+}
+
+QString RunEngineTestAccess::stepCurrentModuleNameForTest() const {
+    return m_engine.stepCurrentModuleNameForTest();
+}
+
+QSet<QString> RunEngineTestAccess::invalidatedInStepForTest() const {
+    return m_engine.invalidatedInStepForTest();
+}
+
 void RunEngineTestAccess::setModuleExecutionAffinityForTest(const QString& moduleName, ExecutionAffinity affinity) {
     m_engine.setModuleExecutionAffinityForTest(moduleName, affinity);
 }
