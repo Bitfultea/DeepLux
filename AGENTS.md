@@ -19,6 +19,16 @@ Build everything:
 cmake --build build -j$(nproc)
 ```
 
+Local build speedup (optional; the default `cmake -S . -B build` configure stays compatible):
+
+```bash
+# Ninja + ccache — the same pair CI uses. Cuts rebuild time after header churn.
+cmake -S . -B build -G Ninja -DBUILD_TESTS=ON \
+  -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+# If a future change introduces precompiled headers and ccache reports macro/PCH mismatches:
+#   ccache --set-config=sloppiness=pch_defines,time_macros
+```
+
 Run tests through CTest:
 
 ```bash

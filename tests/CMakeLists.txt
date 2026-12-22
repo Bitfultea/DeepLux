@@ -512,6 +512,22 @@ set(FAST_TESTS
     test_terminalscreen test_tiffloader test_timeslice test_toolschema
     test_toparcdecoration test_v4l2discovery test_variable_system_plugins test_yoloseg_exporter)
 
+# GUI integration suites can emit many Qt warnings during plugin scans and theme changes.
+# Phase 4：定义移到主循环之前（环内链接判定与标签块都依赖它；同时消除每轮迭代重复 set）。
+set(GUI_TESTS
+    test_3d_interaction
+    test_annotationoverlaywidget
+    test_flowcanvas
+    test_himagewidget
+    test_hymson3d_plugins
+    test_knowledgebasedialog
+    test_mainwindow
+    test_moduleinspectorpanel
+    test_multiregion_viewport
+    test_propertypanel
+    test_runsnapshot
+    test_samannotatordialog
+)
 foreach(TEST_FILE ${TEST_SOURCES})
     get_filename_component(TEST_NAME ${TEST_FILE} NAME_WE)
 
@@ -1016,21 +1032,6 @@ foreach(TEST_FILE ${TEST_SOURCES})
         endif()
     endif()
 
-    # GUI integration suites can emit many Qt warnings during plugin scans and theme changes.
-    set(GUI_TESTS
-        test_3d_interaction
-        test_annotationoverlaywidget
-        test_flowcanvas
-        test_himagewidget
-        test_hymson3d_plugins
-        test_knowledgebasedialog
-        test_mainwindow
-        test_moduleinspectorpanel
-        test_multiregion_viewport
-        test_propertypanel
-        test_runsnapshot
-        test_samannotatordialog
-    )
     if((TEST_NAME STREQUAL "test_mainwindow" OR TEST_NAME STREQUAL "test_agent_viewport_snapshot_handoff") AND
        CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test(NAME ${TEST_NAME}
