@@ -24,6 +24,7 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QPlainTextEdit>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTextCursor>
@@ -424,6 +425,11 @@ private slots:
         liveClient.setModel(settings.model);
         liveClient.setToolsEnabled(true);
         controller.setLLMClient(&liveClient);
+        // RAII 解绑：必须声明在 liveClient 之后，确保任意 QVERIFY 提前返回时都在 liveClient 析构前解除绑定。
+        const auto detachLiveClient = qScopeGuard([&controller]() {
+            controller.clearConversation();
+            controller.setLLMClient(nullptr);
+        });
 
         struct ScenarioResult {
             QString name;
@@ -454,6 +460,8 @@ private slots:
                                                {"failureReason", r.failureReason}});
                 return;
             }
+            // 场景间隔离：清空上一场景对话历史与已激活工具集，避免污染 prompt cache 观测与 token 预算。
+            controller.clearConversation();
             QElapsedTimer timer;
             timer.start();
             QStringList actions;
@@ -623,7 +631,6 @@ private slots:
         outFile.close();
         qInfo() << "[LiveEval] pass rate" << passedCount << "/" << results.size() << "report:" << outPath;
 
-        controller.setLLMClient(nullptr);
         // 基础设施失败（超时/网络/预算）→ 用例失败；行为验证失败已计入报告通过率
         for (const ScenarioResult& r : results) {
             QVERIFY2(!r.infraFailed,
