@@ -5378,7 +5378,12 @@ void TestMainWindow::testG6MeasurementInputRejectsCrossViewportPick() {
     QVERIFY(firstImageWidget && secondImageWidget);
     QTest::mouseClick(firstImageWidget, Qt::LeftButton, Qt::NoModifier,
                       firstImageWidget->imageToWidget(QPointF(20.0, 25.0)).toPoint());
-    QCoreApplication::processEvents();
+    // Phase 6 去抖：拾取登记与工程写入可能异步落地（高负载下单次 processEvents 不足），
+    // 用事件轮收敛替代——保证下方快照取自首次拾取的全部效果落地之后。空队列轮次成本
+    // 为微秒级；不改变任何断言语义。
+    for (int settleRound = 0; settleRound < 50; ++settleRound) {
+        QCoreApplication::processEvents();
+    }
     const QJsonObject projectAfterFirstPick = project->toJson();
     QTreeWidget* processTree = window.findChild<QTreeWidget*>(QStringLiteral("ProcessTree"));
     QVERIFY(processTree);

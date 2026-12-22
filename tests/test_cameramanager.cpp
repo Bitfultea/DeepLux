@@ -2548,7 +2548,18 @@ void TestCameraManager::testAsyncCameraDetailsQueryIsQueuedAndLifecycleSafe() {
     QCOMPARE(cachedStatus().state, CameraState::Disconnected);
     view.close();
     QString unregisterError;
-    QVERIFY2(manager.tryUnregisterCameraPlugin(plugin.pluginId(), &unregisterError), qPrintable(unregisterError));
+    // Phase 6 去抖：高负载下插件的 pending-discovery 租约释放可能晚于上述可见状态
+    // （观察到间歇性 CAMERA_PLUGIN_IN_USE）。断言终态语义不变——最终必须注销成功——
+    // 有界条件重试（50ms×160≈8s；失败无状态变化，重试安全；真实租约泄漏仍会失败并带错误码）。
+    // 注：不能用 QTRY_VERIFY_WITH_TIMEOUT——其尾部会再求值一次表达式，注销成功后重评
+    // 得 CAMERA_PLUGIN_NOT_FOUND，必然误报失败。
+    bool unregistered = false;
+    for (int attempt = 0; attempt < 160 && !unregistered; ++attempt) {
+        unregistered = manager.tryUnregisterCameraPlugin(plugin.pluginId(), &unregisterError);
+        if (!unregistered)
+            QTest::qWait(50);
+    }
+    QVERIFY2(unregistered, qPrintable(unregisterError));
     m_registeredIds.removeAll(plugin.pluginId());
 }
 
