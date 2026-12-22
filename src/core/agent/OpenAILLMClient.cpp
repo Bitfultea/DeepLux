@@ -605,8 +605,13 @@ void OpenAILLMClient::handleFailure(const LLMErrorInfo& info) {
         const int delayMs = retryDelayMs(info.category, m_retryAttempt);
         qWarning() << "[OpenAILLMClient] transient failure" << llmErrorCategoryName(info.category) << "retry"
                    << m_retryAttempt << "/" << maxRetries << "in" << delayMs << "ms";
-        emit retryScheduled(failure, m_retryAttempt, delayMs);
+        emit retryScheduled(failure, m_retryAttempt, delayMs); // 信号始终上报真实策略值
+#ifdef DEEPLUX_BUILD_TESTS
+        // Phase 3：测试构建缩放真实等待（状态机/信号顺序/取消语义不变）
+        m_retryTimer->start(qMax(1, static_cast<int>(delayMs * m_retryDelayScale)));
+#else
         m_retryTimer->start(delayMs);
+#endif
         return;
     }
 

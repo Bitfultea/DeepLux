@@ -190,6 +190,19 @@ DEEPLUX_TEST_VISIBILITY slots : void onReplyFinished();
 
     QTimer* m_streamIdleTimer = nullptr;
     QTimer* m_streamDeadlineTimer = nullptr;
+
+#ifdef DEEPLUX_BUILD_TESTS
+public:
+    /// Phase 3（测试注入）：缩放重试定时器的真实等待时长（<=0 按 1.0 = 真实退避处理）。
+    /// retryDelayMs() 策略值与 retryScheduled 信号值不受影响——单测仍严格断言真实的
+    /// 500/1000/2000/4000/3000ms；只有墙钟等待被压缩（重试状态机/信号顺序/取消语义不变）。
+    void setRetryDelayScaleForTest(double scale) {
+        m_retryDelayScale = scale > 0.0 ? scale : 1.0;
+    }
+
+private:
+    double m_retryDelayScale = 1.0;
+#endif
 };
 
 } // namespace DeepLux
