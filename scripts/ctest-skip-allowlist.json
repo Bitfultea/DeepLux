@@ -58,5 +58,9 @@
   "TestSamOnnxInference::cudaConversionProfile": {
     "reason_contains": ["设置 DEEPLUX_TEST_CUDA_BENCH=1 后，在 CUDA 版运行时上运行"],
     "why": "CUDA conversion profiling requires a CUDA ONNX Runtime package and GPU runner."
+  },
+  "TestAgentEval::testLiveEvalBaselineScenarios": {
+    "reason_contains": ["Live eval disabled", "Live eval requires"],
+    "why": "Live provider evaluation requires DEEPLUX_EVAL_LIVE=1 plus DEEPLUX_EVAL_API_KEY/BASE_URL/MODEL; default CTest stays 100% offline."
   }
 }
