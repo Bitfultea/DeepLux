@@ -241,27 +241,21 @@ class TestAgentPhase0Repro : public QObject {
         m_nameFolder, m_namePlcWrite;
 
     static QString waitForRunIdle(AgentActor& actor, int timeoutMs = 8000) {
-        // Phase 3：信号驱动替代 20ms 轮询——runFinished 唤醒 + 超时兜底；先接线后查状态
-        // （完成发生在接线与检查之间时，排队的 runFinished 会在 exec() 时送达，不漏信号）。
-        // 等待主体仍是流程真实执行时长（Delay 模块窗口），此处只消除轮询开销与粒度。
-        Q_UNUSED(actor);
-        RunEngine& engine = RunEngine::instance();
-        if (!engine.isBusy())
-            return QString();
-        QEventLoop loop;
-        QTimer timer;
-        timer.setSingleShot(true);
-        QObject::connect(&engine, &RunEngine::runFinished, &loop, &QEventLoop::quit);
-        QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
-        timer.start(timeoutMs);
-        if (!engine.isBusy()) {
-            loop.quit();
-        } else {
-            loop.exec();
+        // Phase 3 修正：信号驱动版（runFinished+QEventLoop）曾把判定源从 agent 级
+        // get_run_results/isRunning 换成引擎级 isBusy()——isBusy 还包含 external job 租约/
+        // 维护窗口/工程切换等附加状态（RunEngine.h），与原判定存在语义漂移，串行全量中
+        // 观察到间歇性 8s 超时误报。恢复原判定源；轮询粒度按计划允许降至 5ms
+        // （等待主体是流程真实执行时长，粒度只影响退出延迟）。
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < timeoutMs) {
+            const QJsonObject r = actor.executeTool("get_run_results", QJsonObject());
+            if (!r.value("isRunning").toBool())
+                return QString();
+            QCoreApplication::processEvents();
+            QThread::msleep(5);
         }
-        if (engine.isBusy())
-            return QStringLiteral("run did not finish within %1 ms").arg(timeoutMs);
-        return QString();
+        return QStringLiteral("run did not finish within %1 ms").arg(timeoutMs);
     }
 
 private slots:
