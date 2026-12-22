@@ -51,7 +51,7 @@ ctest --test-dir build -LE sam -j$(nproc) --output-on-failure
 ctest --test-dir build -j$(nproc) --output-on-failure
 ```
 
-标签语义：`fast` = <2s 且无 GUI/外部依赖（96 项）；`slow` = 实测 ≥10s（9 项）；`gui` =
+标签语义：`fast` = <2s 且无 GUI/外部依赖（97 项）；`slow` = 实测 ≥10s（8 项）；`gui` =
 GUI 集成套件 + ui_capture 截图门；`agent`/`engine`/`plugins`/`sam` = 领域族（可共存，如
 test_samannotatordialog = sam+gui+slow）。已知慢测带 `COST`（实测秒数），`ctest -j` 冷缓存
 优先调度慢测以最大化并行填充。新增测试：TEST_SOURCES 主循环按同规则自动打标签；独立

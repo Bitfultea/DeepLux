@@ -464,7 +464,7 @@ function(deeplux_add_test_plugin_defs test_target)
         DEEPLUX_TEST_PLUGIN_MANIFEST="${DEEPLUX_TEST_PLUGIN_MANIFEST}")
 endfunction()
 
-# Phase 5：CTest 语义标签数据（基线：2026-12-22 实测——slow=串行 ≥10s；fast=<2s 且非 gui/sam；
+# Phase 5：CTest 语义标签数据（基线：2026-12-22 实测，Phase 3/6 提速后已复核——slow=串行 ≥10s；fast=<2s 且非 gui/sam；
 # plugins=插件机制/领域插件套件（算法数学类单测归 fast 层，避免 -L plugins 过泛）。
 # Phase 3 去空等后需复核 slow/COST 表。快捷入口与标签语义见 AGENTS.md「测试分层」。
 set(PLUGIN_MECHANISM_TESTS
@@ -473,7 +473,7 @@ set(PLUGIN_MECHANISM_TESTS
     test_systemplugins test_variable_system_plugins test_finalplugins test_remainingplugins)
 set(SLOW_TESTS
     test_sam_onnx_inference test_mainwindow test_flowexecutionservice test_cameramanager
-    test_agentphase0_repro test_samannotatordialog test_agent_plcwrite_execution_g5 test_agentretry
+    test_agentphase0_repro test_samannotatordialog test_agent_plcwrite_execution_g5
     test_agent_folder_execution_g5)
 # COST = 实测串行秒数（冷缓存调度：ctest -j 优先跑慢测，最大化并行填充率）
 set(SLOW_COSTS
@@ -484,9 +484,9 @@ set(SLOW_COSTS
     "test_agentphase0_repro" 22
     "test_samannotatordialog" 20
     "test_agent_plcwrite_execution_g5" 13
-    "test_agentretry" 12
     "test_agent_folder_execution_g5" 11)
 set(FAST_TESTS
+    test_agentretry
     test_3d_batch3 test_agent_about_handoff test_agent_core_plugins_g8 test_agent_draft_restore
     test_agent_plccommunicate_execution_g5 test_agent_plcread_execution_g5 test_agent_plugin_g5 test_agent_recent_projects
     test_agent_tcpserver_execution_g5 test_agent_variable_plugins_g8 test_agent_visual_plugins_g8 test_agentaudit
@@ -1055,6 +1055,13 @@ foreach(TEST_FILE ${TEST_SOURCES})
     # 非 Linux（Windows）无 wrapper 隔离且 AgentBridge 管道名固定（\\.\pipe\deeplux_agent），
     # 与其他 Agent IPC 测试冲突，保持 RUN_SERIAL。验证：ctest -j24 全量多轮稳定（Phase 6）。
     if(TEST_NAME STREQUAL "test_agentbridge")
+        set_tests_properties(${TEST_NAME} PROPERTIES RUN_SERIAL TRUE)
+    endif()
+    # Phase 6 遏制：test_agent_serialport_execution_g5 的 PTY 轮询 peer 在特定并行构成下
+    # 时序敏感（-LE slow -j24 构成中 write-read timeout 用例 peer.received() 间歇为空；
+    # 隔离运行 3/3、全量并行 6+ 轮全绿、10 次复现尝试未中——构成相关而非负载相关）。
+    # RUN_SERIAL（二进制仅 2.05s，代价可忽略）确保确定性；PTY 并行时序根因 deferred。
+    if(TEST_NAME STREQUAL "test_agent_serialport_execution_g5")
         set_tests_properties(${TEST_NAME} PROPERTIES RUN_SERIAL TRUE)
     endif()
     if(TEST_NAME STREQUAL "test_mainwindow" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
