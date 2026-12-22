@@ -997,10 +997,18 @@ foreach(TEST_FILE ${TEST_SOURCES})
     if(TEST_NAME STREQUAL "test_pluginmanager")
         set_tests_properties(${TEST_NAME} PROPERTIES RUN_SERIAL TRUE)
     endif()
-    # B10 Step3：test_agentbridge 与 test_mainwindow 会探测全局插件目录/窗口状态，
-    # 并行运行时与同进程组其他用例互相抢占会造成管道/全局状态隔离缺陷（历史 -j4 失败）。
-    # 对两者设 RUN_SERIAL，使 ctest -j4 全量可稳定通过（串行于其他测试执行）。
-    if(TEST_NAME STREQUAL "test_agentbridge" OR TEST_NAME STREQUAL "test_mainwindow")
+    # B10 Step3：test_agentbridge 会探测全局插件目录/窗口状态，并行运行时与同进程组
+    # 其他用例互相抢占会造成管道/全局状态隔离缺陷（历史 -j4 失败），保持 RUN_SERIAL。
+    # Phase 2：test_mainwindow 在 Linux 上解除 RUN_SERIAL——诱因（每用例插件全量重扫，
+    # B10 时代的"全局插件目录探测"主体）已消除（initTestCase 一次性加载），且 ctest 经
+    # run-mainwindow-test-isolated.sh 执行：独立临时 HOME + 独立插件目录副本 +
+    # DEEPLUX_APP_DATA_DIR 重定向 → agent.sock/配置/会话全部进程内隔离，与其他用例无共享面。
+    # 非 Linux（Windows）无 wrapper 隔离且 AgentBridge 管道名固定（\\.\pipe\deeplux_agent），
+    # 与其他 Agent IPC 测试冲突，保持 RUN_SERIAL。验证：ctest -j24 全量多轮稳定（Phase 6）。
+    if(TEST_NAME STREQUAL "test_agentbridge")
+        set_tests_properties(${TEST_NAME} PROPERTIES RUN_SERIAL TRUE)
+    endif()
+    if(TEST_NAME STREQUAL "test_mainwindow" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set_tests_properties(${TEST_NAME} PROPERTIES RUN_SERIAL TRUE)
     endif()
     # B3：该用例会安装并校验全部插件参数契约，插件库/全局插件目录不能与其它用例并行抢占。

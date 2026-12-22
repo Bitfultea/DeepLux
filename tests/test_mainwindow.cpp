@@ -1114,6 +1114,17 @@ void TestMainWindow::testToolboxDragCarriesCanonicalPluginIds() {
 
 void TestMainWindow::initTestCase() {
     QVERIFY(m_appDataDir.isValid());
+    // Phase 2（止血）：运行期插件全集只加载一次。原实现每个用例 init()/cleanup() 都
+    // shutdown() + addPluginPath()，导致每次 MainWindow 构造都全量卸载（dlclose×56）
+    // + 重扫 + 重载（dlopen×56，~0.88s/用例），250 个用例累计 ~220s 占 232s 运行时绝大头。
+    // 插件元数据与二进制在单次运行内不可变；业务隔离（工程/引擎/执行服务状态）仍由
+    // init()/cleanup() 逐例重置。testCropRegionPickSurvivesViewportDestruction 的自定义
+    // 插件根无需改动：同名插件已由全局加载覆盖，addPluginPath 仅登记路径（不触发重扫）。
+    qputenv("DEEPLUX_APP_DATA_DIR", m_appDataDir.filePath("appdata").toLocal8Bit());
+    PluginManager::instance().addPluginPath(QDir::home().filePath(QStringLiteral(".deeplux/plugins")));
+    PluginManager::instance().initialize();
+    PluginManager::instance().loadAllPlugins();
+    QVERIFY(!PluginManager::instance().availableModules().isEmpty());
 }
 
 void TestMainWindow::init() {
@@ -1128,11 +1139,8 @@ void TestMainWindow::init() {
     RunEngine::instance().clearModules();
     QVERIFY(RunEngine::instance().modules().isEmpty());
     RunEngine::instance().clearOutputs();
-    PluginManager::instance().shutdown();
-    // 默认插件目录重定向到临时目录，避免每个 MainWindow 实例都扫描
-    // ~/.deeplux/plugins（会刷出大量 qDebug 并触发 QtTest 警告上限）。
-    qputenv("DEEPLUX_APP_DATA_DIR", m_appDataDir.filePath("appdata").toLocal8Bit());
-    PluginManager::instance().addPluginPath(QDir::home().filePath(QStringLiteral(".deeplux/plugins")));
+    // Phase 2：插件目录与 DEEPLUX_APP_DATA_DIR 已在 initTestCase 一次性设置（理由见彼处）；
+    // 此处只做业务状态隔离，不再触碰 PluginManager。
     qunsetenv("DEEPLUX_SHOW_DEBUG_MENU");
 }
 
@@ -1149,8 +1157,7 @@ void TestMainWindow::cleanup() {
     const DisplayFrame latestFrame = RunEngine::instance().latestDisplayFrame();
     QVERIFY(latestFrame.image.isNull());
     QVERIFY(!latestFrame.hasSnapshot());
-    PluginManager::instance().shutdown();
-    qunsetenv("DEEPLUX_APP_DATA_DIR");
+    // Phase 2：不 shutdown PluginManager（initTestCase 一次性加载，理由见彼处注释）
     qunsetenv("DEEPLUX_SHOW_DEBUG_MENU");
 }
 
