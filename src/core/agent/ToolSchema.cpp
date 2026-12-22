@@ -1285,12 +1285,17 @@ void ToolSchema::registerDefaultTools() {
         "Capture a viewport's current display into a temporary PNG. No params: the primary data-source viewport "
         "(falls back to the last flow output). viewportId (from list_viewports, e.g. viewport_2): that viewport's "
         "composited display, including ROI/fit overlays and 3D rendering. regionId (e.g. rect_1): the viewport "
-        "pinned to that CropImage region, falling back to the module's region:<id> output image. Capture several "
-        "viewports to compare an overview against a pinned region result.",
+        "pinned to that CropImage region, falling back to the module's region:<id> output image. projection: "
+        "'top_z'/'front_y'/'side_x' render a CPU orthographic heightmap of a point cloud (regionId narrows the "
+        "source region); 'auto' prefers the viewport GL frame and falls back to a top_z projection when no image "
+        "is available; 'viewport' forces GL-only. Capture several viewports to compare an overview against a "
+        "pinned region result.",
         {{"viewportId", "string", "Target viewport id (viewport_1..viewport_4); empty = primary viewport", false},
          {"regionId", "string",
           "CropImage region id (rect_k or region:rect_k); resolved via viewport binding, else region output image",
-          false}}));
+          false},
+         {"projection", "string",
+          "Point-cloud projection mode: top_z | front_y | side_x | auto | viewport (empty = legacy capture)", false}}));
 
     // export_node_output（readOnly：只写工具自命名的 temp 产物）
     registerTool(makeReadOnlyTool(
@@ -1356,14 +1361,18 @@ void ToolSchema::registerDefaultTools() {
     registerTool(makeDangerousTool(
         "tune_node_with_rollback",
         "Atomically apply 1..32 validated parameters on one module, run verification, check optional expectations "
-        "(requiredSuccess, requiredOutputs), and automatically roll back parameters on failure or regression when "
-        "rollbackOnFailure is true.",
+        "(requiredSuccess, requiredOutputs, numericBounds, arraySizeBounds, equals, maxElapsedMs), and automatically "
+        "roll back parameters on failure or regression when rollbackOnFailure is true. Violated or unresolvable "
+        "rules are reported in expectationFailures; invalid rule shapes are rejected before the trial run.",
         {{"nodeName", "string", "Module instance name (preferred) or instance id", true},
          {"parameters", "object", "Parameter patch: key -> value, 1..32 keys", true},
          {"rollbackOnFailure", "boolean", "Automatically restore prior params if verification fails (default true)",
           false, QJsonValue(true)},
          {"expectation", "object",
-          "Optional verification constraints: {requiredSuccess?: bool, requiredOutputs?: string[]}", false},
+          "Optional verification constraints: {requiredSuccess?: bool, requiredOutputs?: string[], "
+          "numericBounds?: {key: {min?, max?}}, arraySizeBounds?: {key: {min?, max?}}, equals?: {key: value}, "
+          "maxElapsedMs?: number}",
+          false},
          {"timeoutMs", "integer", "Run wait timeout in ms, clamped to [1000,300000]", false, QJsonValue(60000)}},
         300000));
 

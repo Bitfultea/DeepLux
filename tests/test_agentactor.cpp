@@ -4,6 +4,7 @@
 #include "core/agent/AgentController.h"
 #include "core/agent/AgentRunWaiter.h"
 #include "core/agent/AgentToolImage.h"
+#include "core/agent/PointCloudProjection.h"
 #include "core/agent/ToolSchema.h"
 #include "core/base/ModuleBase.h"
 #include "core/common/Logger.h"
@@ -28,6 +29,7 @@
 #include <QJsonDocument>
 #include <QRect>
 #include <QSemaphore>
+#include <QSet>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QThread>
@@ -5237,6 +5239,303 @@ private slots:
         actor.undoStack()->undo();
         QCOMPARE(project->moduleById(QStringLiteral("grab"))->params.value(QStringLiteral("gain")).toDouble(), 2.0);
         QVERIFY(!project->moduleById(QStringLiteral("grab"))->params.contains(QStringLiteral("grabTimeout")));
+    }
+
+    // Phase 1（量化 expectation）：numericBounds/arraySizeBounds/equals/maxElapsedMs 评估 + 回滚行为
+    void testTuneWithRollbackQuantitativeExpectation() {
+        AgentActor actor;
+        QVERIFY(!actor.executeTool("create_project", QJsonObject{{"name", "tune-quant"}}).contains("error"));
+        QVERIFY(addDemoGrab(actor, QStringLiteral("grab")));
+        const QJsonObject addCrop =
+            actor.executeTool("add_module", QJsonObject{{"plugin", "CropImage"}, {"instanceName", "crop_q"}});
+        const QString cropId = addCrop.value("instanceId").toString();
+        QVERIFY(!cropId.isEmpty());
+        QVERIFY(
+            !actor.executeTool("connect_modules", QJsonObject{{"fromId", "grab"}, {"toId", cropId}}).contains("error"));
+
+        Project* project = ProjectManager::instance().currentProject();
+        QVERIFY(project != nullptr);
+        const QJsonArray goodRects{QJsonArray{30.0, 30.0, 10.0, 10.0, 0.0}};
+        const QJsonArray twoRects{QJsonArray{30.0, 30.0, 10.0, 10.0, 0.0}, QJsonArray{150.0, 150.0, 10.0, 10.0, 0.0}};
+        const QJsonArray shiftedRects{QJsonArray{100.0, 100.0, 10.0, 10.0, 0.0}};
+        auto currentRects = [&project, &cropId]() {
+            const auto mod = project->moduleById(cropId);
+            return mod.has_value() ? mod->params.value(QStringLiteral("rectangles")).toArray() : QJsonArray();
+        };
+        auto tuneWith = [&actor, &cropId](const QJsonArray& rects, const QJsonObject& expectation) {
+            QJsonObject args{
+                {"nodeName", cropId},
+                {"parameters", QJsonObject{{"rectangles", rects}}},
+            };
+            if (!expectation.isEmpty())
+                args.insert(QStringLiteral("expectation"), expectation);
+            return actor.executeTool(QStringLiteral("tune_node_with_rollback"), args);
+        };
+
+        // 基线：单矩形 → crop_count=1（demo 图像 640x480）
+        QJsonObject baseline = tuneWith(goodRects, QJsonObject());
+        QVERIFY2(baseline.value("success").toBool(),
+                 qPrintable(QString::fromUtf8(QJsonDocument(baseline).toJson(QJsonDocument::Compact))));
+        QCOMPARE(baseline.value("outputs").toObject().value("crop_count").toDouble(), 1.0);
+        QCOMPARE(currentRects(), goodRects);
+
+        // numericBounds 超上限 → 失败 + 回滚恢复原参数
+        QJsonObject overMax =
+            tuneWith(twoRects, QJsonObject{{"numericBounds", QJsonObject{{"crop_count", QJsonObject{{"max", 1}}}}}});
+        QCOMPARE(overMax.value("success").toBool(), false);
+        QCOMPARE(overMax.value("expectationMet").toBool(), false);
+        QCOMPARE(overMax.value("parametersRolledBack").toBool(), true);
+        QCOMPARE(currentRects(), goodRects);
+        const QJsonArray overFailures = overMax.value("expectationFailures").toArray();
+        QCOMPARE(overFailures.size(), 1);
+        QCOMPARE(overFailures.first().toObject().value("key").toString(), QStringLiteral("crop_count"));
+        QCOMPARE(overFailures.first().toObject().value("rule").toString(), QStringLiteral("numericBounds"));
+        QCOMPARE(overFailures.first().toObject().value("reason").toString(), QStringLiteral("value 2 is above max 1"));
+
+        // numericBounds 低于下限 → 失败 + 回滚
+        QJsonObject underMin = tuneWith(
+            shiftedRects, QJsonObject{{"numericBounds", QJsonObject{{"crop_count", QJsonObject{{"min", 2}}}}}});
+        QCOMPARE(underMin.value("parametersRolledBack").toBool(), true);
+        QCOMPARE(currentRects(), goodRects);
+
+        // 缺键 → 结构化失败原因 + 回滚
+        QJsonObject missingKey =
+            tuneWith(goodRects, QJsonObject{{"numericBounds", QJsonObject{{"no_such_key", QJsonObject{{"min", 1}}}}}});
+        QCOMPARE(missingKey.value("parametersRolledBack").toBool(), true);
+        QCOMPARE(missingKey.value("expectationFailures").toArray().first().toObject().value("reason").toString(),
+                 QStringLiteral("output key not present"));
+
+        // 类型不匹配（image 序列化为对象）→ 失败 + 回滚
+        QJsonObject typeMismatch =
+            tuneWith(goodRects, QJsonObject{{"numericBounds", QJsonObject{{"image", QJsonObject{{"min", 1}}}}}});
+        QCOMPARE(typeMismatch.value("parametersRolledBack").toBool(), true);
+        QCOMPARE(typeMismatch.value("expectationFailures").toArray().first().toObject().value("reason").toString(),
+                 QStringLiteral("output is not numeric"));
+
+        // equals 匹配 → 不回滚；不匹配 → 回滚
+        QJsonObject equalsMet = tuneWith(goodRects, QJsonObject{{"equals", QJsonObject{{"crop_count", 1}}}});
+        QVERIFY(equalsMet.value("success").toBool());
+        QVERIFY(equalsMet.value("expectationMet").toBool());
+        QVERIFY(!equalsMet.contains("parametersRolledBack"));
+        QJsonObject equalsMiss = tuneWith(twoRects, QJsonObject{{"equals", QJsonObject{{"crop_count", 1}}}});
+        QCOMPARE(equalsMiss.value("parametersRolledBack").toBool(), true);
+        QCOMPARE(equalsMiss.value("expectationFailures").toArray().first().toObject().value("reason").toString(),
+                 QStringLiteral("value mismatch"));
+        QCOMPARE(currentRects(), goodRects);
+
+        // arraySizeBounds：crop_images 列表规模（序列化 {"type":"list","count":N}）
+        QJsonObject sizeMet = tuneWith(
+            goodRects,
+            QJsonObject{{"arraySizeBounds", QJsonObject{{"crop_images", QJsonObject{{"min", 1}, {"max", 1}}}}}});
+        QVERIFY(sizeMet.value("success").toBool());
+        QVERIFY(sizeMet.value("expectationMet").toBool());
+        QJsonObject sizeMiss = tuneWith(
+            twoRects,
+            QJsonObject{{"arraySizeBounds", QJsonObject{{"crop_images", QJsonObject{{"min", 1}, {"max", 1}}}}}});
+        QCOMPARE(sizeMiss.value("parametersRolledBack").toBool(), true);
+        QCOMPARE(currentRects(), goodRects);
+
+        // maxElapsedMs=0 → 任何真实耗时都超预算 → 失败 + 回滚
+        QJsonObject timeBudget = tuneWith(goodRects, QJsonObject{{"maxElapsedMs", 0}});
+        QCOMPARE(timeBudget.value("parametersRolledBack").toBool(), true);
+        QCOMPARE(timeBudget.value("expectationFailures").toArray().first().toObject().value("key").toString(),
+                 QStringLiteral("_elapsed"));
+    }
+
+    // Phase 1：expectation 规则预校验（试跑前拒收、零副作用）、旧字段兼容、strict Schema 序列化
+    void testTuneExpectationValidationAndCompat() {
+        AgentActor actor;
+        QVERIFY(!actor.executeTool("create_project", QJsonObject{{"name", "tune-valid"}}).contains("error"));
+        QVERIFY(addDemoGrab(actor, QStringLiteral("grab")));
+        const QJsonObject addCrop =
+            actor.executeTool("add_module", QJsonObject{{"plugin", "CropImage"}, {"instanceName", "crop_v"}});
+        const QString cropId = addCrop.value("instanceId").toString();
+        QVERIFY(!cropId.isEmpty());
+        QVERIFY(
+            !actor.executeTool("connect_modules", QJsonObject{{"fromId", "grab"}, {"toId", cropId}}).contains("error"));
+        Project* project = ProjectManager::instance().currentProject();
+        QVERIFY(project != nullptr);
+        const QJsonArray goodRects{QJsonArray{30.0, 30.0, 10.0, 10.0, 0.0}};
+        const QJsonArray twoRects{QJsonArray{30.0, 30.0, 10.0, 10.0, 0.0}, QJsonArray{150.0, 150.0, 10.0, 10.0, 0.0}};
+        QJsonObject baseline = actor.executeTool(
+            QStringLiteral("tune_node_with_rollback"),
+            QJsonObject{{"nodeName", cropId}, {"parameters", QJsonObject{{"rectangles", goodRects}}}});
+        QVERIFY(baseline.value("success").toBool());
+
+        // min > max → invalid_param 且零副作用（不触发运行、参数不变）
+        const int runsBefore = RunEngine::instance().totalRuns();
+        QJsonObject minMax = actor.executeTool(
+            QStringLiteral("tune_node_with_rollback"),
+            QJsonObject{
+                {"nodeName", cropId},
+                {"parameters", QJsonObject{{"rectangles", twoRects}}},
+                {"expectation",
+                 QJsonObject{{"numericBounds", QJsonObject{{"crop_count", QJsonObject{{"min", 5}, {"max", 1}}}}}}}});
+        QCOMPARE(minMax.value("code").toString(), QStringLiteral("invalid_parameter"));
+        QCOMPARE(minMax.value("parameter").toString(), QStringLiteral("expectation"));
+        QCOMPARE(RunEngine::instance().totalRuns(), runsBefore);
+        const auto mod = project->moduleById(cropId);
+        QVERIFY(mod.has_value());
+        QCOMPARE(mod->params.value(QStringLiteral("rectangles")).toArray(), goodRects);
+
+        // 非数值边界 / 负 maxElapsedMs / equals 非对象 → 同样在试跑前拒收
+        QJsonObject badBound = actor.executeTool(
+            QStringLiteral("tune_node_with_rollback"),
+            QJsonObject{{"nodeName", cropId},
+                        {"parameters", QJsonObject{{"rectangles", twoRects}}},
+                        {"expectation",
+                         QJsonObject{{"numericBounds", QJsonObject{{"crop_count", QJsonObject{{"min", "abc"}}}}}}}});
+        QCOMPARE(badBound.value("code").toString(), QStringLiteral("invalid_parameter"));
+        QJsonObject badElapsed = actor.executeTool(QStringLiteral("tune_node_with_rollback"),
+                                                   QJsonObject{{"nodeName", cropId},
+                                                               {"parameters", QJsonObject{{"rectangles", twoRects}}},
+                                                               {"expectation", QJsonObject{{"maxElapsedMs", -1}}}});
+        QCOMPARE(badElapsed.value("code").toString(), QStringLiteral("invalid_parameter"));
+        QJsonObject badEquals = actor.executeTool(QStringLiteral("tune_node_with_rollback"),
+                                                  QJsonObject{{"nodeName", cropId},
+                                                              {"parameters", QJsonObject{{"rectangles", twoRects}}},
+                                                              {"expectation", QJsonObject{{"equals", 5}}}});
+        QCOMPARE(badEquals.value("code").toString(), QStringLiteral("invalid_parameter"));
+        QCOMPARE(RunEngine::instance().totalRuns(), runsBefore);
+
+        // 旧行为兼容：无 expectation（requiredSuccess 默认 true）/ requiredOutputs 依旧生效
+        QJsonObject legacy = actor.executeTool(
+            QStringLiteral("tune_node_with_rollback"),
+            QJsonObject{{"nodeName", cropId}, {"parameters", QJsonObject{{"rectangles", goodRects}}}});
+        QVERIFY(legacy.value("success").toBool());
+        QVERIFY(legacy.value("expectationMet").toBool());
+        QJsonObject legacyOutputs = actor.executeTool(
+            QStringLiteral("tune_node_with_rollback"),
+            QJsonObject{{"nodeName", cropId},
+                        {"parameters", QJsonObject{{"rectangles", goodRects}}},
+                        {"expectation", QJsonObject{{"requiredOutputs", QJsonArray{QStringLiteral("crop_count")}}}}});
+        QVERIFY(legacyOutputs.value("success").toBool());
+        QVERIFY(legacyOutputs.value("expectationMet").toBool());
+
+        // strictToolSchema 序列化校验：strict 形状 + 可选参数 null 联合 + default 剥离
+        const ToolDefinition tool = ToolSchema::instance().findTool(QStringLiteral("tune_node_with_rollback"));
+        QVERIFY(!tool.name.isEmpty());
+        const QJsonObject fn = tool.toOpenAIFunction(true).value(QStringLiteral("function")).toObject();
+        QCOMPARE(fn.value(QStringLiteral("strict")).toBool(), true);
+        const QJsonObject parameters = fn.value(QStringLiteral("parameters")).toObject();
+        QCOMPARE(parameters.value(QStringLiteral("additionalProperties")).toBool(), false);
+        QCOMPARE(parameters.value(QStringLiteral("required")).toArray().size(), 5);
+        const QJsonObject props = parameters.value(QStringLiteral("properties")).toObject();
+        const QJsonArray expectationType =
+            props.value(QStringLiteral("expectation")).toObject().value(QStringLiteral("type")).toArray();
+        QCOMPARE(expectationType.size(), 2);
+        QCOMPARE(expectationType.first().toString(), QStringLiteral("object"));
+        QCOMPARE(expectationType.last().toString(), QStringLiteral("null"));
+        // timeoutMs 携带 default —— strict 模式必须剥离
+        QVERIFY(!props.value(QStringLiteral("timeoutMs")).toObject().contains(QStringLiteral("default")));
+    }
+
+    // Phase 2（3D 投影快照）：CPU 正交投影——三视图/包围盒/z 梯度/退化点云/错误码
+    void testPointCloudProjectionHeights() {
+        PointCloudData cloud;
+        // 平面：z=0，x,y ∈ {0,2,…,98}（50×50）
+        for (int x = 0; x < 50; ++x) {
+            for (int y = 0; y < 50; ++y) {
+                cloud.points.emplace_back(x * 2.0, y * 2.0, 0.0);
+            }
+        }
+        // 台阶块：z=10，x,y ∈ {40,…,58}（10×10）
+        for (int x = 20; x < 30; ++x) {
+            for (int y = 20; y < 30; ++y) {
+                cloud.points.emplace_back(x * 2.0, y * 2.0, 10.0);
+            }
+        }
+        QCOMPARE(cloud.points.size(), std::size_t(2600));
+
+        const ProjectionAxis axes[] = {ProjectionAxis::TopZ, ProjectionAxis::FrontY, ProjectionAxis::SideX};
+        for (const ProjectionAxis axis : axes) {
+            const PointCloudProjectionResult result = PointCloudProjection::project(cloud, axis);
+            QVERIFY2(result.valid, qPrintable(result.errorText));
+            QVERIFY(!result.image.isNull());
+            QVERIFY(result.image.width() >= 8);
+            QVERIFY(result.image.height() >= 8);
+            QCOMPARE(result.plotWidth, result.image.width() - 64); // 图例宽度 64
+            QCOMPARE(result.pointCount, 2600);
+            // 包围盒精确（投影轴无关）：x/y ∈ [0,98]，z ∈ [0,10]
+            QCOMPARE(result.bounds[0], 0.0);
+            QCOMPARE(result.bounds[1], 98.0);
+            QCOMPARE(result.bounds[2], 0.0);
+            QCOMPARE(result.bounds[3], 98.0);
+            QCOMPARE(result.bounds[4], 0.0);
+            QCOMPARE(result.bounds[5], 10.0);
+            // 高度梯度像素变化：绘图区至少两种颜色（平面 vs 台阶 / 平面梯度）
+            QSet<QRgb> plotColors;
+            for (int v = 0; v < result.image.height(); ++v) {
+                for (int u = 0; u < result.plotWidth; ++u) {
+                    plotColors.insert(result.image.pixel(u, v));
+                }
+            }
+            QVERIFY2(plotColors.size() >= 2, qPrintable(QStringLiteral("axis %1: only %2 distinct plot colors")
+                                                            .arg(projectionAxisName(axis))
+                                                            .arg(plotColors.size())));
+        }
+        // 轴向名往返解析
+        for (const ProjectionAxis axis : axes) {
+            ProjectionAxis parsed = ProjectionAxis::TopZ;
+            QVERIFY(parseProjectionAxis(projectionAxisName(axis), &parsed));
+            QCOMPARE(static_cast<int>(parsed), static_cast<int>(axis));
+        }
+
+        // 空点云 → no_point_cloud
+        const PointCloudProjectionResult empty = PointCloudProjection::project(PointCloudData(), ProjectionAxis::TopZ);
+        QVERIFY(!empty.valid);
+        QVERIFY(empty.image.isNull());
+        QCOMPARE(empty.errorCode, QStringLiteral("no_point_cloud"));
+
+        // 全 NaN/Inf → invalid_point_cloud（不崩溃、不除零）
+        PointCloudData bad;
+        bad.points.emplace_back(std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0);
+        bad.points.emplace_back(0.0, std::numeric_limits<double>::infinity(), 1.0);
+        const PointCloudProjectionResult badResult = PointCloudProjection::project(bad, ProjectionAxis::FrontY);
+        QVERIFY(!badResult.valid);
+        QCOMPARE(badResult.errorCode, QStringLiteral("invalid_point_cloud"));
+
+        // 退化点云（y/z 跨度=0）→ 有效输出、不崩溃
+        PointCloudData line;
+        for (int i = 0; i < 20; ++i)
+            line.points.emplace_back(i * 1.0, 5.0, 2.0);
+        const PointCloudProjectionResult lineResult = PointCloudProjection::project(line, ProjectionAxis::TopZ);
+        QVERIFY2(lineResult.valid, qPrintable(lineResult.errorText));
+        QVERIFY(!lineResult.image.isNull());
+        QCOMPARE(lineResult.pointCount, 20);
+
+        // 单点包围盒退化（三轴跨度均 0）→ 仍产出有效图像
+        PointCloudData single;
+        single.points.emplace_back(3.0, 4.0, 5.0);
+        const PointCloudProjectionResult singleResult = PointCloudProjection::project(single, ProjectionAxis::SideX);
+        QVERIFY(singleResult.valid);
+        QCOMPARE(singleResult.bounds[0], 3.0);
+        QCOMPARE(singleResult.bounds[5], 5.0);
+    }
+
+    // Phase 2 接线：capture_viewport_image projection 参数——非法值拒收、无点云严格报错、strict 序列化
+    void testCaptureViewportImageProjectionWiring() {
+        AgentActor actor;
+        QVERIFY(!actor.executeTool("create_project", QJsonObject{{"name", "proj-wire"}}).contains("error"));
+        // 非法投影值 → invalid_param（先于一切处理）
+        const QJsonObject badMode =
+            actor.executeTool("capture_viewport_image", QJsonObject{{"projection", "diagonal"}});
+        QCOMPARE(badMode.value("code").toString(), QStringLiteral("invalid_param"));
+        // 显式轴但引擎无输出/无点云源 → no_point_cloud（严格错误，不静默换源）
+        const QJsonObject noCloud = actor.executeTool("capture_viewport_image", QJsonObject{{"projection", "top_z"}});
+        QCOMPARE(noCloud.value("code").toString(), QStringLiteral("no_point_cloud"));
+        // regionId 指定但不存在 → 同样 no_point_cloud
+        const QJsonObject noRegionCloud =
+            actor.executeTool("capture_viewport_image", QJsonObject{{"projection", "front_y"}, {"regionId", "rect_x"}});
+        QCOMPARE(noRegionCloud.value("code").toString(), QStringLiteral("no_point_cloud"));
+        // Schema：三参数 + strict 序列化形状
+        const ToolDefinition tool = ToolSchema::instance().findTool(QStringLiteral("capture_viewport_image"));
+        QCOMPARE(tool.params.size(), 3);
+        const QJsonObject fn = tool.toOpenAIFunction(true).value(QStringLiteral("function")).toObject();
+        QCOMPARE(fn.value(QStringLiteral("strict")).toBool(), true);
+        const QJsonObject parameters = fn.value(QStringLiteral("parameters")).toObject();
+        QCOMPARE(parameters.value(QStringLiteral("additionalProperties")).toBool(), false);
+        QCOMPARE(parameters.value(QStringLiteral("required")).toArray().size(), 3);
     }
 
     void testTuneRejectsWhileEngineBusy() {

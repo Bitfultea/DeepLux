@@ -209,15 +209,18 @@ private slots:
     void testNewToolsParams() {
         // 无参数工具
         QCOMPARE(ToolSchema::instance().findTool(QStringLiteral("validate_workflow")).params.size(), 0);
-        // capture_viewport_image：多视口升级（Visual-in-the-Loop）——viewportId/regionId 均可选字符串
+        // capture_viewport_image：多视口升级（Visual-in-the-Loop）+ Phase 2 投影——三参数均可选字符串
         const ToolDefinition capture = ToolSchema::instance().findTool(QStringLiteral("capture_viewport_image"));
-        QCOMPARE(capture.params.size(), 2);
+        QCOMPARE(capture.params.size(), 3);
         const ToolParam captureViewportId = paramOf(capture, QStringLiteral("viewportId"));
         QCOMPARE(captureViewportId.type, QStringLiteral("string"));
         QVERIFY(!captureViewportId.required);
         const ToolParam captureRegionId = paramOf(capture, QStringLiteral("regionId"));
         QCOMPARE(captureRegionId.type, QStringLiteral("string"));
         QVERIFY(!captureRegionId.required);
+        const ToolParam captureProjection = paramOf(capture, QStringLiteral("projection"));
+        QCOMPARE(captureProjection.type, QStringLiteral("string"));
+        QVERIFY(!captureProjection.required);
 
         // get_node_runtime_outputs
         const ToolDefinition nodeOutputs = ToolSchema::instance().findTool(QStringLiteral("get_node_runtime_outputs"));

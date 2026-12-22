@@ -4,6 +4,7 @@
 #include "AgentToolImage.h"
 #include "AnnotationSessionExport.h"
 #include "AnnotationSessionTransform.h"
+#include "PointCloudProjection.h"
 #include "SamPredictor.h"
 #include "ToolSchema.h"
 #include "base/ModuleBase.h"
@@ -16,6 +17,7 @@
 #include "engine/FlowExecutionService.h"
 #include "engine/FlowGraphAnalyzer.h"
 #include "engine/RunEngine.h"
+#include "geometry/MeasurementData.h"
 #include "interface/ICamera.h"
 #include "io/LabelMeImporter.h"
 #include "io/PlyLoader.h"
@@ -1258,11 +1260,75 @@ QJsonObject AgentActor::tuneNodeAndVerify(const QJsonObject& params) {
     return result;
 }
 
+namespace {
+// Phase 2（3D 投影快照）：扫描引擎输出寻找点云源。regionId 非空只看 region:<id> 端口；
+// 否则取所有模块所有端口的第一个点云。两种载荷形态：直接 PointCloudData 元类型，
+// 或 ImageData 携带点云（MeasurementKeys::PointCloud 载体）。
+std::optional<PointCloudData> findPointCloudSource(Project* proj, RunEngine& engine, const QString& regionId) {
+    if (!proj)
+        return std::nullopt;
+    const QString regionKey = regionId.isEmpty() ? QString() : QStringLiteral("region:") + regionId;
+    for (const ModuleInstance& instance : proj->modules()) {
+        // 注册键解析与 resolveNodeRef 一致（显示名优先、实例 id 兜底）
+        QString runtimeKey;
+        if (engine.getModule(instance.name))
+            runtimeKey = instance.name;
+        else if (engine.getModule(instance.id))
+            runtimeKey = instance.id;
+        else
+            continue;
+        const PortValueMap ports = engine.nodePortOutputs(runtimeKey);
+        for (auto it = ports.constBegin(); it != ports.constEnd(); ++it) {
+            if (!regionKey.isEmpty() && it.key() != regionKey)
+                continue;
+            const QVariant& value = it.value();
+            if (value.userType() == qMetaTypeId<PointCloudData>())
+                return value.value<PointCloudData>();
+            if (value.canConvert<ImageData>()) {
+                QString extractError;
+                const std::optional<PointCloudData> extracted =
+                    MeasurementData::pointCloud(value.value<ImageData>(), &extractError);
+                if (extracted.has_value())
+                    return extracted;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+// 投影结果 → 结果 JSON（imagePath/source/pointCount/bounds/…）。写盘失败返回空对象。
+QJsonObject buildPointCloudProjectionJson(const PointCloudProjectionResult& rendered, const QString& regionId) {
+    const QString path = AgentToolImage::writeImage(rendered.image, QStringLiteral("capture_viewport_image"));
+    if (path.isEmpty())
+        return QJsonObject();
+    QJsonObject result{
+        {QStringLiteral("imagePath"), path},
+        {QStringLiteral("width"), rendered.image.width()},
+        {QStringLiteral("height"), rendered.image.height()},
+        {QStringLiteral("source"), QStringLiteral("pointcloud_projection")},
+        {QStringLiteral("projection"), projectionAxisName(ProjectionAxis::TopZ)},
+        {QStringLiteral("pointCount"), rendered.pointCount},
+        {QStringLiteral("bytes"), static_cast<double>(QFileInfo(path).size())},
+        {QStringLiteral("bounds"), QJsonObject{{QStringLiteral("minX"), rendered.bounds[0]},
+                                               {QStringLiteral("maxX"), rendered.bounds[1]},
+                                               {QStringLiteral("minY"), rendered.bounds[2]},
+                                               {QStringLiteral("maxY"), rendered.bounds[3]},
+                                               {QStringLiteral("minZ"), rendered.bounds[4]},
+                                               {QStringLiteral("maxZ"), rendered.bounds[5]}}},
+    };
+    if (!regionId.isEmpty())
+        result.insert(QStringLiteral("regionId"), regionId);
+    return result;
+}
+} // namespace
+
 QJsonObject AgentActor::captureViewportImage(const QJsonObject& params) {
     // 多视口/多区域截图（Visual-in-the-Loop 升级）：
     // - viewportId：指定视口的合成画面（含 ROI/拟合叠加与 3D 渲染结果）；
     // - regionId：CropImage 区域——先解析固定到该区域的视口绑定，回退模块 region:<id> 端口输出图；
     // - 两者皆空：遗留路径（主数据源视口 → 上一帧流程输出）。
+    // Phase 2：projection 参数——显式轴走纯 CPU 点云正交投影（无 GL 依赖）；
+    // auto = GL 抓帧优先、无图回退 top_z 投影；viewport/空 = 遗留行为。
     const QString requestedViewportId = params.value(QStringLiteral("viewportId")).toString().trimmed();
     QString regionId = params.value(QStringLiteral("regionId")).toString().trimmed();
     if (regionId.startsWith(QStringLiteral("region:"))) {
@@ -1270,6 +1336,54 @@ QJsonObject AgentActor::captureViewportImage(const QJsonObject& params) {
     }
     Project* proj = ProjectManager::instance().currentProject();
     RunEngine& engine = RunEngine::instance();
+
+    const QString projectionMode = params.value(QStringLiteral("projection")).toString().trimmed().toLower();
+    ProjectionAxis explicitAxis = ProjectionAxis::TopZ;
+    const bool hasExplicitAxis = parseProjectionAxis(projectionMode, &explicitAxis);
+    if (!projectionMode.isEmpty() && !hasExplicitAxis && projectionMode != QLatin1String("auto") &&
+        projectionMode != QLatin1String("viewport")) {
+        return errorObject(QString("Invalid projection mode: %1 (expected auto | viewport | top_z | front_y | side_x)")
+                               .arg(projectionMode),
+                           QStringLiteral("invalid_param"));
+    }
+
+    // 显式轴向：纯 CPU 正交投影高度图（offscreen/headless 可用），点云源严格限定。
+    if (hasExplicitAxis) {
+        const std::optional<PointCloudData> cloud = findPointCloudSource(proj, engine, regionId);
+        if (!cloud.has_value()) {
+            return errorObject(
+                regionId.isEmpty()
+                    ? QString("No point cloud found in module outputs — run the flow first, or pass regionId "
+                              "to target a specific region")
+                    : QString("Region '%1' produced no point cloud output — run the flow or pin a viewport to it "
+                              "first")
+                          .arg(regionId),
+                QStringLiteral("no_point_cloud"));
+        }
+        const PointCloudProjectionResult rendered = PointCloudProjection::project(*cloud, explicitAxis);
+        if (!rendered.valid)
+            return errorObject(rendered.errorText, rendered.errorCode);
+        QJsonObject projectedResult = buildPointCloudProjectionJson(rendered, regionId);
+        if (projectedResult.isEmpty())
+            return errorObject(QStringLiteral("Failed to write projected image: cannot save PNG"),
+                               QStringLiteral("image_write_failed"));
+        // 显式轴：projection 字段用真实轴向（buildPointCloudProjectionJson 缺省填 top_z）。
+        projectedResult.insert(QStringLiteral("projection"), projectionAxisName(explicitAxis));
+        return projectedResult;
+    }
+
+    // auto 模式回退：GL 抓帧无图像时以 CPU top_z 点云投影替代；无点云/写盘失败返回空对象（调用方保留原错误）。
+    const auto tryAutoPointCloudFallback = [&]() -> QJsonObject {
+        if (projectionMode != QLatin1String("auto"))
+            return QJsonObject();
+        const std::optional<PointCloudData> cloud = findPointCloudSource(proj, engine, regionId);
+        if (!cloud.has_value())
+            return QJsonObject();
+        const PointCloudProjectionResult rendered = PointCloudProjection::project(*cloud, ProjectionAxis::TopZ);
+        if (!rendered.valid)
+            return QJsonObject();
+        return buildPointCloudProjectionJson(rendered, regionId);
+    };
 
     // regionId → 固定到该区域的视口（工程绑定，pinnedRegionId 兼容 region: 前缀）。
     QString effectiveViewportId = requestedViewportId;
@@ -1332,6 +1446,9 @@ QJsonObject AgentActor::captureViewportImage(const QJsonObject& params) {
             image = m_viewportImageProvider(effectiveViewportId, &providerError);
         }
         if (image.isNull()) {
+            const QJsonObject autoFallback = tryAutoPointCloudFallback();
+            if (!autoFallback.isEmpty())
+                return autoFallback;
             return errorObject(providerError.isEmpty()
                                    ? QString("Viewport '%1' has no displayable content").arg(effectiveViewportId)
                                    : providerError,
@@ -1355,6 +1472,9 @@ QJsonObject AgentActor::captureViewportImage(const QJsonObject& params) {
             }
         }
         if (image.isNull()) {
+            const QJsonObject autoFallback = tryAutoPointCloudFallback();
+            if (!autoFallback.isEmpty())
+                return autoFallback;
             return errorObject(providerError.isEmpty() ? QStringLiteral("No image available in the viewport")
                                                        : providerError,
                                QStringLiteral("no_image"));
@@ -1560,6 +1680,55 @@ QJsonObject AgentActor::inspectViewportOrPort(const QJsonObject& params) {
                        {QStringLiteral("bytes"), static_cast<double>(QFileInfo(path).size())}};
 }
 
+namespace {
+// Phase 1（量化 expectation）：规则形状自检——在试跑前拒绝 min>max、非数值/非负整数边界与
+// 非法 maxElapsedMs，避免无意义运行。返回空串 = 合法。
+QString expectationRuleShapeError(const QJsonObject& expectation) {
+    const auto checkBoundsRule = [&expectation](const QString& ruleName, bool integerBounds) -> QString {
+        if (!expectation.contains(ruleName))
+            return QString();
+        const QJsonValue& ruleVal = expectation.value(ruleName);
+        if (!ruleVal.isObject())
+            return QStringLiteral("%1 must be an object").arg(ruleName);
+        const QJsonObject rules = ruleVal.toObject();
+        for (auto it = rules.constBegin(); it != rules.constEnd(); ++it) {
+            if (!it.value().isObject())
+                return QStringLiteral("%1['%2'] must be an object").arg(ruleName, it.key());
+            const QJsonObject bounds = it.value().toObject();
+            for (const QString& boundKey : {QStringLiteral("min"), QStringLiteral("max")}) {
+                if (!bounds.contains(boundKey))
+                    continue;
+                const QJsonValue& bound = bounds.value(boundKey);
+                if (!bound.isDouble())
+                    return QStringLiteral("%1['%2']['%3'] must be a number").arg(ruleName, it.key(), boundKey);
+                if (integerBounds) {
+                    const double d = bound.toDouble();
+                    if (d < 0.0 || std::floor(d) != d)
+                        return QStringLiteral("%1['%2']['%3'] must be a non-negative integer")
+                            .arg(ruleName, it.key(), boundKey);
+                }
+            }
+            if (bounds.contains("min") && bounds.contains("max") &&
+                bounds.value("min").toDouble() > bounds.value("max").toDouble())
+                return QStringLiteral("%1['%2']: min must not exceed max").arg(ruleName, it.key());
+        }
+        return QString();
+    };
+    if (const QString err = checkBoundsRule("numericBounds", false); !err.isEmpty())
+        return err;
+    if (const QString err = checkBoundsRule("arraySizeBounds", true); !err.isEmpty())
+        return err;
+    if (expectation.contains("equals") && !expectation.value("equals").isObject())
+        return QStringLiteral("equals must be an object");
+    if (expectation.contains("maxElapsedMs")) {
+        const QJsonValue& limit = expectation.value("maxElapsedMs");
+        if (!limit.isDouble() || limit.toDouble() < 0.0)
+            return QStringLiteral("maxElapsedMs must be a non-negative number");
+    }
+    return QString();
+}
+} // namespace
+
 QJsonObject AgentActor::tuneNodeWithRollback(const QJsonObject& params) {
     Project* project = ProjectManager::instance().currentProject();
     if (!project)
@@ -1576,6 +1745,11 @@ QJsonObject AgentActor::tuneNodeWithRollback(const QJsonObject& params) {
     const QJsonObject priorRawParams = preInst.params;
     const QString targetInstanceId = preInst.id;
 
+    // expectation 规则自检：非法形状在试跑前拒收（零副作用，不触发无意义运行）
+    const QJsonObject expectation = params.value(QStringLiteral("expectation")).toObject();
+    if (const QString shapeError = expectationRuleShapeError(expectation); !shapeError.isEmpty())
+        return invalidParameter(shapeError, QStringLiteral("expectation"));
+
     QJsonObject tuneParams = params;
     tuneParams.insert(QStringLiteral("runMode"), QStringLiteral("flow"));
     QJsonObject result = tuneNodeAndVerify(tuneParams);
@@ -1583,7 +1757,6 @@ QJsonObject AgentActor::tuneNodeWithRollback(const QJsonObject& params) {
         return result;
 
     const bool rollbackOnFailure = params.value(QStringLiteral("rollbackOnFailure")).toBool(true);
-    const QJsonObject expectation = params.value(QStringLiteral("expectation")).toObject();
     const bool requiredSuccess = expectation.value(QStringLiteral("requiredSuccess")).toBool(true);
     const QJsonArray requiredOutputs = expectation.value(QStringLiteral("requiredOutputs")).toArray();
 
@@ -1601,6 +1774,96 @@ QJsonObject AgentActor::tuneNodeWithRollback(const QJsonObject& params) {
     }
     if (!missingOutputs.isEmpty())
         result.insert(QStringLiteral("missingRequiredOutputs"), QJsonArray::fromStringList(missingOutputs));
+
+    // Phase 1（量化 expectation）：数值边界 / 数组规模 / 精确匹配 / 耗时上限。
+    // 缺键或类型不匹配计为失败；结构化原因写入 expectationFailures（key/rule/expected/actual/reason）。
+    QJsonArray expectationFailures;
+    const auto addFailure = [&expectationFailures](const QString& key, const QString& rule, const QJsonValue& expected,
+                                                   const QJsonValue& actual, const QString& reason) {
+        expectationFailures.append(
+            QJsonObject{{"key", key}, {"rule", rule}, {"expected", expected}, {"actual", actual}, {"reason", reason}});
+    };
+    const auto boundViolation = [](const QJsonObject& bounds, double value, QString* reason) -> bool {
+        if (bounds.contains("min") && value < bounds.value("min").toDouble()) {
+            *reason = QStringLiteral("value %1 is below min %2").arg(value).arg(bounds.value("min").toDouble());
+            return true;
+        }
+        if (bounds.contains("max") && value > bounds.value("max").toDouble()) {
+            *reason = QStringLiteral("value %1 is above max %2").arg(value).arg(bounds.value("max").toDouble());
+            return true;
+        }
+        return false;
+    };
+    const QJsonObject numericBounds = expectation.value(QStringLiteral("numericBounds")).toObject();
+    for (auto it = numericBounds.constBegin(); it != numericBounds.constEnd(); ++it) {
+        const QJsonObject bounds = it.value().toObject();
+        if (!outputs.contains(it.key())) {
+            expectationMet = false;
+            addFailure(it.key(), "numericBounds", it.value(), QJsonValue(), "output key not present");
+            continue;
+        }
+        const QJsonValue& actual = outputs.value(it.key());
+        if (!actual.isDouble()) {
+            expectationMet = false;
+            addFailure(it.key(), "numericBounds", it.value(), actual, "output is not numeric");
+            continue;
+        }
+        QString reason;
+        if (boundViolation(bounds, actual.toDouble(), &reason)) {
+            expectationMet = false;
+            addFailure(it.key(), "numericBounds", bounds, actual, reason);
+        }
+    }
+    const QJsonObject arraySizeBounds = expectation.value(QStringLiteral("arraySizeBounds")).toObject();
+    for (auto it = arraySizeBounds.constBegin(); it != arraySizeBounds.constEnd(); ++it) {
+        const QJsonObject bounds = it.value().toObject();
+        if (!outputs.contains(it.key())) {
+            expectationMet = false;
+            addFailure(it.key(), "arraySizeBounds", it.value(), QJsonValue(), "output key not present");
+            continue;
+        }
+        const QJsonValue& actual = outputs.value(it.key());
+        int size = -1;
+        if (actual.isArray()) {
+            size = actual.toArray().size();
+        } else if (actual.isObject() &&
+                   actual.toObject().value(QStringLiteral("type")).toString() == QLatin1String("list")) {
+            size = actual.toObject().value(QStringLiteral("count")).toInt(-1);
+        }
+        if (size < 0) {
+            expectationMet = false;
+            addFailure(it.key(), "arraySizeBounds", it.value(), actual, "output is not an array/list");
+            continue;
+        }
+        QString reason;
+        if (boundViolation(bounds, size, &reason)) {
+            expectationMet = false;
+            addFailure(it.key(), "arraySizeBounds", bounds, QJsonValue(size), reason);
+        }
+    }
+    const QJsonObject equalsRule = expectation.value(QStringLiteral("equals")).toObject();
+    for (auto it = equalsRule.constBegin(); it != equalsRule.constEnd(); ++it) {
+        if (!outputs.contains(it.key())) {
+            expectationMet = false;
+            addFailure(it.key(), "equals", it.value(), QJsonValue(), "output key not present");
+            continue;
+        }
+        if (!(outputs.value(it.key()) == it.value())) {
+            expectationMet = false;
+            addFailure(it.key(), "equals", it.value(), outputs.value(it.key()), "value mismatch");
+        }
+    }
+    if (expectation.contains(QStringLiteral("maxElapsedMs")) && result.contains(QStringLiteral("elapsedMs"))) {
+        const double limit = expectation.value(QStringLiteral("maxElapsedMs")).toDouble();
+        const double elapsed = result.value(QStringLiteral("elapsedMs")).toDouble();
+        if (elapsed > limit) {
+            expectationMet = false;
+            addFailure(QStringLiteral("_elapsed"), "maxElapsedMs", QJsonValue(limit), QJsonValue(elapsed),
+                       "run exceeded the time budget");
+        }
+    }
+    if (!expectationFailures.isEmpty())
+        result.insert(QStringLiteral("expectationFailures"), expectationFailures);
     result.insert(QStringLiteral("expectationMet"), expectationMet);
 
     if (!expectationMet && rollbackOnFailure) {

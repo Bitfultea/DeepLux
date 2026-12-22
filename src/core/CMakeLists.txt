@@ -78,6 +78,7 @@ set(CORE_SOURCES
     agent/AgentRunWaiter.cpp
     agent/AgentSessionStore.cpp
     agent/AgentToolImage.cpp
+    agent/PointCloudProjection.cpp
     agent/ToolSchema.cpp
     agent/ILLMClient.cpp
     agent/OpenAILLMClient.cpp
@@ -146,6 +147,7 @@ set(CORE_HEADERS
     agent/AgentActor.h
     agent/AgentRunWaiter.h
     agent/AgentSessionStore.h
+    agent/PointCloudProjection.h
     agent/AgentToolImage.h
     agent/ToolSchema.h
     agent/ILLMClient.h
