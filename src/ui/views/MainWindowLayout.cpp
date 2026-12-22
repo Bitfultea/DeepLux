@@ -1240,6 +1240,12 @@ void MainWindow::setupMainLayout() {
         }
     });
     connect(m_agentChatPanel, &AgentChatPanel::compactRequested, this, [this]() {
+        // Phase 3：llm 模式优先异步 LLM 摘要（不阻塞 UI 线程）；拒发/失败回退本地 digest
+        if (AgentController::instance().isCompactionLlmMode() && AgentController::instance().startLlmCompaction()) {
+            m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                         tr("已开始 LLM 摘要压缩，失败时自动回退本地摘要。"));
+            return;
+        }
         qint64 saved = 0;
         const int collapsed = AgentController::instance().compactConversationNow(&saved);
         if (collapsed > 0) {

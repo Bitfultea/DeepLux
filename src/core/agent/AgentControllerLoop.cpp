@@ -61,6 +61,11 @@ namespace DeepLux {
 using namespace AgentControllerDetail;
 
 void AgentController::onLLMResponse(const AgentResponse& resp) {
+    // Phase 3：压缩请求回调优先于对话关联判定（独立身份；不得被对话关联/状态检查拒绝）
+    if (!m_compactionRequestId.isEmpty() && resp.requestId == m_compactionRequestId) {
+        handleLlmCompactionResponse(resp);
+        return;
+    }
     const bool correlationRequired = m_llmClient && m_llmClient->supportsRequestCorrelation();
     if ((correlationRequired && resp.requestId.isEmpty()) ||
         (!resp.requestId.isEmpty() && resp.requestId != m_activeLLMRequestId)) {
@@ -304,6 +309,9 @@ void AgentController::onLLMResponse(const AgentResponse& resp) {
         saveSessionForCurrentProject();
     }
     emit llmResponseReceived(finalContent, {});
+    // Phase 3：轮次收尾（客户端已空闲）——llm 模式异步压缩的安全触发点。
+    // 不能在 sendPreparedContext 内触发：其尾部 sendLLMRequest 会经单槽客户端 abort 刚发起的压缩请求。
+    maybeStartBackgroundCompaction();
 }
 
 QString AgentController::finalizeTextReply(const QString& content) const {
@@ -1097,6 +1105,10 @@ void AgentController::continueAgentLoop() {
 void AgentController::sendLLMRequest(AgentConversation ctx) {
     if (!m_llmClient)
         return;
+    // Phase 3：单槽客户端 sendRequest 会 abort 一切在途请求——压缩在途时被静默杀死
+    // （无失败回调）。立即清理压缩状态防在途标志卡死；迟到回调由 requestId 失配拒绝。
+    if (!m_compactionRequestId.isEmpty())
+        discardLlmCompactionState();
     ctx.requestId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     m_activeLLMRequestId = ctx.requestId;
     m_llmClient->sendRequest(ctx, activeToolsForRequest());

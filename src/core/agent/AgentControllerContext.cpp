@@ -701,11 +701,167 @@ int AgentController::compactConversationNow(qint64* savedTokens) {
     return firstProtected;
 }
 
+// ---------------- Phase 3：LLM 摘要压缩（agent/compactionMode = digest|llm） ----------------
+//
+// 设计约束：
+// - llm 模式的压缩请求走独立身份（m_compactionRequestId），不占 m_activeLLMRequestId、
+//   不写入 m_conversationHistory、不触碰客户端配置（无对话轮串扰）；
+// - 异步发送不阻塞 GUI；成功回调替换早期历史（保留 [Context Compaction Summary] 前缀）；
+// - 超时/取消/网络错误/空输出 → 静默回退本地 digest（compactConversationNow 重扫当前历史，
+//   消息永不丢失；替换/回退后都跑 repairOrphanToolGroups 保持工具配对完整）；
+// - 工程关闭/检查点回滚/会话清空发生在压缩期间 → m_waitGeneration 失配 → 丢弃迟到回调。
+
+bool AgentController::isCompactionLlmMode() const {
+    if (!m_llmClient)
+        return false;
+    if (!m_compactionModeOverride.isEmpty())
+        return m_compactionModeOverride.compare(QLatin1String("llm"), Qt::CaseInsensitive) == 0;
+    if (!ConfigManager::instance().isInitialized())
+        return false;
+    const QString mode = ConfigManager::instance().groupString("agent", "compactionMode", QStringLiteral("digest"));
+    return mode.compare(QLatin1String("llm"), Qt::CaseInsensitive) == 0;
+}
+
+bool AgentController::isCompactionInFlight() const {
+    return !m_compactionRequestId.isEmpty();
+}
+
+void AgentController::discardLlmCompactionState() {
+    m_compactionRequestId.clear();
+    m_compactionSnapshot.clear();
+    m_compactionFirstProtected = 0;
+}
+
+bool AgentController::startLlmCompaction() {
+    // 单槽客户端守卫：对话请求在途时拒发（否则压缩请求会 abort 对话请求——本末倒置）。
+    // 手动按钮路径拒发后回退本地 digest；自动路径只在轮次收尾（客户端空闲）触发。
+    if (!isCompactionLlmMode() || !m_compactionRequestId.isEmpty() || !m_activeLLMRequestId.isEmpty())
+        return false;
+    repairOrphanToolGroups();
+    if (m_conversationHistory.size() <= 4)
+        return false;
+    const QSet<int> protectedIndices = protectedHistoryIndices();
+    int firstProtected = m_conversationHistory.size();
+    for (int idx : protectedIndices)
+        firstProtected = qMin(firstProtected, idx);
+    if (firstProtected <= 1)
+        return false;
+
+    m_compactionSnapshot = m_conversationHistory.mid(0, firstProtected);
+    m_compactionFirstProtected = firstProtected;
+    m_compactionWaitGeneration = m_waitGeneration;
+
+    // 摘要请求载荷：system 指令（必须保留的语义要点）+ 早期历史渲染文本
+    AgentConversation ctx;
+    ctx.requestId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    ctx.systemPrompt = QStringLiteral(
+        "You are the context-compaction assistant of the DeepLux Agent. Summarize the conversation excerpt "
+        "below into dense plain text (no markdown headers, no tool calls). You MUST preserve: the project "
+        "path/name if mentioned; module node ids and their key parameter changes; unresolved errors (failed "
+        "tool calls, failed runs); the user's constraints and pending goals. Be factual and concise; never "
+        "invent information. Output only the summary text.");
+    QStringList lines;
+    for (const AgentMessage& msg : m_compactionSnapshot) {
+        QString line;
+        if (msg.role == QLatin1String("user")) {
+            line = QStringLiteral("user: ") + msg.content.simplified();
+        } else if (msg.role == QLatin1String("assistant")) {
+            line = QStringLiteral("assistant: ") + msg.content.simplified();
+        } else if (msg.role == QLatin1String("tool")) {
+            line = QStringLiteral("tool result: %1").arg(msg.content.simplified().left(400));
+        } else {
+            continue;
+        }
+        if (line.size() > 600)
+            line = line.left(597) + QStringLiteral("...");
+        lines.append(line);
+    }
+    QString excerpt = lines.join(QLatin1Char('\n'));
+    if (excerpt.size() > 16000)
+        excerpt = QStringLiteral("…[earlier excerpt truncated]…\n") + excerpt.right(15600);
+    AgentMessage excerptMsg;
+    excerptMsg.role = QStringLiteral("user");
+    excerptMsg.content = QStringLiteral("Conversation excerpt to summarize:\n") + excerpt;
+    ctx.messages.append(excerptMsg);
+
+    m_compactionRequestId = ctx.requestId;
+    m_llmClient->sendRequest(ctx, {});
+    return true;
+}
+
+void AgentController::handleLlmCompactionResponse(const AgentResponse& resp) {
+    const int waitGeneration = m_compactionWaitGeneration;
+    const int firstProtected = m_compactionFirstProtected;
+    const QList<AgentMessage> snapshot = m_compactionSnapshot;
+    // 代际校验先行：压缩期间发生工程关闭/检查点回滚/会话清空 → 丢弃迟到回调
+    if (m_waitGeneration != waitGeneration) {
+        qInfo() << "[AgentController] Dropping late LLM compaction callback (wait generation changed)";
+        discardLlmCompactionState();
+        return;
+    }
+    discardLlmCompactionState(); // 身份已消费——后续错误信号幂等空转
+
+    const bool usable = resp.success && !resp.content.trimmed().isEmpty();
+    // 前缀校验：在途期间早期历史被修剪/改写 → 快照失效 → 本地 digest 兜底（消息不丢）
+    bool prefixIntact = usable && m_conversationHistory.size() >= firstProtected;
+    if (prefixIntact) {
+        for (int i = 0; i < firstProtected; ++i) {
+            const AgentMessage& current = m_conversationHistory.at(i);
+            const AgentMessage& expected = snapshot.at(i);
+            if (current.role != expected.role || current.content != expected.content ||
+                current.toolCallId != expected.toolCallId) {
+                prefixIntact = false;
+                break;
+            }
+        }
+    }
+    if (!prefixIntact) {
+        // 错误/空输出/前缀失配 → 静默回退本地 digest（重扫当前历史）
+        compactConversationNow();
+        return;
+    }
+
+    AgentMessage summaryMsg;
+    summaryMsg.role = QStringLiteral("user");
+    summaryMsg.content = QStringLiteral("[Context Compaction Summary]\n") + resp.content.trimmed().left(3900);
+    for (int i = firstProtected - 1; i >= 0; --i)
+        m_conversationHistory.removeAt(i);
+    m_conversationHistory.prepend(summaryMsg);
+    repairOrphanToolGroups();
+
+    const qint64 afterTokens = estimateHistoryTokens();
+    emit contextCompacted(firstProtected, afterTokens);
+}
+
+void AgentController::handleLlmCompactionFailure() {
+    if (m_compactionRequestId.isEmpty())
+        return; // 幂等：响应回调或首个错误信号已处理
+    discardLlmCompactionState();
+    compactConversationNow(); // 本地 digest 兜底：重扫当前历史，消息永不丢失
+}
+
+void AgentController::maybeStartBackgroundCompaction() {
+    // 轮次收尾（客户端空闲）时的 llm 模式异步压缩触发点：溢出判定与 sendPreparedContext 同源。
+    if (!isCompactionEnabled() || !isCompactionLlmMode() || isCompactionInFlight())
+        return;
+    if (!m_activeLLMRequestId.isEmpty())
+        return;
+    const qint64 softBudget = contextBudgetTokens() * 3 / 4;
+    if (m_conversationHistory.size() <= 42 && estimateHistoryTokens() <= softBudget)
+        return;
+    startLlmCompaction();
+}
+
 bool AgentController::sendPreparedContext() {
     if (isCompactionEnabled()) {
         const qint64 softBudget = contextBudgetTokens() * 3 / 4;
-        if (m_conversationHistory.size() > 42 || estimateHistoryTokens() > softBudget)
-            compactConversationNow();
+        if (m_conversationHistory.size() > 42 || estimateHistoryTokens() > softBudget) {
+            // Phase 3：llm 模式不在此同步压缩——本函数尾部 sendLLMRequest 会经单槽客户端
+            // abort 刚发起的压缩请求（静默、无失败回调 → 在途状态卡死）。异步压缩由轮次
+            // 收尾空闲点的 maybeStartBackgroundCompaction() 触发；此处放行（预算检查硬 guard）。
+            if (!isCompactionLlmMode())
+                compactConversationNow();
+        }
     }
     trimHistoryIfNeeded();
 

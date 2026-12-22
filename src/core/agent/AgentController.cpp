@@ -219,6 +219,7 @@ void AgentController::shutdown() {
     if (m_llmClient && !m_activeLLMRequestId.isEmpty())
         m_llmClient->cancelRequest();
     m_activeLLMRequestId.clear();
+    discardLlmCompactionState(); // Phase 3：关闭时丢弃在途压缩（迟到回调由代际/requestId 双重防护）
     AgentBridge::instance().setToolCallCallback(nullptr);
     if (m_observer)
         m_observer->shutdown();
@@ -251,6 +252,7 @@ void AgentController::setLLMClient(ILLMClient* client) {
         m_llmClient->cancelRequest();
     if (m_llmClient != client) {
         m_activeLLMRequestId.clear();
+        discardLlmCompactionState(); // Phase 3：客户端切换 → 在途压缩作废
         if (state() == AgentState::Thinking)
             transitionTo(AgentState::Idle);
     }
@@ -342,6 +344,7 @@ void AgentController::clearConversation(bool preservePendingTransaction) {
     if (!m_activeLLMRequestId.isEmpty() && m_llmClient)
         m_llmClient->cancelRequest();
     m_activeLLMRequestId.clear();
+    discardLlmCompactionState(); // Phase 3：会话清空 → 在途压缩作废（迟到回调丢弃，不污染新会话）
     cancelPendingQueries(QStringLiteral("conversation_cleared"));
     m_conversationHistory.clear();
     ++m_waitGeneration;
@@ -697,6 +700,7 @@ bool AgentController::restoreProjectCheckpoint(const QString& checkpointId) {
     if (!m_activeLLMRequestId.isEmpty() && m_llmClient)
         m_llmClient->cancelRequest();
     m_activeLLMRequestId.clear();
+    discardLlmCompactionState(); // Phase 3：检查点回滚 → 在途压缩作废
 
     m_conversationHistory = std::move(restoredHistory);
     repairOrphanToolGroups();
@@ -1039,11 +1043,21 @@ void AgentController::onLLMErrorClassified(const LLMErrorInfo& info) {
 }
 
 void AgentController::onLLMErrorClassifiedForRequest(const QString& requestId, const LLMErrorInfo& info) {
+    // Phase 3：压缩请求失败（超时/网络等）→ 本地 digest 兜底
+    if (!m_compactionRequestId.isEmpty() && requestId == m_compactionRequestId) {
+        handleLlmCompactionFailure();
+        return;
+    }
     if (!requestId.isEmpty() && requestId == m_activeLLMRequestId)
         onLLMErrorClassified(info);
 }
 
 void AgentController::onLLMError(const QString& error) {
+    // Phase 3：无 requestId 的遗留错误——压缩在途且无活跃对话请求时归属压缩 → digest 兜底
+    if (!m_compactionRequestId.isEmpty() && m_activeLLMRequestId.isEmpty()) {
+        handleLlmCompactionFailure();
+        return;
+    }
     m_activeLLMRequestId.clear();
     m_parameterCorrectionRetries = 0;
     m_parameterFailureSignatures.clear();
@@ -1059,6 +1073,11 @@ void AgentController::onLLMError(const QString& error) {
 }
 
 void AgentController::onLLMRequestFailed(const QString& requestId, const QString& error) {
+    // Phase 3：压缩请求失败 → 本地 digest 兜底
+    if (!m_compactionRequestId.isEmpty() && requestId == m_compactionRequestId) {
+        handleLlmCompactionFailure();
+        return;
+    }
     if (requestId.isEmpty() || requestId != m_activeLLMRequestId)
         return;
     onLLMError(error);

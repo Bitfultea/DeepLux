@@ -103,6 +103,11 @@ public:
     bool undoLastAgentAction();
     int compactConversationNow(qint64* savedTokens = nullptr);
     bool isCompactionEnabled() const;
+    /// Phase 3：LLM 摘要压缩模式（agent/compactionMode = digest|llm）。llm 模式下压缩请求
+    /// 走独立身份异步发送（不占 m_activeLLMRequestId、不阻塞 GUI），失败静默回退本地 digest。
+    bool isCompactionLlmMode() const;
+    bool isCompactionInFlight() const;
+    bool startLlmCompaction();
     bool saveSessionForCurrentProject() const;
     bool restoreSessionForCurrentProject();
     QString createProjectCheckpoint(const QString& label = QString());
@@ -235,6 +240,13 @@ DEEPLUX_TEST_VISIBILITY slots : void onLLMResponse(const struct AgentResponse& r
 #ifdef DEEPLUX_BUILD_TESTS
     DEEPLUX_TEST_VISIBILITY : void setContextLimitsForTest(int budgetTokens, int toolResultMaxChars,
                                                            int summaryThreshold, int summaryPreviewCount);
+    DEEPLUX_TEST_VISIBILITY : void seedConversationForTest(const QList<AgentMessage>& messages) {
+        m_conversationHistory = messages;
+    }
+    /// 测试注入压缩模式（"digest"/"llm"；空 = 沿用 ConfigManager 配置）
+    DEEPLUX_TEST_VISIBILITY : void setCompactionModeForTest(QString mode) {
+        m_compactionModeOverride = mode;
+    }
 #endif
 
     bool sendPreparedContext();
@@ -245,6 +257,11 @@ DEEPLUX_TEST_VISIBILITY slots : void onLLMResponse(const struct AgentResponse& r
     bool confirmationExpired() const;
     void expirePendingConfirmation(const QString& reason);
     QSet<int> protectedHistoryIndices() const;
+    // Phase 3：LLM 摘要压缩回调处理（成功替换 / 失败回退 digest / 代际不符丢弃）
+    void handleLlmCompactionResponse(const struct AgentResponse& resp);
+    void handleLlmCompactionFailure();
+    void discardLlmCompactionState();
+    void maybeStartBackgroundCompaction();
     DEEPLUX_TEST_VISIBILITY : bool historyPairsValid(QString* error) const;
     void repairOrphanToolGroups();
     bool dropOldestUserTurn();
@@ -355,6 +372,12 @@ public:
     int m_waitGeneration = 0;
     bool m_resumeAfterLoginPending = false;
     QString m_activeLLMRequestId;
+    // Phase 3：LLM 摘要压缩在途状态（独立请求身份，不占 m_activeLLMRequestId）
+    QString m_compactionRequestId;
+    QList<AgentMessage> m_compactionSnapshot; // 发起时早期历史快照——应用时前缀校验，防在途被修剪/改写
+    int m_compactionFirstProtected = 0;
+    int m_compactionWaitGeneration = 0; // m_waitGeneration 快照——工程关闭/检查点回滚后丢弃迟到回调
+    QString m_compactionModeOverride;   // 测试注入的压缩模式（空 = 沿用 ConfigManager）
     QString m_conversationSessionId;
     qint64 m_sessionPromptTokens = 0;
     qint64 m_sessionCompletionTokens = 0;

@@ -1407,6 +1407,7 @@ private slots:
         AgentController::instance().setContextLimitsForTest(128000, 6000, 24, 24);
         AgentController::instance().setTurnDeadlineMsForTest(-1);
         AgentController::instance().setTurnDeadlineConfigForTest(-1);
+        AgentController::instance().setCompactionModeForTest(QString()); // Phase 3：防测试间模式覆盖泄漏
 
         m_mock = new MockLLMClient(&AgentController::instance());
         m_oldClient = AgentController::instance().llmClient();
@@ -7322,6 +7323,219 @@ private slots:
         QVERIFY(!controller.turnDeadlineExceeded());
         QCOMPARE(controller.state(), AgentController::AgentState::Thinking);
         controller.abortCurrentTurn();
+    }
+
+    // ---------------- Phase 3：LLM 摘要压缩（agent/compactionMode = digest|llm） ----------------
+
+    QList<AgentMessage> seedCompactionHistory() {
+        // 41 条：早期区 [0,38) = 旧请求/结论 + 一个旧工具对（idx 5/6）；
+        // idx 38/39 = 最近一个完整工具组（受保护）；idx 40 = 尾部真实 user（保护窗口边界）。
+        QList<AgentMessage> seeded;
+        auto addUser = [&seeded](const QString& text) {
+            AgentMessage m;
+            m.role = QStringLiteral("user");
+            m.content = text;
+            seeded.append(m);
+        };
+        auto addAssistant = [&seeded](const QString& text) {
+            AgentMessage m;
+            m.role = QStringLiteral("assistant");
+            m.content = text;
+            seeded.append(m);
+        };
+        for (int i = 0; i < 5; ++i)
+            addUser(QStringLiteral("旧请求 %1").arg(i));
+        {
+            AgentMessage call;
+            call.role = QStringLiteral("assistant");
+            call.toolCalls =
+                QJsonArray{QJsonObject{{"id", "call_old_1"}, {"name", "get_flow_state"}, {"arguments", QJsonObject{}}}};
+            seeded.append(call);
+            AgentMessage result;
+            result.role = QStringLiteral("tool");
+            result.toolCallId = QStringLiteral("call_old_1");
+            result.content = QStringLiteral("{\"status\":\"ok\"}");
+            seeded.append(result);
+        }
+        for (int i = 0; i < 31; ++i)
+            addAssistant(QStringLiteral("旧结论 %1").arg(i));
+        {
+            AgentMessage call;
+            call.role = QStringLiteral("assistant");
+            call.toolCalls = QJsonArray{
+                QJsonObject{{"id", "call_recent_1"}, {"name", "get_flow_state"}, {"arguments", QJsonObject{}}}};
+            seeded.append(call);
+            AgentMessage result;
+            result.role = QStringLiteral("tool");
+            result.toolCallId = QStringLiteral("call_recent_1");
+            result.content = QStringLiteral("{\"status\":\"ok\"}");
+            seeded.append(result);
+        }
+        addUser(QStringLiteral("当前请求"));
+        return seeded;
+    }
+
+    // 历史中不得出现"无对应 call 的 tool 结果"（工具配对完整性）
+    static bool hasOrphanToolResult(const QList<AgentMessage>& history) {
+        for (int i = 0; i < history.size(); ++i) {
+            const AgentMessage& m = history.at(i);
+            if (m.role != QLatin1String("tool"))
+                continue;
+            bool callFound = false;
+            for (int j = 0; j < i; ++j) {
+                for (const QJsonValue& v : history.at(j).toolCalls) {
+                    if (v.toObject().value(QStringLiteral("id")).toString() == m.toolCallId)
+                        callFound = true;
+                }
+            }
+            if (!callFound)
+                return true;
+        }
+        return false;
+    }
+
+    void testCompactionDigestModeZeroLlmCalls() {
+        AgentController& controller = AgentController::instance();
+        MockLLMClient mock;
+        controller.setLLMClient(&mock);
+        controller.setCompactionModeForTest(QString()); // 默认：跟随配置（未初始化 → digest）
+        QVERIFY(!controller.isCompactionLlmMode());
+
+        const QList<AgentMessage> seeded = seedCompactionHistory();
+        controller.seedConversationForTest(seeded);
+        const int collapsed = controller.compactConversationNow();
+        QCOMPARE(mock.sendCount, 0); // digest 模式零 LLM 调用
+        QCOMPARE(collapsed, 38);
+        QCOMPARE(controller.conversationHistorySize(), 4); // 摘要 + 最近工具组(2) + 尾部 user
+        const QString summary = controller.conversationHistory().first().content;
+        QVERIFY(summary.startsWith(QStringLiteral("[Context Compaction Summary]")));
+        QVERIFY(summary.contains(QStringLiteral("旧请求")));
+        QVERIFY(summary.contains(QStringLiteral("get_flow_state"))); // 旧工具结果进入 digest
+        QVERIFY(!hasOrphanToolResult(controller.conversationHistory()));
+        QCOMPARE(controller.conversationHistory().last().content, QStringLiteral("当前请求"));
+
+        controller.setLLMClient(nullptr);
+        controller.setCompactionModeForTest(QString());
+    }
+
+    void testCompactionLlmModeSuccessReplacesEarlyHistory() {
+        AgentController& controller = AgentController::instance();
+        MockLLMClient mock;
+        controller.setLLMClient(&mock);
+        controller.setCompactionModeForTest(QStringLiteral("llm"));
+        QVERIFY(controller.isCompactionLlmMode());
+
+        const QList<AgentMessage> seeded = seedCompactionHistory();
+        controller.seedConversationForTest(seeded);
+
+        QVERIFY(controller.startLlmCompaction());
+        QCOMPARE(mock.sendCount, 1);
+        QVERIFY(!mock.lastCtx.requestId.isEmpty());
+        // 独立请求身份：不写入会话历史；请求为摘要指令 + 单条摘录（不带对话工具）
+        QCOMPARE(controller.conversationHistorySize(), 41);
+        QCOMPARE(controller.isCompactionInFlight(), true);
+        QVERIFY(mock.lastCtx.systemPrompt.contains(QStringLiteral("compaction")));
+        QCOMPARE(mock.lastCtx.messages.size(), 1);
+        QVERIFY(mock.lastCtx.messages.first().content.contains(QStringLiteral("旧请求 0")));
+        QVERIFY(mock.lastTools.isEmpty());
+
+        AgentResponse resp;
+        resp.success = true;
+        resp.content = QStringLiteral("工程 tune；节点 crop_q 的 gain 调整为 0.8；无未解决错误；用户要求批量导出。");
+        mock.emitResponse(resp); // 自动关联 requestId + processEvents
+
+        QCOMPARE(controller.conversationHistorySize(), 4); // 早期 38 条 → 1 条摘要
+        const QString summary = controller.conversationHistory().first().content;
+        QVERIFY(summary.startsWith(QStringLiteral("[Context Compaction Summary]\n")));
+        QVERIFY(summary.contains(QStringLiteral("crop_q"))); // LLM 摘要内容保留
+        QCOMPARE(controller.conversationHistory().last().content, QStringLiteral("当前请求"));
+        // 保护窗口完好：最近工具组的 call 仍在
+        bool recentCallFound = false;
+        for (const AgentMessage& m : controller.conversationHistory()) {
+            for (const QJsonValue& v : m.toolCalls) {
+                if (v.toObject().value(QStringLiteral("id")).toString() == QLatin1String("call_recent_1"))
+                    recentCallFound = true;
+            }
+        }
+        QVERIFY(recentCallFound);
+        QVERIFY(!hasOrphanToolResult(controller.conversationHistory()));
+        QCOMPARE(controller.isCompactionInFlight(), false);
+
+        controller.setLLMClient(nullptr);
+        controller.setCompactionModeForTest(QString());
+    }
+
+    void testCompactionLlmModeFailureFallsBackToDigest() {
+        AgentController& controller = AgentController::instance();
+        MockLLMClient mock;
+        mock.requestCorrelationSupported = true; // requestFailed 仅在关联开启时接线
+        controller.setLLMClient(&mock);
+        controller.setCompactionModeForTest(QStringLiteral("llm"));
+
+        const QList<AgentMessage> seeded = seedCompactionHistory();
+
+        // 空输出 → 本地 digest 兜底（消息不丢）
+        controller.seedConversationForTest(seeded);
+        QVERIFY(controller.startLlmCompaction());
+        AgentResponse emptyResp;
+        emptyResp.success = true;
+        emptyResp.content = QStringLiteral("   ");
+        mock.emitResponse(emptyResp);
+        QCOMPARE(controller.conversationHistorySize(), 4);
+        QVERIFY(controller.conversationHistory().first().content.startsWith(
+            QStringLiteral("[Context Compaction Summary]")));
+        QVERIFY(controller.conversationHistory().first().content.contains(QStringLiteral("旧请求")));
+        QCOMPARE(controller.isCompactionInFlight(), false);
+
+        // 网络错误（requestFailed 关联回调）→ digest 兜底
+        controller.seedConversationForTest(seeded);
+        QVERIFY(controller.startLlmCompaction());
+        mock.emitRequestFailed(mock.lastCtx.requestId, QStringLiteral("network unreachable"));
+        QCoreApplication::processEvents();
+        QCOMPARE(controller.conversationHistorySize(), 4);
+        QVERIFY(controller.conversationHistory().first().content.contains(QStringLiteral("旧请求")));
+        QCOMPARE(controller.isCompactionInFlight(), false);
+
+        // success=false → digest 兜底
+        controller.seedConversationForTest(seeded);
+        QVERIFY(controller.startLlmCompaction());
+        AgentResponse failResp;
+        failResp.success = false;
+        failResp.errorMessage = QStringLiteral("HTTP 500");
+        mock.emitResponse(failResp);
+        QCOMPARE(controller.conversationHistorySize(), 4);
+        QCOMPARE(controller.isCompactionInFlight(), false);
+
+        controller.setLLMClient(nullptr);
+        controller.setCompactionModeForTest(QString());
+    }
+
+    void testCompactionLlmModeLateCallbackDiscardedAfterClear() {
+        AgentController& controller = AgentController::instance();
+        MockLLMClient mock;
+        controller.setLLMClient(&mock);
+        controller.setCompactionModeForTest(QStringLiteral("llm"));
+
+        const QList<AgentMessage> seeded = seedCompactionHistory();
+        controller.seedConversationForTest(seeded);
+        QVERIFY(controller.startLlmCompaction());
+        QCOMPARE(controller.isCompactionInFlight(), true);
+
+        // 压缩期间会话清空（工程关闭同路径）→ 在途压缩作废 + 代际前移
+        controller.clearConversation();
+        QCOMPARE(controller.isCompactionInFlight(), false);
+
+        AgentResponse resp;
+        resp.success = true;
+        resp.content = QStringLiteral("迟到的摘要，不得应用");
+        mock.emitResponse(resp);
+
+        // 迟到回调被丢弃：历史保持为空、无摘要写入、不崩溃
+        QCOMPARE(controller.conversationHistorySize(), 0);
+        QCOMPARE(controller.isCompactionInFlight(), false);
+
+        controller.setLLMClient(nullptr);
+        controller.setCompactionModeForTest(QString());
     }
 };
 
