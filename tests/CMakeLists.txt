@@ -464,6 +464,54 @@ function(deeplux_add_test_plugin_defs test_target)
         DEEPLUX_TEST_PLUGIN_MANIFEST="${DEEPLUX_TEST_PLUGIN_MANIFEST}")
 endfunction()
 
+# Phase 5：CTest 语义标签数据（基线：2026-12-22 实测——slow=串行 ≥10s；fast=<2s 且非 gui/sam；
+# plugins=插件机制/领域插件套件（算法数学类单测归 fast 层，避免 -L plugins 过泛）。
+# Phase 3 去空等后需复核 slow/COST 表。快捷入口与标签语义见 AGENTS.md「测试分层」。
+set(PLUGIN_MECHANISM_TESTS
+    test_plugincontracts test_pluginmanager test_pluginparametercontracts test_communicationplugins
+    test_hymson3d_plugins test_imageplugins test_logicplugins test_queueplugins
+    test_systemplugins test_variable_system_plugins test_finalplugins test_remainingplugins)
+set(SLOW_TESTS
+    test_sam_onnx_inference test_mainwindow test_flowexecutionservice test_cameramanager
+    test_agentphase0_repro test_samannotatordialog test_agent_plcwrite_execution_g5 test_agentretry
+    test_agent_folder_execution_g5)
+# COST = 实测串行秒数（冷缓存调度：ctest -j 优先跑慢测，最大化并行填充率）
+set(SLOW_COSTS
+    "test_sam_onnx_inference" 49
+    "test_mainwindow" 43
+    "test_flowexecutionservice" 42
+    "test_cameramanager" 23
+    "test_agentphase0_repro" 22
+    "test_samannotatordialog" 20
+    "test_agent_plcwrite_execution_g5" 13
+    "test_agentretry" 12
+    "test_agent_folder_execution_g5" 11)
+set(FAST_TESTS
+    test_3d_batch3 test_agent_about_handoff test_agent_core_plugins_g8 test_agent_draft_restore
+    test_agent_plccommunicate_execution_g5 test_agent_plcread_execution_g5 test_agent_plugin_g5 test_agent_recent_projects
+    test_agent_tcpserver_execution_g5 test_agent_variable_plugins_g8 test_agent_visual_plugins_g8 test_agentaudit
+    test_agentbridge test_agentclosedloop test_agente2e test_agenteval
+    test_agentobserver test_agentpermissions test_agentstream test_agentstreamui
+    test_agenttoolcontract test_agentundo test_annotation_coordinate_mapping test_annotation_session
+    test_annotationmaskops test_ansiparser test_batch4 test_camera_discovery_shutdown
+    test_camera_shutdown test_clihandler test_cocoexporter test_communicationmanager
+    test_communicationplugins test_configmanager test_detection_batch2 test_distancepl
+    test_distancepp test_executionaffinity test_expressionengine test_finalplugins
+    test_findcircle test_fitcircle test_fitellipse test_fitellipse_flow
+    test_fitline test_flowgraphanalyzer test_flowidentitycontract test_flowlayoutcoordinator
+    test_freeformsurface test_glenvironment test_globalvarview test_grabimage
+    test_imagedata test_imageplugins test_imagerefreshcoalescer test_labelme_exporter
+    test_labelmeimporter test_linesdistance test_loadpointcloud test_logger
+    test_logicplugins test_mainviewmodel test_mcpbridge test_measuregap
+    test_measureline test_measurementdata test_measurementinput test_measurementoverlay
+    test_measurerect test_modulebase test_multiflow_automap test_panelcorneroverlay
+    test_pathtutils test_plugincontracts test_pluginmanager test_pluginparametercontracts
+    test_plyloader test_pointsurfacedistance test_processtreeorder test_project
+    test_projectmigration test_projecttreesync test_queueplugins test_remainingplugins
+    test_runenginefinalizer test_runenginejoblease test_runengineuserpause test_systemplugins
+    test_terminalscreen test_tiffloader test_timeslice test_toolschema
+    test_toparcdecoration test_v4l2discovery test_variable_system_plugins test_yoloseg_exporter)
+
 foreach(TEST_FILE ${TEST_SOURCES})
     get_filename_component(TEST_NAME ${TEST_FILE} NAME_WE)
 
@@ -1082,6 +1130,44 @@ foreach(TEST_FILE ${TEST_SOURCES})
     if(TEST_NAME STREQUAL "test_mcpbridge")
         set_tests_properties(${TEST_NAME} PROPERTIES TIMEOUT 120)
     endif()
+    # Phase 5：语义标签 + COST 冷启动调度（数据基线见上方列表定义；标签可共存，
+    # 如 test_samannotatordialog = sam+gui+slow）。日常快测：ctest -LE slow -j$(nproc)。
+    set(TEST_SEMANTIC_LABELS "")
+    if(TEST_NAME MATCHES "^test_agent|^test_toolschema$|^test_mcpbridge$|^test_openai_llm_client$")
+        list(APPEND TEST_SEMANTIC_LABELS agent)
+    endif()
+    if(TEST_NAME MATCHES "^test_runengine|^test_flow|^test_executionaffinity$|^test_workerpluginconsistency$")
+        list(APPEND TEST_SEMANTIC_LABELS engine)
+    endif()
+    if(TEST_NAME MATCHES "^test_sam|^test_agent_sam")
+        list(APPEND TEST_SEMANTIC_LABELS sam)
+    endif()
+    if(TEST_NAME IN_LIST GUI_TESTS OR TEST_NAME STREQUAL "ui_capture_mainwindow")
+        list(APPEND TEST_SEMANTIC_LABELS gui)
+    endif()
+    if(TEST_NAME IN_LIST PLUGIN_MECHANISM_TESTS)
+        list(APPEND TEST_SEMANTIC_LABELS plugins)
+    endif()
+    if(TEST_NAME IN_LIST FAST_TESTS)
+        list(APPEND TEST_SEMANTIC_LABELS fast)
+    endif()
+    if(TEST_NAME IN_LIST SLOW_TESTS)
+        list(APPEND TEST_SEMANTIC_LABELS slow)
+    endif()
+    if(TEST_SEMANTIC_LABELS)
+        string(REPLACE ";" " " TEST_SEMANTIC_LABELS_STR "${TEST_SEMANTIC_LABELS}")
+        set_tests_properties(${TEST_NAME} PROPERTIES LABELS "${TEST_SEMANTIC_LABELS_STR}")
+    endif()
+    list(LENGTH SLOW_COSTS _slow_cost_len)
+    math(EXPR _slow_cost_len "${_slow_cost_len} - 2")
+    foreach(_i RANGE 0 ${_slow_cost_len} 2)
+        list(GET SLOW_COSTS ${_i} _cost_name)
+        if(TEST_NAME STREQUAL _cost_name)
+            math(EXPR _cost_idx "${_i} + 1")
+            list(GET SLOW_COSTS ${_cost_idx} _cost_value)
+            set_tests_properties(${TEST_NAME} PROPERTIES COST ${_cost_value})
+        endif()
+    endforeach()
 endforeach()
 
 add_executable(ui_capture_mainwindow ui_capture_mainwindow.cpp)
@@ -1160,3 +1246,15 @@ foreach(_t IN LISTS _deeplux_all_tests)
         set_tests_properties(${_t} PROPERTIES TIMEOUT 600)
     endif()
 endforeach()
+
+# Phase 5（兜底）：主循环（TEST_SOURCES foreach）之外独立 add_test 注册的路径不走环内
+# 标签块——按同族规则补打（g5/g8 插件套件、SAM ONNX 套件、GUI 截图门）。
+set_tests_properties(test_agent_plugin_g5 PROPERTIES LABELS "agent fast")
+set_tests_properties(test_agent_variable_plugins_g8 PROPERTIES LABELS "agent fast")
+set_tests_properties(test_agent_visual_plugins_g8 PROPERTIES LABELS "agent fast")
+set_tests_properties(test_agent_core_plugins_g8 PROPERTIES LABELS "agent fast")
+set_tests_properties(ui_capture_mainwindow PROPERTIES LABELS "gui")
+if(TARGET test_sam_onnx_inference)
+    set_tests_properties(test_sam_onnx_inference PROPERTIES LABELS "sam slow" COST 49)
+    set_tests_properties(test_sam_native_pool_exit PROPERTIES LABELS "sam")
+endif()
