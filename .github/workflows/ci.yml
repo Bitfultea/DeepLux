@@ -534,3 +534,11 @@ jobs:
       - name: Check skipped tests
         if: always() && hashFiles('build/Testing/Temporary/LastTest.log') != ''
         run: python3 scripts/check_ctest_skips.py build/Testing/Temporary/LastTest.log
+
+      - name: Upload qt6 CTest diagnostics
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-qt6-ctest-diagnostics
+          path: build/Testing/Temporary/LastTest.log

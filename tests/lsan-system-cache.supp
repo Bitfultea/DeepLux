@@ -21,3 +21,9 @@ leak:gp_camera_autodetect
 leak:gp_abilities_list_detect
 leak:gp_port_usb_find_device
 leak:libusb_get_device_list
+# xvfb 软件 GL 下 Qt 内部 FBO blit 路径的 Mesa llvmpipe 库内泄漏（与上方
+# glDrawArrays 条目同族——"two tiny per-context allocations"）：CI 实测 7 个
+# 视口快照/3D 渲染测试各 56B×2，栈深部为无符号 llvmpipe 帧、上部经
+# QOpenGLFramebufferObject::blitFramebuffer（Qt 内部 grab 路径，仓库无调用点）。
+# 上游问题，本仓库不可修复；其余分配栈保持不抑制。
+leak:QOpenGLFramebufferObject::blitFramebuffer
