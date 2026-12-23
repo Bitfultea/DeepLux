@@ -474,7 +474,7 @@ set(PLUGIN_MECHANISM_TESTS
 set(SLOW_TESTS
     test_sam_onnx_inference test_mainwindow test_flowexecutionservice test_cameramanager
     test_agentphase0_repro test_samannotatordialog test_agent_plcwrite_execution_g5
-    test_agent_folder_execution_g5)
+    test_agent_folder_execution_g5 test_agentactor)
 # COST = 实测串行秒数（冷缓存调度：ctest -j 优先跑慢测，最大化并行填充率）
 set(SLOW_COSTS
     "test_sam_onnx_inference" 49
@@ -484,7 +484,8 @@ set(SLOW_COSTS
     "test_agentphase0_repro" 11
     "test_samannotatordialog" 20
     "test_agent_plcwrite_execution_g5" 13
-    "test_agent_folder_execution_g5" 11)
+    "test_agent_folder_execution_g5" 11
+    "test_agentactor" 17)
 set(FAST_TESTS
     test_agentretry
     test_3d_batch3 test_agent_about_handoff test_agent_core_plugins_g8 test_agent_draft_restore
