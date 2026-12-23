@@ -139,7 +139,7 @@ PointCloudProjectionResult PointCloudProjection::project(const PointCloudData& c
         }
     }
 
-    // 着色归一化范围（平坦点云 hMax==hMin → 防除零，取均匀色）
+    // 着色归一化范围（平坦点云 hMax==hMin → 防除零取均匀中色，同时图例保留真实高度刻度）
     double hMin = std::numeric_limits<double>::infinity();
     double hMax = -std::numeric_limits<double>::infinity();
     for (size_t i = 0; i < heights.size(); ++i) {
@@ -148,10 +148,9 @@ PointCloudProjectionResult PointCloudProjection::project(const PointCloudData& c
         hMin = std::min(hMin, heights[i]);
         hMax = std::max(hMax, heights[i]);
     }
-    if (!(hMax > hMin)) {
-        hMin = 0.0;
-        hMax = 1.0;
-    }
+    const bool flatHeight = !(hMax > hMin);
+    const double legendMin = std::isfinite(hMin) ? hMin : 0.0;
+    const double legendMax = std::isfinite(hMax) ? hMax : legendMin;
 
     QImage canvas(plotW + kLegendWidth, plotH, QImage::Format_RGB32);
     canvas.fill(QColor(24, 24, 24));
@@ -159,8 +158,8 @@ PointCloudProjectionResult PointCloudProjection::project(const PointCloudData& c
     for (int v = 0; v < plotH; ++v) {
         for (int u = 0; u < plotW; ++u) {
             const size_t idx = static_cast<size_t>(v) * plotW + u;
-            const QColor color =
-                occupied[idx] ? heightColor((heights[idx] - hMin) / (hMax - hMin)) : QColor(64, 64, 64);
+            const double normalized = flatHeight ? 0.5 : (heights[idx] - hMin) / (hMax - hMin);
+            const QColor color = occupied[idx] ? heightColor(normalized) : QColor(64, 64, 64);
             canvas.setPixel(u, v, color.rgb());
         }
     }
@@ -181,8 +180,8 @@ PointCloudProjectionResult PointCloudProjection::project(const PointCloudData& c
     const QString axisLabel = QString(1, QChar(map.color == 0 ? 'X' : (map.color == 1 ? 'Y' : 'Z')));
     painter.drawText(barX, std::max(10, plotH / 20), axisLabel);
     if (plotH >= 24) {
-        painter.drawText(barX + barW + 3, 12, QString::number(hMax, 'g', 4));
-        painter.drawText(barX + barW + 3, plotH - 4, QString::number(hMin, 'g', 4));
+        painter.drawText(barX + barW + 3, 12, QString::number(legendMax, 'g', 4));
+        painter.drawText(barX + barW + 3, plotH - 4, QString::number(legendMin, 'g', 4));
     }
     painter.end();
 

@@ -5396,6 +5396,12 @@ private slots:
                                                               {"parameters", QJsonObject{{"rectangles", twoRects}}},
                                                               {"expectation", QJsonObject{{"equals", 5}}}});
         QCOMPARE(badEquals.value("code").toString(), QStringLiteral("invalid_parameter"));
+        QJsonObject badExpectationType = actor.executeTool(
+            QStringLiteral("tune_node_with_rollback"),
+            QJsonObject{
+                {"nodeName", cropId}, {"parameters", QJsonObject{{"rectangles", twoRects}}}, {"expectation", "bad"}});
+        QCOMPARE(badExpectationType.value("code").toString(), QStringLiteral("invalid_parameter"));
+        QCOMPARE(badExpectationType.value("parameter").toString(), QStringLiteral("expectation"));
         QCOMPARE(RunEngine::instance().totalRuns(), runsBefore);
 
         // 旧行为兼容：无 expectation（requiredSuccess 默认 true）/ requiredOutputs 依旧生效
@@ -5528,6 +5534,57 @@ private slots:
         const QJsonObject noRegionCloud =
             actor.executeTool("capture_viewport_image", QJsonObject{{"projection", "front_y"}, {"regionId", "rect_x"}});
         QCOMPARE(noRegionCloud.value("code").toString(), QStringLiteral("no_point_cloud"));
+        // regionId 指定且无 2D 图/无视口绑定，但存在 region:<id> 点云输出：
+        // projection="auto" 必须回退到 CPU top_z 投影，而非提前报 region_not_resolved。
+        {
+            class PointCloudRegionStubModule final : public ModuleBase {
+            public:
+                PointCloudRegionStubModule() {
+                    m_moduleId = QStringLiteral("com.deeplux.test.pointcloudregion");
+                    m_name = QStringLiteral("PointCloudRegionStub");
+                    m_category = QStringLiteral("test");
+                }
+                ExecutionResult execute(const PortValueMap&, PortValueMap& outputs, ExecutionContext&) override {
+                    PointCloudData cloud;
+                    cloud.points.emplace_back(0.0, 0.0, 100.0);
+                    cloud.points.emplace_back(10.0, 0.0, 100.0);
+                    cloud.points.emplace_back(0.0, 10.0, 100.0);
+                    cloud.points.emplace_back(10.0, 10.0, 100.0);
+                    outputs.insert(QStringLiteral("region:rect_pc"), QVariant::fromValue(cloud));
+                    return ExecutionResult::ok();
+                }
+
+            protected:
+                bool process(const ImageData&, ImageData&) override {
+                    return true;
+                }
+                QWidget* createConfigWidget() override {
+                    return nullptr;
+                }
+            };
+
+            Project* proj = ProjectManager::instance().currentProject();
+            QVERIFY(proj != nullptr);
+            ModuleInstance inst;
+            inst.id = QStringLiteral("pc_stub");
+            inst.moduleId = QStringLiteral("com.deeplux.test.pointcloudregion");
+            inst.name = QStringLiteral("pc_stub");
+            proj->addModule(inst);
+            QVERIFY(RunEngine::instance().loadProject(
+                proj, [](const ModuleInstance&) -> ModuleBase* { return new PointCloudRegionStubModule(); }));
+            QVERIFY(RunEngine::instance().runOnceChecked());
+
+            const QJsonObject autoRegionCloud = actor.executeTool(
+                "capture_viewport_image", QJsonObject{{"regionId", "rect_pc"}, {"projection", "auto"}});
+            QVERIFY2(!autoRegionCloud.contains("error"), qPrintable(autoRegionCloud.value("error").toString()));
+            QCOMPARE(autoRegionCloud.value("source").toString(), QStringLiteral("pointcloud_projection"));
+            QCOMPARE(autoRegionCloud.value("projection").toString(), QStringLiteral("top_z"));
+            QCOMPARE(autoRegionCloud.value("regionId").toString(), QStringLiteral("rect_pc"));
+            QCOMPARE(autoRegionCloud.value("pointCount").toInt(), 4);
+            QVERIFY(QFileInfo::exists(autoRegionCloud.value("imagePath").toString()));
+
+            RunEngine::instance().clearModules();
+        }
         // Schema：三参数 + strict 序列化形状
         const ToolDefinition tool = ToolSchema::instance().findTool(QStringLiteral("capture_viewport_image"));
         QCOMPARE(tool.params.size(), 3);

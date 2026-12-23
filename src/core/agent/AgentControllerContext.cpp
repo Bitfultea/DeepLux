@@ -801,6 +801,14 @@ void AgentController::handleLlmCompactionResponse(const AgentResponse& resp) {
     }
     discardLlmCompactionState(); // 身份已消费——后续错误信号幂等空转
 
+    if (resp.promptTokens > 0 || resp.completionTokens > 0 || resp.cachedTokens > 0) {
+        m_sessionPromptTokens += resp.promptTokens;
+        m_sessionCompletionTokens += resp.completionTokens;
+        m_sessionCachedTokens += resp.cachedTokens;
+        emit usageStatsUpdated(resp.promptTokens, resp.completionTokens, resp.cachedTokens, m_sessionPromptTokens,
+                               m_sessionCachedTokens);
+    }
+
     const bool usable = resp.success && !resp.content.trimmed().isEmpty();
     // 前缀校验：在途期间早期历史被修剪/改写 → 快照失效 → 本地 digest 兜底（消息不丢）
     bool prefixIntact = usable && m_conversationHistory.size() >= firstProtected;
@@ -809,7 +817,8 @@ void AgentController::handleLlmCompactionResponse(const AgentResponse& resp) {
             const AgentMessage& current = m_conversationHistory.at(i);
             const AgentMessage& expected = snapshot.at(i);
             if (current.role != expected.role || current.content != expected.content ||
-                current.toolCallId != expected.toolCallId) {
+                current.toolCallId != expected.toolCallId || current.toolCalls != expected.toolCalls ||
+                current.internalAutoInjected != expected.internalAutoInjected) {
                 prefixIntact = false;
                 break;
             }
@@ -828,6 +837,10 @@ void AgentController::handleLlmCompactionResponse(const AgentResponse& resp) {
         m_conversationHistory.removeAt(i);
     m_conversationHistory.prepend(summaryMsg);
     repairOrphanToolGroups();
+
+    if (Project* proj = ProjectManager::instance().currentProject(); proj && !proj->filePath().trimmed().isEmpty()) {
+        saveSessionForCurrentProject();
+    }
 
     const qint64 afterTokens = estimateHistoryTokens();
     emit contextCompacted(firstProtected, afterTokens);

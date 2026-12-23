@@ -481,7 +481,7 @@ set(SLOW_COSTS
     "test_mainwindow" 43
     "test_flowexecutionservice" 42
     "test_cameramanager" 23
-    "test_agentphase0_repro" 22
+    "test_agentphase0_repro" 11
     "test_samannotatordialog" 20
     "test_agent_plcwrite_execution_g5" 13
     "test_agent_folder_execution_g5" 11)

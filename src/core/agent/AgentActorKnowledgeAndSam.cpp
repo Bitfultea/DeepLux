@@ -1430,6 +1430,9 @@ QJsonObject AgentActor::captureViewportImage(const QJsonObject& params) {
             }
         }
         if (regionImage.isNull()) {
+            const QJsonObject autoFallback = tryAutoPointCloudFallback();
+            if (!autoFallback.isEmpty())
+                return autoFallback;
             return errorObject(QString("Region '%1' is not pinned to any viewport and no module produced "
                                        "region:%1 output — run the flow or pin a viewport to it first")
                                    .arg(regionId),
@@ -1745,8 +1748,11 @@ QJsonObject AgentActor::tuneNodeWithRollback(const QJsonObject& params) {
     const QJsonObject priorRawParams = preInst.params;
     const QString targetInstanceId = preInst.id;
 
-    // expectation 规则自检：非法形状在试跑前拒收（零副作用，不触发无意义运行）
-    const QJsonObject expectation = params.value(QStringLiteral("expectation")).toObject();
+    // expectation 规则自检：非对象类型或非法形状在试跑前拒收（零副作用，不触发无意义运行）
+    const QJsonValue expectationVal = params.value(QStringLiteral("expectation"));
+    if (!expectationVal.isUndefined() && !expectationVal.isNull() && !expectationVal.isObject())
+        return invalidParameter(QStringLiteral("expectation must be an object"), QStringLiteral("expectation"));
+    const QJsonObject expectation = expectationVal.toObject();
     if (const QString shapeError = expectationRuleShapeError(expectation); !shapeError.isEmpty())
         return invalidParameter(shapeError, QStringLiteral("expectation"));
 

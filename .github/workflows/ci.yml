@@ -206,15 +206,18 @@ jobs:
           if (Test-Path 'C:/vcpkg/.git/HEAD') { $base = (git -C C:/vcpkg rev-parse HEAD) }
           $sha = [BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($base))).Replace('-','').Substring(0,12).ToLower()
           "key=vcpkg-windows-x64-eigen3-opencv4-$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-      - name: Cache vcpkg packages
+      - name: Cache vcpkg downloads
         uses: actions/cache@v4
         with:
-          path: |
-            C:/vcpkg/installed
-            C:/vcpkg/downloads
-          key: ${{ steps.vcpkg-fingerprint.outputs.key }}
+          path: C:/vcpkg/downloads
+          key: vcpkg-downloads-${{ steps.vcpkg-fingerprint.outputs.key }}
           restore-keys: |
-            vcpkg-windows-x64-
+            vcpkg-downloads-
+      - name: Cache vcpkg installed tree
+        uses: actions/cache@v4
+        with:
+          path: C:/vcpkg/installed
+          key: ${{ steps.vcpkg-fingerprint.outputs.key }}
       - name: Install vcpkg deps
         run: vcpkg install eigen3 opencv4 --triplet x64-windows
       - name: Configure
@@ -262,15 +265,18 @@ jobs:
           if (Test-Path 'C:/vcpkg/.git/HEAD') { $base = (git -C C:/vcpkg rev-parse HEAD) }
           $sha = [BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($base))).Replace('-','').Substring(0,12).ToLower()
           "key=vcpkg-windows-x64-eigen3-opencv4-$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-      - name: Cache vcpkg packages
+      - name: Cache vcpkg downloads
         uses: actions/cache@v4
         with:
-          path: |
-            C:/vcpkg/installed
-            C:/vcpkg/downloads
-          key: ${{ steps.vcpkg-fingerprint.outputs.key }}
+          path: C:/vcpkg/downloads
+          key: vcpkg-downloads-${{ steps.vcpkg-fingerprint.outputs.key }}
           restore-keys: |
-            vcpkg-windows-x64-
+            vcpkg-downloads-
+      - name: Cache vcpkg installed tree
+        uses: actions/cache@v4
+        with:
+          path: C:/vcpkg/installed
+          key: ${{ steps.vcpkg-fingerprint.outputs.key }}
       - name: Install vcpkg deps
         run: vcpkg install eigen3 opencv4 --triplet x64-windows
       - name: Add vcpkg runtime DLLs to PATH

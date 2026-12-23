@@ -7439,10 +7439,19 @@ private slots:
         QVERIFY(mock.lastCtx.messages.first().content.contains(QStringLiteral("旧请求 0")));
         QVERIFY(mock.lastTools.isEmpty());
 
+        QSignalSpy usageSpy(&controller, &AgentController::usageStatsUpdated);
         AgentResponse resp;
         resp.success = true;
         resp.content = QStringLiteral("工程 tune；节点 crop_q 的 gain 调整为 0.8；无未解决错误；用户要求批量导出。");
+        resp.promptTokens = 120;
+        resp.completionTokens = 45;
+        resp.cachedTokens = 30;
         mock.emitResponse(resp); // 自动关联 requestId + processEvents
+
+        QCOMPARE(usageSpy.count(), 1);
+        QCOMPARE(usageSpy.first().at(0).toInt(), 120);
+        QCOMPARE(usageSpy.first().at(1).toInt(), 45);
+        QCOMPARE(usageSpy.first().at(2).toInt(), 30);
 
         QCOMPARE(controller.conversationHistorySize(), 4); // 早期 38 条 → 1 条摘要
         const QString summary = controller.conversationHistory().first().content;
