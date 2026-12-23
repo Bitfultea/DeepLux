@@ -923,7 +923,9 @@ void AgentChatPanel::setUsageStats(int promptTokens, int completionTokens, int c
         m_usageLabel->hide();
         return;
     }
-    const int cachePct = static_cast<int>(qBound<qint64>(0, sessionCachedTokens * 100 / sessionPromptTokens, 100));
+    // Qt6 的 qBound 为模板实现：int/qint64 混合实参触发歧义编译错误（Qt5 下可过关）——
+    // 三参统一 qint64 字面量，Qt5/Qt6 双版本兼容。
+    const int cachePct = static_cast<int>(qBound<qint64>(0LL, sessionCachedTokens * 100 / sessionPromptTokens, 100LL));
     m_usageLabel->setText(tr("Token %1 · 缓存 %2%").arg(sessionPromptTokens).arg(cachePct));
     m_usageLabel->show();
 }
