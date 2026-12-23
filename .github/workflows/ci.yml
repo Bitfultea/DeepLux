@@ -58,7 +58,9 @@ jobs:
           if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
             BASE="$(git rev-list --max-parents=0 HEAD)"
           fi
-          NON_DOCS=$(git diff --name-only "$BASE" HEAD | grep -vE '^(docs/|.*\.md$)' || true)
+          # 仅放行 docs/** 与仓库根目录 *.md：任意子目录 .md 可能是内嵌编译资源
+          # （如 src/core/agent/knowledge/DEEPLUX.md 进 Qt .qrc 并被测试断言），绝不短路。
+          NON_DOCS=$(git diff --name-only "$BASE" HEAD | grep -vE '^(docs/|[^/]+\.md$)' || true)
           if [ -z "$NON_DOCS" ]; then
             echo "No non-docs files changed; heavy C++ jobs skipped."
             echo "heavy=false" >> "$GITHUB_OUTPUT"
@@ -194,13 +196,23 @@ jobs:
       # OpenCV4/eigen3。注：与 windows-msvc-ctest 共用同一 key 前缀，两 job 互相复用。
       # 不合并双 job 的原因：test_ci_plugin_isolation.py 强制 sync job 集合不变，且
       # --check-release-no-test-hooks 对 BUILD_TESTS=ON 的测试可执行文件会误报。
+      # 版本因子：C:/vcpkg 基线提交哈希拼入 key——windows-2022 镜像升级 vcpkg 端口版本后
+      # 不再复用旧 installed 树（避免与新 portfile 冲突）；无 .git 时退回静态前缀。
+      - name: Compute vcpkg baseline fingerprint
+        id: vcpkg-fingerprint
+        shell: pwsh
+        run: |
+          $base = 'noversion'
+          if (Test-Path 'C:/vcpkg/.git/HEAD') { $base = (git -C C:/vcpkg rev-parse HEAD) }
+          $sha = [BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($base))).Replace('-','').Substring(0,12).ToLower()
+          "key=vcpkg-windows-x64-eigen3-opencv4-$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - name: Cache vcpkg packages
         uses: actions/cache@v4
         with:
           path: |
             C:/vcpkg/installed
             C:/vcpkg/downloads
-          key: vcpkg-windows-x64-eigen3-opencv4-v1
+          key: ${{ steps.vcpkg-fingerprint.outputs.key }}
           restore-keys: |
             vcpkg-windows-x64-
       - name: Install vcpkg deps
@@ -240,13 +252,23 @@ jobs:
           arch: win64_msvc2022_64
           modules: qtserialport
       # Phase 1：与 windows-msvc 共用 vcpkg 缓存（同 key 前缀）
+      # 版本因子：C:/vcpkg 基线提交哈希拼入 key——windows-2022 镜像升级 vcpkg 端口版本后
+      # 不再复用旧 installed 树（避免与新 portfile 冲突）；无 .git 时退回静态前缀。
+      - name: Compute vcpkg baseline fingerprint
+        id: vcpkg-fingerprint
+        shell: pwsh
+        run: |
+          $base = 'noversion'
+          if (Test-Path 'C:/vcpkg/.git/HEAD') { $base = (git -C C:/vcpkg rev-parse HEAD) }
+          $sha = [BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($base))).Replace('-','').Substring(0,12).ToLower()
+          "key=vcpkg-windows-x64-eigen3-opencv4-$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
       - name: Cache vcpkg packages
         uses: actions/cache@v4
         with:
           path: |
             C:/vcpkg/installed
             C:/vcpkg/downloads
-          key: vcpkg-windows-x64-eigen3-opencv4-v1
+          key: ${{ steps.vcpkg-fingerprint.outputs.key }}
           restore-keys: |
             vcpkg-windows-x64-
       - name: Install vcpkg deps
