@@ -105,7 +105,9 @@ jobs:
       - name: Install Qt5 dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y qtbase5-dev qt5-qmake qttools5-dev \
+          # fonts-noto-cjk：ThemeManager sansFamily() 栈的 CJK 字体须在 CI 可解析，否则
+          # 布局/像素级断言（inspector 回行/elide/inkDiff）因字体回退差异与本地分歧。
+          sudo apt-get install -y qtbase5-dev qt5-qmake qttools5-dev fonts-noto-cjk \
             libqt5serialport5-dev libeigen3-dev libopencv-dev \
             libssl-dev pkg-config cmake build-essential ninja-build ccache
 
@@ -349,7 +351,7 @@ jobs:
       - name: Install Qt5 and build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y qtbase5-dev qt5-qmake qttools5-dev libqt5serialport5-dev \
+          sudo apt-get install -y qtbase5-dev qt5-qmake qttools5-dev libqt5serialport5-dev fonts-noto-cjk \
             libeigen3-dev libopencv-dev libssl-dev pkg-config cmake build-essential xvfb \
             ninja-build ccache
       - name: Set up ccache
@@ -495,7 +497,7 @@ jobs:
       - name: Install Qt6 dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y qt6-base-dev qt6-tools-dev \
+          sudo apt-get install -y qt6-base-dev qt6-tools-dev fonts-noto-cjk \
             libqt6serialport6-dev libeigen3-dev libopencv-dev \
             libssl-dev pkg-config cmake build-essential xvfb ninja-build ccache
 

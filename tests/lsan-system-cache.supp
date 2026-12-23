@@ -12,3 +12,12 @@ leak:QOpenGLFunctions::glDrawArrays
 leak:FcPatternObjectCount
 leak:FcValueDestroy
 leak:FcValueSave
+# OpenCV videoio 的 gphoto2/libusb 设备枚举库内泄漏（上游问题，本仓库代码无法修复）：
+# CI 实测 TestMainWindow 20304B/2538obj 与 2537B/2537obj，栈均经
+# cv::VideoCapture::open → gp_camera_autodetect → gp_port_usb_find_device → libusb_get_device_list，
+# 由相机插件设备扫描触发。其余项目分配栈保持不抑制。
+leak:cv::VideoCapture::open
+leak:gp_camera_autodetect
+leak:gp_abilities_list_detect
+leak:gp_port_usb_find_device
+leak:libusb_get_device_list

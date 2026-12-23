@@ -1,8 +1,8 @@
 # 多区域处理、统一结果显示与多输入源/多流程架构设计
 
-> **状态**：**Phase 1–3 核心架构与契约已落地并通过回归测试**（2026-12-15）  
-> **日期**：2026-12-15  
-> **说明**：按照 [文档状态规则](../README.md#status-rules)，Phase 1–3 核心能力（`RunSnapshot`/`CoordinateFrame`/`SceneItem`/`MeasurementItem`、底部全局测量总表与三向联动、`CropImage` `regionSpecs` 动态区域端口、`ViewportBinding` 声明式 1/2/4 分屏与多视口合并、`FlowRunner`/`FlowScheduler` 多工位隔离、引擎级 `List[T]` Auto-Map Lift 与 `TriggerGroupCoordinator`）已在代码库落地并通过 11 个 CTest 回归测试套；部分纯着色器增强（如 `FlowOverview` 的 GPU 底图降饱和灰化与跨区统一热力色标着色器）目前保留契约字段并以半透明彩色 3D 面片叠加呈现，后续可按需独立叠加。当前整体边界同步见 [架构说明](../architecture.md)。
+> - **状态**：**Phase 1–3 核心架构与契约已落地并通过回归测试**（2026-12-15）
+> - **日期**：2026-12-15
+> - **说明**：按照 [文档状态规则](../README.md#status-rules)，Phase 1–3 核心能力（`RunSnapshot`/`CoordinateFrame`/`SceneItem`/`MeasurementItem`、底部全局测量总表与三向联动、`CropImage` `regionSpecs` 动态区域端口、`ViewportBinding` 声明式 1/2/4 分屏与多视口合并、`FlowRunner`/`FlowScheduler` 多工位隔离、引擎级 `List[T]` Auto-Map Lift 与 `TriggerGroupCoordinator`）已在代码库落地并通过 11 个 CTest 回归测试套；部分纯着色器增强（如 `FlowOverview` 的 GPU 底图降饱和灰化与跨区统一热力色标着色器）目前保留契约字段并以半透明彩色 3D 面片叠加呈现，后续可按需独立叠加。当前整体边界同步见 [架构说明](../architecture.md)。
 
 ---
 
