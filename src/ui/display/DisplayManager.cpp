@@ -176,8 +176,11 @@ void DisplayManager::relayoutViewports() {
         return;
     }
 
+    // takeAt 把 item 所有权移交给调用方（Qt 文档契约）——必须 delete，否则每个
+    // 被换下的 QWidgetItem 泄漏 88B（ASan/LSan 实测：每视口 88B、每轮重排累积）。
+    // delete item 不会删除被包裹的 widget（widget 归 m_centralWidget 父子链所有）。
     while (layout->count() > 0) {
-        layout->takeAt(0);
+        delete layout->takeAt(0);
     }
 
     // 临时单格放大（Phase 3）：只摆放 solo 视口并占满整个网格；其余格子隐藏。
