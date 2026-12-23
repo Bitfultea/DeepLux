@@ -1119,6 +1119,10 @@ private slots:
 
 private:
     void resetEngine();
+    // synchronizeProjectModules 借用（不接管）模块列表——生产契约：GUI 创建实例、引擎不拥有。
+    // 测试在此登记借用的模块，cleanup() 于 resetEngine() 清除引擎引用后统一释放，
+    // 既无悬空指针窗口，也不留 LSan 泄漏（ASan 实测：4 个 sync 调用点共 ~9KB/127 分配）。
+    QList<ModuleBase*> m_syncBorrowedModules;
 };
 
 void TestRunEngine::resetEngine() {
@@ -1142,6 +1146,9 @@ void TestRunEngine::init() {
 
 void TestRunEngine::cleanup() {
     resetEngine();
+    // 引擎引用已清（clearModules 只删 owned，借用指针随 map 清空丢弃）——现在释放安全。
+    qDeleteAll(m_syncBorrowedModules);
+    m_syncBorrowedModules.clear();
 }
 
 void TestRunEngine::testSingleton() {
@@ -5267,6 +5274,7 @@ void TestRunEngine::testLoopIterationThenDownstreamInsertionPreservesStepCursor(
         modules.append(module);
     }
     QString syncError;
+    m_syncBorrowedModules += modules; // 先登记：无论 sync 成败，模块都由 cleanup() 统一释放
     QVERIFY2(engine.synchronizeProjectModules(&project, modules, syncError), qPrintable(syncError));
 
     // 游标与控制状态必须保留（旧行为：循环误标脏 → processedClean=false → 控制态连同游标丢失）
@@ -5320,6 +5328,7 @@ void TestRunEngine::testFrontInsertionClearsStepPipelineData() {
         modules.append(module);
     }
     QString syncError;
+    m_syncBorrowedModules += modules; // 先登记：无论 sync 成败，模块都由 cleanup() 统一释放
     QVERIFY2(engine.synchronizeProjectModules(&project, modules, syncError), qPrintable(syncError));
 
     // 前端新节点：游标回退到 X，流水线数据清空（旧行为：保留陈旧流水线数据）
@@ -5377,6 +5386,7 @@ void TestRunEngine::testInvalidatedModuleDisplayFrameNotRestoredAfterSync() {
         modules.append(module);
     }
     QString syncError;
+    m_syncBorrowedModules += modules; // 先登记：无论 sync 成败，模块都由 cleanup() 统一释放
     QVERIFY2(engine.synchronizeProjectModules(&project, modules, syncError), qPrintable(syncError));
 
     // A 的旧帧不得残留（来源失效过滤；同步重建后过滤结果即最终状态）
@@ -5425,6 +5435,7 @@ void TestRunEngine::testUpstreamDeletionDoesNotReuseStalePipelineData() {
         modules.append(module);
     }
     QString syncError;
+    m_syncBorrowedModules += modules; // 先登记：无论 sync 成败，模块都由 cleanup() 统一释放
     QVERIFY2(engine.synchronizeProjectModules(&project, modules, syncError), qPrintable(syncError));
 
     // 旧行为：复用删除前保存的陈旧流水线数据（A 的输出——A 已不存在）；

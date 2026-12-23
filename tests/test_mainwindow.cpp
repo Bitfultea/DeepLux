@@ -14125,7 +14125,14 @@ void TestMainWindow::testProjectOperationSlotsEnforceProductPermissionsAndRechec
         qWarning().noquote() << "Permission test project after:"
                              << QJsonDocument(currentProject).toJson(QJsonDocument::Compact);
     }
-    QCOMPARE(currentProject, before);
+    // layoutInitialized 是 UI 布局状态位（show/布局流程异步置 true），与被权限阻止的操作内容无关；
+    // 高负载（ASan -j3）下该位置翻转可落入断言窗口导致全 JSON 比对误报（CI 实测：唯一差异即此位）。
+    // 归一化该易变字段后再比对——「用户内容不变」的断言语义不变。
+    QJsonObject beforeNorm = before;
+    QJsonObject currentNorm = currentProject;
+    beforeNorm.remove(QStringLiteral("layoutInitialized"));
+    currentNorm.remove(QStringLiteral("layoutInitialized"));
+    QCOMPARE(currentNorm, beforeNorm);
     QVERIFY(original->isModified());
     QVERIFY(original->filePath().isEmpty());
 }

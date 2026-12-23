@@ -534,6 +534,8 @@ private slots:
         QVERIFY(PluginManager::instance().loadPlugin(QStringLiteral("Parallel")));
         QVERIFY(PluginManager::instance().loadPlugin(QStringLiteral("SamPredict")));
         QVERIFY(PluginManager::instance().loadPlugin(QStringLiteral("CropImage")));
+        // tune 回滚用例的 elapsed 下界钉子（Delay 节点，见 testTuneWithRollbackQuantitativeExpectation）
+        QVERIFY(PluginManager::instance().loadPlugin(QStringLiteral("延时")));
     }
 
     void cleanupTestCase() {
@@ -4010,7 +4012,11 @@ private slots:
         project->addModule(instance);
 
         RunEngine& engine = RunEngine::instance();
-        QVERIFY(engine.loadProject(project, [](const ModuleInstance&) { return new BlockingAgentModule(); }));
+        // busy 窗口 900ms→10s（CI 实测根因：-j4 满核负载下测试主线程被饿死 ~1s——QTRY/
+        // executeTool 链整体后移，而模块窗口在 worker 线程从 process() 起算，call2 到达时
+        // 窗口已过期 → ENGINE_BUSY 断言拿到空 errorCode）。10s ≫ 主线程饿死量级；
+        // 本地/CI 通过路径 cost = stop() 等模块自然结束 ≈ 窗口时长。
+        QVERIFY(engine.loadProject(project, [](const ModuleInstance&) { return new BlockingAgentModule(10000); }));
         const QList<ModuleBase*> modules = engine.modules();
         QVERIFY(!modules.isEmpty());
         QVERIFY(engine.runOnceAsync());
@@ -5255,6 +5261,19 @@ private slots:
 
         Project* project = ProjectManager::instance().currentProject();
         QVERIFY(project != nullptr);
+
+        // maxElapsedMs=0 回滚用例要求试跑必然超 0ms：elapsedMs 是整数毫秒（msecsTo 截断），
+        // 快核上亚毫秒运行记 0，0>0 不成立（CI -j4 满核环境实测失败，本地 -j24 争抢下偶然通过）。
+        // 在 crop 之后串入 delayMs=50 的 Delay 节点，钉住耗时下界，令「_elapsed 超预算→回滚」
+        // 断言与环境速度无关；下游直通节点不影响 crop 的输出断言。
+        const QJsonObject addDelay = actor.executeTool(QStringLiteral("add_module"),
+                                                       QJsonObject{{"plugin", "延时"}, {"instanceName", "tune_dly"}});
+        QVERIFY(!addDelay.contains("error"));
+        const QString delayId = addDelay.value(QStringLiteral("instanceId")).toString();
+        QVERIFY(!delayId.isEmpty());
+        QVERIFY(!actor.executeTool("connect_modules", QJsonObject{{"fromId", cropId}, {"toId", delayId}})
+                     .contains("error"));
+        QVERIFY(project->setModuleParam(delayId, QStringLiteral("delayMs"), 50));
         const QJsonArray goodRects{QJsonArray{30.0, 30.0, 10.0, 10.0, 0.0}};
         const QJsonArray twoRects{QJsonArray{30.0, 30.0, 10.0, 10.0, 0.0}, QJsonArray{150.0, 150.0, 10.0, 10.0, 0.0}};
         const QJsonArray shiftedRects{QJsonArray{100.0, 100.0, 10.0, 10.0, 0.0}};
