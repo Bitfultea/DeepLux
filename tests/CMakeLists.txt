@@ -1061,7 +1061,14 @@ foreach(TEST_FILE ${TEST_SOURCES})
     # 时序敏感（-LE slow -j24 构成中 write-read timeout 用例 peer.received() 间歇为空；
     # 隔离运行 3/3、全量并行 6+ 轮全绿、10 次复现尝试未中——构成相关而非负载相关）。
     # RUN_SERIAL（二进制仅 2.05s，代价可忽略）确保确定性；PTY 并行时序根因 deferred。
-    if(TEST_NAME STREQUAL "test_agent_serialport_execution_g5")
+    # 同族遏制：test_agent_plccommunicate_execution_g5 在 -LE slow 子集构成中同样出现
+    # peer 响应计数时序失败（隔离 3/3、全量并行全绿；二进制 0.75s，代价可忽略）。
+    # 家族第三人：test_agent_plcwrite_execution_g5 在全量并行构成中观察到披露内容校验
+    # 失败（pendingConfirmationPayload 的 effect 文本依赖确认时刻的变量解析，高负载下
+    # 解析滞后；隔离 2/2 绿）。同策遏制；g5 仿真家族的并行时序根因统一 open。
+    if(TEST_NAME STREQUAL "test_agent_serialport_execution_g5" OR
+       TEST_NAME STREQUAL "test_agent_plccommunicate_execution_g5" OR
+       TEST_NAME STREQUAL "test_agent_plcwrite_execution_g5")
         set_tests_properties(${TEST_NAME} PROPERTIES RUN_SERIAL TRUE)
     endif()
     if(TEST_NAME STREQUAL "test_mainwindow" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -1163,8 +1170,9 @@ foreach(TEST_FILE ${TEST_SOURCES})
         list(APPEND TEST_SEMANTIC_LABELS slow)
     endif()
     if(TEST_SEMANTIC_LABELS)
-        string(REPLACE ";" " " TEST_SEMANTIC_LABELS_STR "${TEST_SEMANTIC_LABELS}")
-        set_tests_properties(${TEST_NAME} PROPERTIES LABELS "${TEST_SEMANTIC_LABELS_STR}")
+        # LABELS 必须是 CMake 分号列表（ctest 按单个标签解析）——空格拼接会把整串注册为
+        # 一个复合标签，导致精确匹配（-L "^agent$"）与 Label Time Summary 全部失效。
+        set_tests_properties(${TEST_NAME} PROPERTIES LABELS "${TEST_SEMANTIC_LABELS}")
     endif()
     list(LENGTH SLOW_COSTS _slow_cost_len)
     math(EXPR _slow_cost_len "${_slow_cost_len} - 2")
@@ -1257,12 +1265,12 @@ endforeach()
 
 # Phase 5（兜底）：主循环（TEST_SOURCES foreach）之外独立 add_test 注册的路径不走环内
 # 标签块——按同族规则补打（g5/g8 插件套件、SAM ONNX 套件、GUI 截图门）。
-set_tests_properties(test_agent_plugin_g5 PROPERTIES LABELS "agent fast")
-set_tests_properties(test_agent_variable_plugins_g8 PROPERTIES LABELS "agent fast")
-set_tests_properties(test_agent_visual_plugins_g8 PROPERTIES LABELS "agent fast")
-set_tests_properties(test_agent_core_plugins_g8 PROPERTIES LABELS "agent fast")
+set_tests_properties(test_agent_plugin_g5 PROPERTIES LABELS "agent;fast")
+set_tests_properties(test_agent_variable_plugins_g8 PROPERTIES LABELS "agent;fast")
+set_tests_properties(test_agent_visual_plugins_g8 PROPERTIES LABELS "agent;fast")
+set_tests_properties(test_agent_core_plugins_g8 PROPERTIES LABELS "agent;fast")
 set_tests_properties(ui_capture_mainwindow PROPERTIES LABELS "gui")
 if(TARGET test_sam_onnx_inference)
-    set_tests_properties(test_sam_onnx_inference PROPERTIES LABELS "sam slow" COST 49)
+    set_tests_properties(test_sam_onnx_inference PROPERTIES LABELS "sam;slow" COST 49)
     set_tests_properties(test_sam_native_pool_exit PROPERTIES LABELS "sam")
 endif()

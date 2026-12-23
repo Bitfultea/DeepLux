@@ -3638,7 +3638,9 @@ void TestCameraManager::testAsyncCameraSessionLifecycleAndWindowShutdown() {
     QTRY_COMPARE_WITH_TIMEOUT(detailsCounters.disconnectEntered.load(), 1, 1000);
     QCOMPARE(detailsCounters.disconnectBeforeStartedSignal.load(), 0);
     shutdownLateDisconnectGate.release();
-    QTRY_COMPARE_WITH_TIMEOUT(manager.cameraSessionCount(), 2, 2000);
+    // Phase 6 去抖（全量并行实测捕获）：第二个异步会话建立在 -j24 负载下可超 2s。
+    // 仅放宽等待上限（2s→10s）——断言语义不变：两会话必须最终并存。
+    QTRY_COMPARE_WITH_TIMEOUT(manager.cameraSessionCount(), 2, 10000);
     QCOMPARE(lateDisconnectCounters.disconnectEntered.load(), 2);
     shutdownDisconnectGate.release();
     QTRY_COMPARE_WITH_TIMEOUT(shutdownSpy.count(), 1, 2000);

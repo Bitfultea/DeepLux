@@ -5378,11 +5378,14 @@ void TestMainWindow::testG6MeasurementInputRejectsCrossViewportPick() {
     QVERIFY(firstImageWidget && secondImageWidget);
     QTest::mouseClick(firstImageWidget, Qt::LeftButton, Qt::NoModifier,
                       firstImageWidget->imageToWidget(QPointF(20.0, 25.0)).toPoint());
-    // Phase 6 去抖：拾取登记与工程写入可能异步落地（高负载下单次 processEvents 不足），
-    // 用事件轮收敛替代——保证下方快照取自首次拾取的全部效果落地之后。空队列轮次成本
-    // 为微秒级；不改变任何断言语义。
-    for (int settleRound = 0; settleRound < 50; ++settleRound) {
+    // Phase 6 去抖（第二次修正）：拾取登记可能经 QTimer 延迟落地——N 轮 processEvents
+    // 在空队列上只耗微秒，覆盖不了定时器窗口（轮次版曾因此失效）。改为墙钟收敛：
+    // 500ms 内持续处理事件，保证快照取自首次拾取全部效果落地之后。断言语义不变。
+    QElapsedTimer pickSettleTimer;
+    pickSettleTimer.start();
+    while (pickSettleTimer.elapsed() < 500) {
         QCoreApplication::processEvents();
+        QThread::msleep(1);
     }
     const QJsonObject projectAfterFirstPick = project->toJson();
     QTreeWidget* processTree = window.findChild<QTreeWidget*>(QStringLiteral("ProcessTree"));
@@ -12137,7 +12140,10 @@ void TestMainWindow::testG4GuiNodeDragPersistsAndUndoRedoReopensExactPosition() 
     releaseRun.release();
     releaseRunOnExit.dismiss();
     engine.stop();
-    QTRY_VERIFY_WITH_TIMEOUT(!engine.isBusy(), 2000);
+    // Phase 6 去抖（全量并行实测捕获）：stop 后引擎释放路径在高负载构成下可超 2s
+    // （testG4GuiNodeDragPersistsAndUndoRedoReopensExactPosition 偶发 !isBusy 超时）。
+    // 仅放宽等待上限（2s→10s）——断言语义不变：stop 后必须最终空闲。
+    QTRY_VERIFY_WITH_TIMEOUT(!engine.isBusy(), 10000);
     for (const QString& id : {defaultNode.id, movable.id, target.id})
         RunEngineTestAccess(engine).setModuleExecutionAffinityForTest(id, ExecutionAffinity::Gui);
 
