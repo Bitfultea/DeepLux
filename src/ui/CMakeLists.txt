@@ -25,6 +25,7 @@ set(UI_SOURCES
     widgets/AgentActionLogWidget.cpp
     widgets/AnnotationOverlayWidget.cpp
     widgets/AgentChatPanel.cpp
+    widgets/AgentMemoryDialog.cpp
     widgets/AgentMessageBubble.cpp
     widgets/AgentToolPreviewCard.cpp
     widgets/AppIconProvider.cpp
@@ -79,6 +80,7 @@ set(UI_HEADERS
     widgets/PanelCornerOverlay.h
     widgets/AgentActionLogWidget.h
     widgets/AgentChatPanel.h
+    widgets/AgentMemoryDialog.h
     widgets/AgentMessageBubble.h
     widgets/AgentToolPreviewCard.h
     widgets/AppIconProvider.h

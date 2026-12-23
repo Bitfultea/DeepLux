@@ -2,6 +2,7 @@
 #include "AgentAuditLog.h"
 #include "AgentBridge.h"
 #include "AgentController.h"
+#include "AgentMemoryStore.h"
 #include "AgentObserver.h"
 #include "AgentToolImage.h"
 #include "AnnotationSessionExport.h"
@@ -61,8 +62,14 @@ namespace DeepLux {
 using namespace AgentControllerDetail;
 
 void AgentController::onGuiEvent(const GuiEvent& event) {
-    // AgentObserver DEBUG 镜像日志过于冗余，降级为不输出
-    Q_UNUSED(event)
+    // Phase 2（隐式学习收敛点）：流程运行成功或工程保存时，将缓冲的用户检查器改参与近期 Agent 写参比对，
+    // 自动沉淀 post_edit_override 纠正记忆；工程关闭时丢弃未验证的临时观察。
+    if ((event.type == GuiEventType::RunFinished && event.details.value(QStringLiteral("success")).toBool()) ||
+        event.type == GuiEventType::ProjectSaved) {
+        AgentMemoryStore::onFlowVerified(ProjectManager::instance().currentProject());
+    } else if (event.type == GuiEventType::ProjectClosed) {
+        AgentMemoryStore::clearPendingObservations(ProjectManager::instance().currentProject());
+    }
 }
 
 QJsonObject AgentController::handleToolCall(const QString& toolName, const QJsonObject& params) {

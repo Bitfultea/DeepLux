@@ -2,6 +2,7 @@
 #define DEEPLUX_BUILD_TESTS 1
 #include "core/agent/AgentActor.h"
 #include "core/agent/AgentController.h"
+#include "core/agent/AgentMemoryStore.h"
 #include "core/agent/AgentRunWaiter.h"
 #include "core/agent/AgentToolImage.h"
 #include "core/agent/PointCloudProjection.h"
@@ -5310,6 +5311,15 @@ private slots:
         QCOMPARE(overFailures.first().toObject().value("key").toString(), QStringLiteral("crop_count"));
         QCOMPARE(overFailures.first().toObject().value("rule").toString(), QStringLiteral("numericBounds"));
         QCOMPARE(overFailures.first().toObject().value("reason").toString(), QStringLiteral("value 2 is above max 1"));
+        bool sawTuneLesson = false;
+        for (const AgentMemoryEntry& mem : AgentMemoryStore::listEntries(project, MemoryScope::Project)) {
+            if (mem.kind == MemoryKind::FailureLesson && mem.source == QLatin1String("tune_rollback") &&
+                mem.plugins.contains(QStringLiteral("CropImage"))) {
+                sawTuneLesson = true;
+                break;
+            }
+        }
+        QVERIFY2(sawTuneLesson, "tune_node_with_rollback must persist a FailureLesson memory on rollback");
 
         // numericBounds 低于下限 → 失败 + 回滚
         QJsonObject underMin = tuneWith(

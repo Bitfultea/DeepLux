@@ -112,6 +112,9 @@ public:
     bool restoreSessionForCurrentProject();
     QString createProjectCheckpoint(const QString& label = QString());
     bool restoreProjectCheckpoint(const QString& checkpointId);
+    /// Phase 2（隐式学习）：由检查器/GUI 上报用户参数编辑；仅在流程运行成功或保存工程时落盘记忆。
+    void observeUserParamEdit(const QString& instanceId, const QString& pluginId, const QJsonObject& oldParams,
+                              const QJsonObject& newParams);
     void abortCurrentTurn();
     quint64 turnGeneration() const {
         return m_turnGeneration;

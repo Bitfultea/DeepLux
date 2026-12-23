@@ -87,7 +87,8 @@ public:
     QList<ToolDefinition> coreTools() const;
     QList<ToolDefinition> toolsForSelection(const QSet<QString>& categories,
                                             const QSet<QString>& extraToolNames = {}) const;
-    QList<ToolDefinition> searchTools(const QString& query, const QString& category = QString(), int limit = 20) const;
+    QList<ToolDefinition> searchTools(const QString& query, const QString& category = QString(), int limit = 20,
+                                      const QHash<QString, int>& usageCounts = {}) const;
     QStringList categories() const;
     ToolDefinition findTool(const QString& name) const;
     bool hasTool(const QString& name) const;

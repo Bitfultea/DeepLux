@@ -223,6 +223,10 @@ private:
     QJsonObject searchTools(const QJsonObject& params);
     QJsonObject findPluginsByPort(const QJsonObject& params);
     QJsonObject updatePlan(const QJsonObject& params);
+    QJsonObject searchMemory(const QJsonObject& params);
+    QJsonObject rememberRule(const QJsonObject& params);
+    QJsonObject forgetMemory(const QJsonObject& params);
+    QJsonObject promoteMemory(const QJsonObject& params);
     bool ensureEngineLoaded(QString* error, bool forceReload = false);
     bool engineMatchesProject(const Project* project) const;
     RunWaitResult runAndWait(const QString& mode, int timeoutMs, bool forceReload,

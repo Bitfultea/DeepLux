@@ -241,7 +241,8 @@ QList<ToolDefinition> ToolSchema::toolsForSelection(const QSet<QString>& categor
     return result;
 }
 
-QList<ToolDefinition> ToolSchema::searchTools(const QString& query, const QString& category, int limit) const {
+QList<ToolDefinition> ToolSchema::searchTools(const QString& query, const QString& category, int limit,
+                                              const QHash<QString, int>& usageCounts) const {
     const QString q = query.trimmed().toLower();
     const QString cat = category.trimmed().toLower();
     struct Scored {
@@ -252,8 +253,9 @@ QList<ToolDefinition> ToolSchema::searchTools(const QString& query, const QStrin
     for (const ToolDefinition& tool : m_tools) {
         if (!cat.isEmpty() && tool.category.toLower() != cat)
             continue;
+        const int usageBonus = qBound(0, usageCounts.value(tool.name, 0) * 2, 12);
         if (q.isEmpty()) {
-            matches.append({tool.coreDefault ? 2 : 1, tool});
+            matches.append({(tool.coreDefault ? 2 : 1) + usageBonus, tool});
             continue;
         }
         int score = 0;
@@ -275,7 +277,7 @@ QList<ToolDefinition> ToolSchema::searchTools(const QString& query, const QStrin
                 score += 8;
         }
         if (score > 0)
-            matches.append({score, tool});
+            matches.append({score + usageBonus, tool});
     }
     std::stable_sort(matches.begin(), matches.end(),
                      [](const Scored& a, const Scored& b) { return a.score > b.score; });
@@ -1376,6 +1378,70 @@ void ToolSchema::registerDefaultTools() {
          {"timeoutMs", "integer", "Run wait timeout in ms, clamped to [1000,300000]", false, QJsonValue(60000)}},
         300000));
 
+    registerTool(makeReadOnlyTool(
+        "search_memory",
+        "Search learned Agent memories (user preferences, corrections, failure lessons, workflow recipes) across "
+        "project, domain, and user scopes.",
+        {{"query", "string", "Keywords or Chinese/English terms to match against learned rules", false},
+         {"scope",
+          "enum",
+          "Filter scope: all | project | domain | user (default all)",
+          false,
+          QJsonValue(QStringLiteral("all")),
+          {QStringLiteral("all"), QStringLiteral("project"), QStringLiteral("domain"), QStringLiteral("user")}},
+         {"limit", "integer", "Max returned entries (1..30, default 8)", false, QJsonValue(8)}}));
+
+    registerTool(makeWriteTool(
+        "remember_rule",
+        "Persist an explicit user instruction, correction, failure lesson, or workflow recipe into scoped Agent "
+        "memory (project/domain/user). Never alters ToolSchema security permissions.",
+        {{"rule", "string", "Concise actionable rule to remember (max 1000 chars)", true},
+         {"scope",
+          "enum",
+          "Memory scope: project | domain | user (default project)",
+          false,
+          QJsonValue(QStringLiteral("project")),
+          {QStringLiteral("project"), QStringLiteral("domain"), QStringLiteral("user")}},
+         {"kind",
+          "enum",
+          "Memory kind: correction | preference | failure_lesson | workflow_recipe",
+          false,
+          QJsonValue(QStringLiteral("preference")),
+          {QStringLiteral("correction"), QStringLiteral("preference"), QStringLiteral("failure_lesson"),
+           QStringLiteral("workflow_recipe")}},
+         {"conflictKey", "string", "Optional normalized conflict key (e.g. CropImage:mode) to supersede older rules",
+          false},
+         {"rationale", "string", "Optional evidence or reason behind the rule", false},
+         {"plugins", "string_array", "Optional plugin names/ids that trigger this memory", false},
+         {"keywords", "string_array", "Optional keywords that trigger this memory", false},
+         {"pinned", "boolean", "Pin as high-priority rule (default false)", false, QJsonValue(false)}}));
+
+    registerTool(makeWriteTool(
+        "forget_memory", "Delete a learned memory entry by exact id from project/domain/user memory store.",
+        {{"id", "string", "Exact memory entry id (e.g. mem_xxxxxxxxxxxx)", true},
+         {"scope",
+          "enum",
+          "Scope hint: all | project | domain | user (default all)",
+          false,
+          QJsonValue(QStringLiteral("all")),
+          {QStringLiteral("all"), QStringLiteral("project"), QStringLiteral("domain"), QStringLiteral("user")}}}));
+
+    registerTool(makeWriteTool(
+        "promote_memory", "Update the lifecycle status of a learned memory entry (active, pinned, or disabled).",
+        {{"id", "string", "Exact memory entry id (e.g. mem_xxxxxxxxxxxx)", true},
+         {"status",
+          "enum",
+          "Target status: active | pinned | disabled",
+          true,
+          QJsonValue(),
+          {QStringLiteral("active"), QStringLiteral("pinned"), QStringLiteral("disabled")}},
+         {"scope",
+          "enum",
+          "Scope hint: all | project | domain | user (default all)",
+          false,
+          QJsonValue(QStringLiteral("all")),
+          {QStringLiteral("all"), QStringLiteral("project"), QStringLiteral("domain"), QStringLiteral("user")}}}));
+
     // 单源元数据补齐与分层标记：确保历史只读工具与 MCP/Observer 同源，并为每个工具赋予领域分组。
     static const QSet<QString> legacyReadOnlyNames{
         QStringLiteral("close_viewport"),
@@ -1459,6 +1525,8 @@ void ToolSchema::registerDefaultTools() {
         QStringLiteral("inspect_viewport_or_port"),
         QStringLiteral("read_documentation"),
         QStringLiteral("update_plan"),
+        QStringLiteral("search_memory"),
+        QStringLiteral("remember_rule"),
     };
     static const QHash<QString, QString> categoryByTool{
         {QStringLiteral("list_viewports"), QStringLiteral("viewport")},
@@ -1529,6 +1597,8 @@ void ToolSchema::registerDefaultTools() {
         {QStringLiteral("remove_knowledge_document"), QStringLiteral("knowledge")},
         {QStringLiteral("open_knowledge_base_dialog"), QStringLiteral("knowledge")},
         {QStringLiteral("open_user_knowledge_folder_for_user"), QStringLiteral("knowledge")},
+        {QStringLiteral("forget_memory"), QStringLiteral("knowledge")},
+        {QStringLiteral("promote_memory"), QStringLiteral("knowledge")},
         {QStringLiteral("load_module_plugin"), QStringLiteral("plugins")},
         {QStringLiteral("unload_module_plugin"), QStringLiteral("plugins")},
         {QStringLiteral("list_recent_projects"), QStringLiteral("ui")},

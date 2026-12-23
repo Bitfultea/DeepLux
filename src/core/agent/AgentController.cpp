@@ -3,6 +3,7 @@
 #include "AgentActor.h"
 #include "AgentAuditLog.h"
 #include "AgentBridge.h"
+#include "AgentMemoryStore.h"
 #include "AgentObserver.h"
 #include "AgentSessionStore.h"
 #include "AgentToolImage.h"
@@ -92,6 +93,12 @@ bool AgentController::initialize() {
             activateDiscoveredToolsFromResult(r);
         else if (t == QLatin1String("update_plan") && !r.contains(QLatin1String("error")))
             applyPlanUpdate(r.value(QStringLiteral("steps")).toArray());
+        if (!r.contains(QLatin1String("error"))) {
+            const ToolDefinition def = ToolSchema::instance().findTool(t);
+            if (!def.name.isEmpty())
+                AgentMemoryStore::recordToolUsage(ProjectManager::instance().currentProject(), t, def.category,
+                                                  /*persistToDisk=*/false);
+        }
         emit agentActionCompleted(t, r);
     });
     connect(m_actor, &AgentActor::toolError, this, [this](const QString& t, const QString& e) {
@@ -412,6 +419,7 @@ bool AgentController::undoLastAgentAction() {
         emit undoRejected(QStringLiteral("最近一次不可撤销操作之前的 Agent 编辑不能撤销"));
         return false;
     }
+    const QString undoneDesc = m_actor->undoStack()->undoText();
     const bool applied = m_actor->undoLastAction();
     if (!applied && RunEngine::instance().isBusy())
         return false;
@@ -422,6 +430,21 @@ bool AgentController::undoLastAgentAction() {
     e.result = applied ? QStringLiteral("success") : QStringLiteral("expired");
     e.undoable = false;
     emit actionLogEntryAdded(e);
+    if (applied) {
+        if (Project* proj = ProjectManager::instance().currentProject()) {
+            AgentMemoryEntry corr;
+            corr.scope = MemoryScope::Project;
+            corr.kind = MemoryKind::Correction;
+            corr.status = MemoryStatus::Candidate;
+            corr.source = QStringLiteral("undo");
+            const QString actionLabel =
+                undoneDesc.trimmed().isEmpty() ? QStringLiteral("recent edit") : undoneDesc.trimmed();
+            corr.conflictKey = QStringLiteral("undo:") + actionLabel.simplified().toLower().left(80);
+            corr.rule = QStringLiteral("避免直接重复被用户撤销的操作：%1").arg(actionLabel);
+            corr.rationale = QStringLiteral("User undid Agent action: %1").arg(actionLabel);
+            AgentMemoryStore::upsertEntry(proj, corr);
+        }
+    }
     return applied;
 }
 
@@ -534,6 +557,28 @@ QString AgentController::dynamicStateContext(int maxChars) const {
             state += QLatin1Char('\n');
         }
     }
+    // Phase 1（不破坏 Prompt Cache）：按需召回 Top-K 高相关自进化记忆注入动态 ephemeralContext 尾部
+    {
+        QString latestUserQuery;
+        for (int i = m_conversationHistory.size() - 1; i >= 0; --i) {
+            const AgentMessage& msg = m_conversationHistory.at(i);
+            if (msg.role == QLatin1String("user") && !msg.internalAutoInjected) {
+                latestUserQuery = msg.content.left(300);
+                break;
+            }
+        }
+        QStringList activePlugins;
+        if (proj) {
+            for (const ModuleInstance& m : proj->modules()) {
+                if (!m.moduleId.isEmpty() && !activePlugins.contains(m.moduleId))
+                    activePlugins.append(m.moduleId);
+            }
+        }
+        const QString recalled = AgentMemoryStore::recallForContext(proj, latestUserQuery, activePlugins, 5, 1200);
+        if (!recalled.isEmpty()) {
+            state += QStringLiteral("\n## Relevant Learned Memory\n") + recalled + QLatin1Char('\n');
+        }
+    }
     if (maxChars > 0 && state.size() > maxChars) {
         const QString truncationMarker = QStringLiteral("…[context truncated]");
         if (maxChars > truncationMarker.size()) {
@@ -615,9 +660,20 @@ QList<ToolDefinition> AgentController::activeToolsForRequest() const {
             categories.insert(QStringLiteral("flow"));
         if (proj->viewportLayout() != ViewportLayoutPreset::Single)
             categories.insert(QStringLiteral("viewport"));
+        // Phase 3（工具披露自适应）：按当前工程历史高频成功调用，最多预激活 2 个非 core 领域类别
+        for (const QString& cat : AgentMemoryStore::topToolCategories(proj, 2)) {
+            if (!cat.isEmpty() && cat != QLatin1String("core"))
+                categories.insert(cat);
+        }
     }
 
     return ToolSchema::instance().toolsForSelection(categories, m_activatedToolNames);
+}
+
+void AgentController::observeUserParamEdit(const QString& instanceId, const QString& pluginId,
+                                           const QJsonObject& oldParams, const QJsonObject& newParams) {
+    AgentMemoryStore::observeUserParamEdit(ProjectManager::instance().currentProject(), instanceId, pluginId, oldParams,
+                                           newParams);
 }
 
 void AgentController::activateDiscoveredToolsFromResult(const QJsonObject& searchResult) {
@@ -650,6 +706,7 @@ bool AgentController::saveSessionForCurrentProject() const {
     data.promptTokens = m_sessionPromptTokens;
     data.cachedTokens = m_sessionCachedTokens;
     data.completionTokens = m_sessionCompletionTokens;
+    AgentMemoryStore::flushToolUsage();
     return AgentSessionStore::saveSession(proj, data);
 }
 

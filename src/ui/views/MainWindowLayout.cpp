@@ -14,6 +14,7 @@
 #include "../panels/MeasurementResultsPanel.h"
 #include "../widgets/AgentActionLogWidget.h"
 #include "../widgets/AgentChatPanel.h"
+#include "../widgets/AgentMemoryDialog.h"
 #include "../widgets/AppIconProvider.h"
 #include "../widgets/DetachableHostWindow.h"
 #include "../widgets/FlowCanvas.h"
@@ -36,6 +37,7 @@
 #include "core/agent/AgentActor.h"
 #include "core/agent/AgentAuditLog.h"
 #include "core/agent/AgentController.h"
+#include "core/agent/AgentMemoryStore.h"
 #include "core/agent/AgentSessionStore.h"
 #include "core/agent/AnnotationSessionExport.h"
 #include "core/agent/AnnotationSessionOpen.h"
@@ -650,8 +652,24 @@ void MainWindow::setupMainLayout() {
                         Qt::QueuedConnection);
                     return;
                 }
+                // Phase 2（隐式学习）：在写入前捕获旧参数，随后上报用户参数改动（未验证不落盘）
+                QJsonObject oldParamsSnapshot;
+                QString observedPluginId;
+                if (Project* project = ProjectManager::instance().currentProject()) {
+                    if (const std::optional<ModuleInstance> beforeMod = project->moduleById(instanceId)) {
+                        oldParamsSnapshot = beforeMod->params;
+                        observedPluginId = beforeMod->moduleId;
+                    }
+                }
                 // 推入参数撤销栈（同时更新运行时模块和工程）
                 pushParamCommand(instanceId, key, value);
+                if (Project* project = ProjectManager::instance().currentProject()) {
+                    if (const std::optional<ModuleInstance> afterMod = project->moduleById(instanceId)) {
+                        AgentController::instance().observeUserParamEdit(
+                            instanceId, observedPluginId.isEmpty() ? afterMod->moduleId : observedPluginId,
+                            oldParamsSnapshot, afterMod->params);
+                    }
+                }
                 m_modulesNeedSync = true;
                 if (IModule* liveMod = m_flowModules.value(instanceId, nullptr); liveMod && m_flowCanvas) {
                     m_flowCanvas->refreshNodePorts(instanceId, liveMod->inputPorts(), liveMod->outputPorts());
@@ -1295,6 +1313,27 @@ void MainWindow::setupMainLayout() {
         connect(clearAction, &QAction::triggered, this, [this]() {
             AgentController::instance().clearConversation();
             m_agentChatPanel->restoreMessages({});
+        });
+
+        menu.addSeparator();
+        QAction* memoryDialogAction = menu.addAction(tr("Agent 记忆管理…"));
+        connect(memoryDialogAction, &QAction::triggered, this, [this]() {
+            AgentMemoryDialog dlg(ProjectManager::instance().currentProject(), this);
+            dlg.exec();
+        });
+
+        QAction* distillWorkflowAction = menu.addAction(tr("记住当前流程配方"));
+        connect(distillWorkflowAction, &QAction::triggered, this, [this]() {
+            Project* project = ProjectManager::instance().currentProject();
+            if (!project) {
+                m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                             tr("当前未打开工程，无法提炼流程配方。"));
+                return;
+            }
+            const QString id = AgentMemoryStore::distillWorkflowRecipe(project, project->name(), MemoryScope::Project);
+            m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                         id.isEmpty() ? tr("流程配方提炼失败。")
+                                                      : tr("已记住当前工程流程配方（%1）。").arg(id));
         });
 
         if (Project* project = ProjectManager::instance().currentProject()) {

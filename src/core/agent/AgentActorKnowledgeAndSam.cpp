@@ -1,5 +1,6 @@
 #include "AgentActor.h"
 #include "AgentController.h"
+#include "AgentMemoryStore.h"
 #include "AgentRunWaiter.h"
 #include "AgentToolImage.h"
 #include "AnnotationSessionExport.h"
@@ -1559,7 +1560,9 @@ QJsonObject AgentActor::searchTools(const QJsonObject& params) {
                            QStringLiteral("invalid_param"));
     const int limit = qBound(1, params.value(QStringLiteral("limit")).toInt(15), 50);
 
-    const QList<ToolDefinition> matched = ToolSchema::instance().searchTools(query, category, limit);
+    const QHash<QString, int> usageCounts =
+        AgentMemoryStore::toolUsageCounts(ProjectManager::instance().currentProject());
+    const QList<ToolDefinition> matched = ToolSchema::instance().searchTools(query, category, limit, usageCounts);
     QJsonArray toolsArray;
     QSet<QString> activatedCategories;
     for (const ToolDefinition& tool : matched) {
@@ -1893,8 +1896,146 @@ QJsonObject AgentActor::tuneNodeWithRollback(const QJsonObject& params) {
         result.insert(QStringLiteral("parametersRolledBack"), true);
         result.insert(QStringLiteral("note"),
                       QStringLiteral("Verification failed or violated expectation; prior parameters restored."));
+
+        // Phase 1（自进化失败经验）：调参回滚自动沉淀 FailureLesson 候选记忆
+        AgentMemoryEntry lesson;
+        lesson.scope = MemoryScope::Project;
+        lesson.kind = MemoryKind::FailureLesson;
+        lesson.status = MemoryStatus::Candidate;
+        lesson.source = QStringLiteral("tune_rollback");
+        const QString pluginId = preInst.moduleId.isEmpty() ? preInst.name : preInst.moduleId;
+        QStringList patchKeys = patch.keys();
+        patchKeys.sort();
+        lesson.conflictKey = QStringLiteral("%1:tune:%2").arg(pluginId, patchKeys.join(QLatin1Char(',')));
+        if (!pluginId.isEmpty())
+            lesson.plugins.append(pluginId);
+        lesson.tools = QStringList{QStringLiteral("tune_node_with_rollback"), QStringLiteral("set_module_params")};
+        const QString patchJson = QString::fromUtf8(QJsonDocument(patch).toJson(QJsonDocument::Compact)).left(200);
+        const QString failDetail =
+            !expectationFailures.isEmpty()
+                ? QString::fromUtf8(QJsonDocument(expectationFailures).toJson(QJsonDocument::Compact)).left(300)
+                : result.value(QStringLiteral("errorMessage")).toString().left(300);
+        lesson.rule = QStringLiteral("模块 %1 避免使用导致回滚的参数组合 %2").arg(pluginId, patchJson);
+        lesson.rationale = failDetail.isEmpty() ? QStringLiteral("tune_node_with_rollback verification failed")
+                                                : QStringLiteral("Rollback reason: %1").arg(failDetail);
+        AgentMemoryStore::upsertEntry(project, lesson);
     }
     return result;
+}
+
+QJsonObject AgentActor::searchMemory(const QJsonObject& params) {
+    const QString query = params.value(QStringLiteral("query")).toString().trimmed();
+    const QString scopeText = params.value(QStringLiteral("scope")).toString(QStringLiteral("all")).trimmed().toLower();
+    std::optional<MemoryScope> scopeFilter;
+    if (!scopeText.isEmpty() && scopeText != QLatin1String("all")) {
+        if (scopeText != QLatin1String("project") && scopeText != QLatin1String("domain") &&
+            scopeText != QLatin1String("user")) {
+            return invalidParameter(QStringLiteral("scope must be all | project | domain | user"),
+                                    QStringLiteral("scope"));
+        }
+        scopeFilter = scopeFromString(scopeText);
+    }
+    const int limit = qBound(1, params.value(QStringLiteral("limit")).toInt(8), 30);
+    Project* project = ProjectManager::instance().currentProject();
+    QStringList activePlugins;
+    if (project) {
+        for (const ModuleInstance& m : project->modules()) {
+            if (!m.moduleId.isEmpty() && !activePlugins.contains(m.moduleId))
+                activePlugins.append(m.moduleId);
+        }
+    }
+    const QList<AgentMemoryEntry> matched = AgentMemoryStore::searchEntries(
+        project, query, query.isEmpty() ? QStringList{} : activePlugins, limit, scopeFilter);
+    QJsonArray arr;
+    for (const AgentMemoryEntry& entry : matched)
+        arr.append(entry.toJson());
+    return QJsonObject{{QStringLiteral("status"), QStringLiteral("ok")},
+                       {QStringLiteral("total"), arr.size()},
+                       {QStringLiteral("entries"), arr}};
+}
+
+QJsonObject AgentActor::rememberRule(const QJsonObject& params) {
+    const QString rule = params.value(QStringLiteral("rule")).toString().trimmed();
+    if (rule.isEmpty())
+        return invalidParameter(QStringLiteral("rule must be a non-empty string"), QStringLiteral("rule"));
+    const QString scopeText =
+        params.value(QStringLiteral("scope")).toString(QStringLiteral("project")).trimmed().toLower();
+    if (scopeText != QLatin1String("project") && scopeText != QLatin1String("domain") &&
+        scopeText != QLatin1String("user")) {
+        return invalidParameter(QStringLiteral("scope must be project | domain | user"), QStringLiteral("scope"));
+    }
+    const MemoryScope scope = scopeFromString(scopeText);
+    Project* project = ProjectManager::instance().currentProject();
+    if (scope == MemoryScope::Project && !project)
+        return errorObject(QStringLiteral("No project opened for project-scoped memory"), QStringLiteral("no_project"));
+
+    const QString kindText =
+        params.value(QStringLiteral("kind")).toString(QStringLiteral("preference")).trimmed().toLower();
+    if (kindText != QLatin1String("correction") && kindText != QLatin1String("preference") &&
+        kindText != QLatin1String("failure_lesson") && kindText != QLatin1String("workflow_recipe")) {
+        return invalidParameter(QStringLiteral("invalid memory kind"), QStringLiteral("kind"));
+    }
+
+    AgentMemoryEntry entry;
+    entry.scope = scope;
+    entry.kind = kindFromString(kindText);
+    entry.status = params.value(QStringLiteral("pinned")).toBool(false) ? MemoryStatus::Pinned : MemoryStatus::Active;
+    entry.source = QStringLiteral("explicit");
+    entry.rule = rule;
+    entry.rationale = params.value(QStringLiteral("rationale")).toString().trimmed();
+    entry.conflictKey = params.value(QStringLiteral("conflictKey")).toString().trimmed();
+    for (const QJsonValue& v : params.value(QStringLiteral("plugins")).toArray()) {
+        if (!v.toString().trimmed().isEmpty())
+            entry.plugins.append(v.toString().trimmed());
+    }
+    for (const QJsonValue& v : params.value(QStringLiteral("keywords")).toArray()) {
+        if (!v.toString().trimmed().isEmpty())
+            entry.keywords.append(v.toString().trimmed());
+    }
+
+    QString outId;
+    if (!AgentMemoryStore::upsertEntry(project, entry, &outId))
+        return errorObject(QStringLiteral("Failed to persist memory entry"), QStringLiteral("memory_write_failed"));
+    return QJsonObject{{QStringLiteral("status"), QStringLiteral("remembered")},
+                       {QStringLiteral("id"), outId},
+                       {QStringLiteral("scope"), scopeToString(scope)},
+                       {QStringLiteral("kind"), kindToString(entry.kind)},
+                       {QStringLiteral("memoryStatus"), statusToString(entry.status)}};
+}
+
+QJsonObject AgentActor::forgetMemory(const QJsonObject& params) {
+    const QString id = params.value(QStringLiteral("id")).toString().trimmed();
+    if (id.isEmpty())
+        return invalidParameter(QStringLiteral("id must be non-empty"), QStringLiteral("id"));
+    const QString scopeText = params.value(QStringLiteral("scope")).toString(QStringLiteral("all")).trimmed().toLower();
+    std::optional<MemoryScope> scopeHint;
+    if (!scopeText.isEmpty() && scopeText != QLatin1String("all"))
+        scopeHint = scopeFromString(scopeText);
+    if (!AgentMemoryStore::removeEntry(ProjectManager::instance().currentProject(), id, scopeHint))
+        return errorObject(QStringLiteral("Memory entry not found: %1").arg(id), QStringLiteral("not_found"));
+    return QJsonObject{{QStringLiteral("status"), QStringLiteral("forgotten")}, {QStringLiteral("id"), id}};
+}
+
+QJsonObject AgentActor::promoteMemory(const QJsonObject& params) {
+    const QString id = params.value(QStringLiteral("id")).toString().trimmed();
+    if (id.isEmpty())
+        return invalidParameter(QStringLiteral("id must be non-empty"), QStringLiteral("id"));
+    const QString targetStatus = params.value(QStringLiteral("status")).toString().trimmed().toLower();
+    if (targetStatus != QLatin1String("active") && targetStatus != QLatin1String("pinned") &&
+        targetStatus != QLatin1String("disabled")) {
+        return invalidParameter(QStringLiteral("status must be active | pinned | disabled"), QStringLiteral("status"));
+    }
+    const QString scopeText = params.value(QStringLiteral("scope")).toString(QStringLiteral("all")).trimmed().toLower();
+    std::optional<MemoryScope> scopeHint;
+    if (!scopeText.isEmpty() && scopeText != QLatin1String("all"))
+        scopeHint = scopeFromString(scopeText);
+    if (!AgentMemoryStore::setEntryStatus(ProjectManager::instance().currentProject(), id,
+                                          statusFromString(targetStatus), scopeHint)) {
+        return errorObject(QStringLiteral("Memory entry not found: %1").arg(id), QStringLiteral("not_found"));
+    }
+    return QJsonObject{{QStringLiteral("status"), QStringLiteral("updated")},
+                       {QStringLiteral("id"), id},
+                       {QStringLiteral("memoryStatus"), targetStatus}};
 }
 
 } // namespace DeepLux

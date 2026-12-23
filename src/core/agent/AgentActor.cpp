@@ -1,6 +1,7 @@
 #include "AgentActor.h"
 
 #include "AgentController.h"
+#include "AgentMemoryStore.h"
 #include "AgentRunWaiter.h"
 #include "AgentToolImage.h"
 #include "AnnotationSessionExport.h"
@@ -730,10 +731,51 @@ QJsonObject AgentActor::executeToolWithCameraTargetInternal(
         result = findPluginsByPort(params);
     else if (toolName == QLatin1String("update_plan"))
         result = updatePlan(params);
+    else if (toolName == QLatin1String("search_memory"))
+        result = searchMemory(params);
+    else if (toolName == QLatin1String("remember_rule"))
+        result = rememberRule(params);
+    else if (toolName == QLatin1String("forget_memory"))
+        result = forgetMemory(params);
+    else if (toolName == QLatin1String("promote_memory"))
+        result = promoteMemory(params);
     else {
         QString err = QString("Tool not yet implemented: %1").arg(toolName);
         emit toolError(toolName, err);
         return makeToolError(err, QStringLiteral("UNKNOWN_TOOL"));
+    }
+
+    // Phase 2（后编辑覆写追踪）：Agent 成功写参后登记最近参数值，供用户在检查器覆写并跑通时自动识别纠错。
+    if (!result.contains(QStringLiteral("error")) && !result.value(QStringLiteral("parametersRolledBack")).toBool()) {
+        if (Project* proj = ProjectManager::instance().currentProject()) {
+            if (toolName == QLatin1String("set_module_params")) {
+                const QString idOrName = params.value(QStringLiteral("instanceId")).toString();
+                const QJsonObject values = params.value(QStringLiteral("values")).toObject();
+                if (!idOrName.isEmpty() && !values.isEmpty()) {
+                    ModuleInstance inst;
+                    if (resolveProjectModule(proj, idOrName, &inst))
+                        AgentMemoryStore::recordAgentParamEdit(proj, inst.id, inst.moduleId, values);
+                }
+            } else if (toolName == QLatin1String("set_param")) {
+                const QString idOrName = params.value(QStringLiteral("instanceId")).toString();
+                const QString key = params.value(QStringLiteral("key")).toString();
+                if (!idOrName.isEmpty() && !key.isEmpty()) {
+                    ModuleInstance inst;
+                    if (resolveProjectModule(proj, idOrName, &inst))
+                        AgentMemoryStore::recordAgentParamEdit(
+                            proj, inst.id, inst.moduleId, QJsonObject{{key, params.value(QStringLiteral("value"))}});
+                }
+            } else if (toolName == QLatin1String("tune_node_with_rollback") &&
+                       result.value(QStringLiteral("applied")).toInt() > 0) {
+                const QString nodeName = params.value(QStringLiteral("nodeName")).toString();
+                const QJsonObject patch = params.value(QStringLiteral("parameters")).toObject();
+                if (!nodeName.isEmpty() && !patch.isEmpty()) {
+                    ModuleInstance inst;
+                    if (resolveProjectModule(proj, nodeName, &inst))
+                        AgentMemoryStore::recordAgentParamEdit(proj, inst.id, inst.moduleId, patch);
+                }
+            }
+        }
     }
 
     if (toolName == QLatin1String("create_project") || toolName == QLatin1String("open_project") ||

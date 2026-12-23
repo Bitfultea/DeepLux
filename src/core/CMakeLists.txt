@@ -76,6 +76,7 @@ set(CORE_SOURCES
     agent/AgentActorOutputs.cpp
     agent/AgentActorKnowledgeAndSam.cpp
     agent/AgentRunWaiter.cpp
+    agent/AgentMemoryStore.cpp
     agent/AgentSessionStore.cpp
     agent/AgentToolImage.cpp
     agent/PointCloudProjection.cpp
@@ -146,6 +147,7 @@ set(CORE_HEADERS
     agent/AgentObserver.h
     agent/AgentActor.h
     agent/AgentRunWaiter.h
+    agent/AgentMemoryStore.h
     agent/AgentSessionStore.h
     agent/PointCloudProjection.h
     agent/AgentToolImage.h
