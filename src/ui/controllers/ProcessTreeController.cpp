@@ -295,14 +295,15 @@ void ProcessTreeController::removeFlowModule(const QString& instanceId) {
 
 void ProcessTreeController::clear() {
     if (m_flowModules) {
-        for (IModule* module : *m_flowModules) {
+        const QList<IModule*> modules = m_flowModules->values();
+        m_flowModules->clear();
+        for (IModule* module : modules) {
             if (module) {
                 module->shutdown();
                 if (!PluginManager::instance().destroyModule(module))
                     delete module;
             }
         }
-        m_flowModules->clear();
     }
     m_usedNames.clear();
     m_instanceItemMap.clear();

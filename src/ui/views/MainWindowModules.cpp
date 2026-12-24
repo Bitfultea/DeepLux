@@ -683,8 +683,22 @@ void MainWindow::registerFlowModule(const QString& instanceId, IModule* module) 
     }
     m_flowModules.insert(instanceId, module);
     m_borrowedFlowModulesForTest.remove(module);
-    if (QObject* object = dynamic_cast<QObject*>(module))
+    if (QObject* object = dynamic_cast<QObject*>(module)) {
+        const bool alreadyTracked = m_flowModuleGuardsForTest.contains(module);
         m_flowModuleGuardsForTest.insert(module, object);
+        if (!alreadyTracked) {
+            connect(object, &QObject::destroyed, this, [this, module]() {
+                for (auto it = m_flowModules.begin(); it != m_flowModules.end();) {
+                    if (it.value() == module)
+                        it = m_flowModules.erase(it);
+                    else
+                        ++it;
+                }
+                m_borrowedFlowModulesForTest.remove(module);
+                m_flowModuleGuardsForTest.remove(module);
+            });
+        }
+    }
     if (m_selectedModuleId == instanceId)
         selectModule(instanceId, false, true);
     if (replaced) {

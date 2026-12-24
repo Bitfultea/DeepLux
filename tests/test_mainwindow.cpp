@@ -4548,7 +4548,7 @@ void TestMainWindow::testGuiQuickMeasurePointLineAndSegmentGapUseImageLocalCoord
         QStringLiteral("快速测量: 点到线 = 距离: 40.000"),
         QStringLiteral("快速测量: 两线段最近距离=28.284 (线1长度=40.000, 线2长度=40.000)")};
     QCOMPARE(resultMessages(), expectedMessages);
-    const QString& segmentResult = resultMessages().last();
+    const QString segmentResult = resultMessages().last();
     for (const QString& screenPoint : {QStringLiteral("112.00,113.00"), QStringLiteral("192.00,113.00"),
                                        QStringLiteral("232.00,153.00"), QStringLiteral("232.00,233.00")})
         QVERIFY(!segmentResult.contains(screenPoint));
@@ -19948,9 +19948,10 @@ void TestMainWindow::testRunOnceKeepsGuiResponsiveWhileWorkerModuleRuns() {
     blockingProbe->initialize();
     window.registerFlowModule(blocking.id, blockingProbe);
     struct ReleaseBlockingProbeOnExit {
-        MainWindowBlockingWorkerProbe* probe;
+        QPointer<MainWindowBlockingWorkerProbe> probe;
         ~ReleaseBlockingProbeOnExit() {
-            probe->release.release();
+            if (probe)
+                probe->release.release();
         }
     } releaseBlockingProbeOnExit{blockingProbe};
 
@@ -20454,9 +20455,10 @@ void TestMainWindow::testCloseDeferredUntilRunningJobFinishes() {
     blockingProbe->initialize();
     window.registerFlowModule(blocking.id, blockingProbe);
     struct ReleaseBlockingProbeOnExit {
-        MainWindowBlockingWorkerProbe* probe;
+        QPointer<MainWindowBlockingWorkerProbe> probe;
         ~ReleaseBlockingProbeOnExit() {
-            probe->release.release();
+            if (probe)
+                probe->release.release();
         }
     } releaseBlockingProbeOnExit{blockingProbe};
 
