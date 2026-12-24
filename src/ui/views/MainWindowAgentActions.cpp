@@ -33,6 +33,7 @@
 #include "core/agent/AgentActor.h"
 #include "core/agent/AgentAuditLog.h"
 #include "core/agent/AgentController.h"
+#include "core/agent/AgentToolImage.h"
 #include "core/agent/AnnotationSessionExport.h"
 #include "core/agent/AnnotationSessionOpen.h"
 #include "core/agent/OpenAILLMClient.h"
@@ -1123,6 +1124,129 @@ QJsonObject MainWindow::executeAgentDataSourceViewAction(const QString& toolName
         return {{QStringLiteral("status"), QStringLiteral("ok")},
                 {QStringLiteral("mode"), mode},
                 {QStringLiteral("changed"), changed}};
+    }
+
+    if (toolName == QLatin1String("__capture_viewport_image")) {
+        if (!m_displayManager)
+            return error(QStringLiteral("Viewport manager is unavailable"), QStringLiteral("GUI_UNAVAILABLE"));
+        const QString viewportId = params.value(QStringLiteral("viewportId")).toString().trimmed();
+        const QString format = params.value(QStringLiteral("format")).toString(QStringLiteral("png")).toLower();
+        ViewportWidget* viewport = m_displayManager->viewport(viewportId);
+        if (!viewport)
+            return error(QStringLiteral("The exact viewport was not found"), QStringLiteral("VIEWPORT_NOT_FOUND"));
+        const QImage image = viewport->captureRenderSnapshot();
+        if (image.isNull())
+            return error(QStringLiteral("The target viewport has no capturable image"),
+                         QStringLiteral("no_image_output"));
+        const QString path = AgentToolImage::writeImage(image, QStringLiteral("inspect_viewport"), format);
+        if (path.isEmpty())
+            return error(QStringLiteral("Failed to write image"), QStringLiteral("image_write_failed"));
+        return {{QStringLiteral("imagePath"), path},
+                {QStringLiteral("width"), image.width()},
+                {QStringLiteral("height"), image.height()},
+                {QStringLiteral("source"), QStringLiteral("viewport")},
+                {QStringLiteral("viewportId"), viewportId},
+                {QStringLiteral("mode"), viewport->displayMode() == ViewportWidget::DisplayMode::Auto3D
+                                             ? QStringLiteral("3d")
+                                             : QStringLiteral("2d")},
+                {QStringLiteral("format"), format},
+                {QStringLiteral("bytes"), static_cast<double>(QFileInfo(path).size())}};
+    }
+
+    if (toolName == QLatin1String("set_viewport_layout")) {
+        if (!m_displayManager)
+            return error(QStringLiteral("Viewport manager is unavailable"), QStringLiteral("GUI_UNAVAILABLE"));
+        const QString presetStr = params.value(QStringLiteral("preset")).toString().trimmed();
+        ViewportLayoutPreset preset = ViewportLayoutPreset::Single;
+        if (presetStr == QLatin1String("single"))
+            preset = ViewportLayoutPreset::Single;
+        else if (presetStr == QLatin1String("split2"))
+            preset = ViewportLayoutPreset::Split2;
+        else if (presetStr == QLatin1String("split3"))
+            preset = ViewportLayoutPreset::Split3;
+        else if (presetStr == QLatin1String("grid4"))
+            preset = ViewportLayoutPreset::Grid4;
+        else
+            return error(QStringLiteral("Unsupported viewport layout preset"), QStringLiteral("INVALID_PARAM"));
+
+        m_displayManager->setLayoutPreset(preset);
+        if (Project* project = ProjectManager::instance().currentProject()) {
+            project->setViewportLayout(preset);
+            project->setViewportBindings(m_displayManager->allViewportBindings());
+        }
+        return {{QStringLiteral("status"), QStringLiteral("ok")},
+                {QStringLiteral("preset"), presetStr},
+                {QStringLiteral("viewportCount"), m_displayManager->allViewports().size()}};
+    }
+
+    if (toolName == QLatin1String("set_viewport_binding")) {
+        if (!m_displayManager)
+            return error(QStringLiteral("Viewport manager is unavailable"), QStringLiteral("GUI_UNAVAILABLE"));
+        const QString viewportId = params.value(QStringLiteral("viewportId")).toString().trimmed();
+        if (viewportId.isEmpty() || !m_displayManager->viewport(viewportId))
+            return error(QStringLiteral("The exact viewport was not found"), QStringLiteral("VIEWPORT_NOT_FOUND"));
+        const QString modeStr = params.value(QStringLiteral("mode")).toString().trimmed();
+        ViewportBinding binding;
+        binding.viewportId = viewportId;
+        if (modeStr == QLatin1String("follow_selection")) {
+            binding.sourceMode = ViewportSourceMode::FollowSelection;
+        } else if (modeStr == QLatin1String("flow_overview")) {
+            binding.sourceMode = ViewportSourceMode::FlowOverview;
+        } else if (modeStr == QLatin1String("pinned_node")) {
+            binding.sourceMode = ViewportSourceMode::PinnedNode;
+            binding.pinnedNodeId = params.value(QStringLiteral("pinnedNodeId")).toString().trimmed();
+            binding.pinnedRegionId = params.value(QStringLiteral("pinnedRegionId")).toString().trimmed();
+            if (binding.pinnedNodeId.isEmpty())
+                return error(QStringLiteral("pinnedNodeId is required when mode is pinned_node"),
+                             QStringLiteral("MISSING_PARAM"));
+            if (Project* project = ProjectManager::instance().currentProject()) {
+                if (!project->moduleById(binding.pinnedNodeId).has_value())
+                    return error(QStringLiteral("Module instance not found: %1").arg(binding.pinnedNodeId),
+                                 QStringLiteral("INSTANCE_NOT_FOUND"));
+            }
+        } else {
+            return error(QStringLiteral("Unsupported viewport binding mode"), QStringLiteral("INVALID_PARAM"));
+        }
+
+        onViewportBindingRequested(viewportId, binding);
+        return {{QStringLiteral("status"), QStringLiteral("ok")},
+                {QStringLiteral("viewportId"), viewportId},
+                {QStringLiteral("mode"), modeStr},
+                {QStringLiteral("pinnedNodeId"), binding.pinnedNodeId},
+                {QStringLiteral("pinnedRegionId"), binding.pinnedRegionId}};
+    }
+
+    if (toolName == QLatin1String("toggle_solo_viewport")) {
+        if (!m_displayManager)
+            return error(QStringLiteral("Viewport manager is unavailable"), QStringLiteral("GUI_UNAVAILABLE"));
+        const QString viewportId = params.value(QStringLiteral("viewportId")).toString().trimmed();
+        if (viewportId.isEmpty() || !m_displayManager->viewport(viewportId))
+            return error(QStringLiteral("The exact viewport was not found"), QStringLiteral("VIEWPORT_NOT_FOUND"));
+        m_displayManager->toggleSoloViewport(viewportId);
+        const QString soloId = m_displayManager->soloViewportId();
+        return {{QStringLiteral("status"), QStringLiteral("ok")},
+                {QStringLiteral("viewportId"), viewportId},
+                {QStringLiteral("soloViewportId"), soloId},
+                {QStringLiteral("isSolo"), !soloId.isEmpty() && soloId == viewportId}};
+    }
+
+    if (toolName == QLatin1String("set_viewport_popout")) {
+        if (!m_displayManager)
+            return error(QStringLiteral("Viewport manager is unavailable"), QStringLiteral("GUI_UNAVAILABLE"));
+        const QString viewportId = params.value(QStringLiteral("viewportId")).toString().trimmed();
+        if (viewportId.isEmpty() || !m_displayManager->viewport(viewportId))
+            return error(QStringLiteral("The exact viewport was not found"), QStringLiteral("VIEWPORT_NOT_FOUND"));
+        const QJsonValue popValue = params.value(QStringLiteral("poppedOut"));
+        if (!popValue.isBool())
+            return error(QStringLiteral("poppedOut must be a boolean"), QStringLiteral("INVALID_PARAM"));
+        const bool targetPoppedOut = popValue.toBool();
+        const bool currentlyPoppedOut = m_displayManager->isViewportPoppedOut(viewportId);
+        if (currentlyPoppedOut != targetPoppedOut)
+            handleViewportPopOutToggled(viewportId);
+        return {{QStringLiteral("status"), QStringLiteral("ok")},
+                {QStringLiteral("viewportId"), viewportId},
+                {QStringLiteral("poppedOut"), m_displayManager->isViewportPoppedOut(viewportId)},
+                {QStringLiteral("changed"), currentlyPoppedOut != targetPoppedOut}};
     }
 
     if (toolName == QLatin1String("set_point_cloud_render_mode")) {

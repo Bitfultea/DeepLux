@@ -177,6 +177,11 @@ void configure(OpenAILLMClient& client, const LlmHttpStub& stub) {
     client.setEndpoint(stub.endpoint());
     client.setApiKey(QStringLiteral("test-key"));
     client.setModel(QStringLiteral("test-model"));
+#ifdef DEEPLUX_BUILD_TESTS
+    // Phase 3：压缩重试真实等待（100×）——retryDelayMs() 策略矩阵与 retryScheduled
+    // 信号值断言仍为真实毫秒数（500/1000/2000/4000/3000），只有墙钟等待缩短。
+    client.setRetryDelayScaleForTest(0.01);
+#endif
 }
 
 } // namespace
@@ -437,7 +442,9 @@ private slots:
         QCOMPARE(stub.requestCount, 1);
 
         client.abortRequest();
-        QTest::qWait(900); // 超过 500ms 退避，重试必须已被取消
+        // Phase 3：configure() 已把退避缩至 5ms（信号仍上报真实 500ms）；100ms 窗口 =
+        // 缩放后退避的 20×，取消语义的证明强度不低于原 900ms/500ms（1.8×）窗口。
+        QTest::qWait(100);
 
         QCOMPARE(stub.requestCount, 1);
         QCOMPARE(probe.errors, 0);
@@ -457,6 +464,10 @@ private slots:
         OpenAILLMClient client;
         client.setEndpoint(QStringLiteral("http://127.0.0.1:%1/v1/chat/completions").arg(port));
         client.setApiKey(QStringLiteral("test-key"));
+#ifdef DEEPLUX_BUILD_TESTS
+        // Phase 3：本用例直接构造客户端（死端口，不走 configure()）——显式接入退避缩放
+        client.setRetryDelayScaleForTest(0.01);
+#endif
         ClientProbe probe;
         probe.attach(client);
 

@@ -130,6 +130,7 @@ QJsonObject AgentActor::getFlowState(const QJsonObject& params) {
             continue;
         }
 
+        module->setParams(instance.params);
         FlowGraphModule graphModule;
         graphModule.instanceId = instance.id;
         graphModule.flowType = module->flowControlType();
@@ -191,8 +192,9 @@ QJsonObject AgentActor::getFlowState(const QJsonObject& params) {
         const PluginInfo info = PluginManager::instance().pluginInfo(module.moduleId);
         QJsonObject value = module.toJson();
         value["order"] = index;
+        const QList<PortSpec> resolvedOutputs = resolveModuleOutputPorts(module, info);
         value["ports"] =
-            QJsonObject{{"inputs", portSpecsToJson(info.inputPorts)}, {"outputs", portSpecsToJson(info.outputPorts)}};
+            QJsonObject{{"inputs", portSpecsToJson(info.inputPorts)}, {"outputs", portSpecsToJson(resolvedOutputs)}};
         value["executionRank"] = rankById.value(module.id, -1);
         value["lane"] = laneById.value(module.id, -1);
         value["displayIndex"] = displayIndexById.value(module.id, -1);
@@ -218,7 +220,8 @@ QJsonObject AgentActor::getFlowState(const QJsonObject& params) {
             const PluginInfo targetInfo =
                 target ? PluginManager::instance().pluginInfo(target->moduleId) : PluginInfo{};
             if (source && target && sourceInfo.portsDeclared && targetInfo.portsDeclared) {
-                obj["effectiveEdgeType"] = RunEngine::inferEdgeType(c, sourceInfo.outputPorts, targetInfo.inputPorts);
+                const QList<PortSpec> sourceOutputs = resolveModuleOutputPorts(*source, sourceInfo);
+                obj["effectiveEdgeType"] = RunEngine::inferEdgeType(c, sourceOutputs, targetInfo.inputPorts);
                 obj["edgeTypeResolution"] = QStringLiteral("inferred");
             } else {
                 obj["edgeTypeResolution"] = QStringLiteral("unavailable");
@@ -252,6 +255,7 @@ QJsonObject AgentActor::getFlowState(const QJsonObject& params) {
                                                {"isModified", proj->isModified()}}},
                        {"executionScope", QStringLiteral("project_modules")},
                        {"flowSwitchSupported", false},
+                       {"activeFlowId", proj->activeFlowId()},
                        {"flows", flows},
                        {"modules", modules},
                        {"connections", connections}};
@@ -260,6 +264,154 @@ QJsonObject AgentActor::getFlowState(const QJsonObject& params) {
     if (!warnings.isEmpty())
         result.insert(QStringLiteral("warnings"), warnings);
     return result;
+}
+
+QJsonObject AgentActor::listFlows(const QJsonObject& params) {
+    Q_UNUSED(params);
+    Project* proj = ProjectManager::instance().currentProject();
+    if (!proj)
+        return makeToolError("No project opened", QStringLiteral("NO_PROJECT"));
+
+    QList<ProjectFlow> storedFlows = proj->flows();
+    if (storedFlows.isEmpty()) {
+        ProjectFlow main;
+        main.id = QStringLiteral("main");
+        main.name = QStringLiteral("主流程");
+        for (const ModuleInstance& module : proj->modules())
+            main.nodeIds.append(module.id);
+        storedFlows.append(main);
+    }
+    const QString activeId = proj->activeFlowId();
+    QJsonArray flowsJson;
+    for (const ProjectFlow& flow : storedFlows) {
+        const int moduleCount = proj->modulesInFlow(flow.id).size();
+        const int connectionCount = proj->connectionsInFlow(flow.id).size();
+        flowsJson.append(QJsonObject{{QStringLiteral("id"), flow.id},
+                                     {QStringLiteral("name"), flow.name},
+                                     {QStringLiteral("active"), flow.id == activeId},
+                                     {QStringLiteral("moduleCount"), moduleCount},
+                                     {QStringLiteral("connectionCount"), connectionCount}});
+    }
+    return QJsonObject{{QStringLiteral("status"), QStringLiteral("ok")},
+                       {QStringLiteral("activeFlowId"), activeId},
+                       {QStringLiteral("flows"), flowsJson},
+                       {QStringLiteral("total"), flowsJson.size()}};
+}
+
+QJsonObject AgentActor::createFlow(const QJsonObject& params) {
+    Project* proj = ProjectManager::instance().currentProject();
+    if (!proj)
+        return makeToolError("No project opened", QStringLiteral("NO_PROJECT"));
+
+    const QString name = params.value(QStringLiteral("name")).toString().trimmed();
+    if (name.isEmpty())
+        return makeToolError("Flow name is required", QStringLiteral("INVALID_PARAM"));
+
+    QString flowId = params.value(QStringLiteral("flowId")).toString().trimmed();
+    if (flowId.isEmpty()) {
+        QSet<QString> existingIds;
+        for (const ProjectFlow& f : proj->flows())
+            existingIds.insert(f.id);
+        int idx = existingIds.size() + 1;
+        do {
+            flowId = QStringLiteral("flow_%1").arg(idx++);
+        } while (existingIds.contains(flowId));
+    }
+
+    if (!proj->addFlow(flowId, name)) {
+        return makeToolError(QStringLiteral("Could not create flow '%1' (duplicate or invalid id)").arg(flowId),
+                             QStringLiteral("FLOW_CREATE_FAILED"));
+    }
+    const bool switchTo = params.value(QStringLiteral("switchTo")).toBool(true);
+    if (switchTo)
+        proj->setActiveFlowId(flowId);
+
+    return QJsonObject{{QStringLiteral("status"), QStringLiteral("created")},
+                       {QStringLiteral("flowId"), flowId},
+                       {QStringLiteral("name"), name},
+                       {QStringLiteral("activeFlowId"), proj->activeFlowId()}};
+}
+
+QJsonObject AgentActor::setActiveFlow(const QJsonObject& params) {
+    Project* proj = ProjectManager::instance().currentProject();
+    if (!proj)
+        return makeToolError("No project opened", QStringLiteral("NO_PROJECT"));
+
+    const QString flowId = params.value(QStringLiteral("flowId")).toString().trimmed();
+    if (flowId.isEmpty())
+        return makeToolError("flowId is required", QStringLiteral("MISSING_PARAM"));
+
+    bool exists = false;
+    QString flowName;
+    for (const ProjectFlow& f : proj->flows()) {
+        if (f.id == flowId) {
+            exists = true;
+            flowName = f.name;
+            break;
+        }
+    }
+    if (!exists && proj->flows().isEmpty() && flowId == QLatin1String("main")) {
+        exists = true;
+        flowName = QStringLiteral("主流程");
+    }
+    if (!exists) {
+        return makeToolError(QStringLiteral("Flow not found: %1").arg(flowId), QStringLiteral("FLOW_NOT_FOUND"));
+    }
+
+    const QString previous = proj->activeFlowId();
+    proj->setActiveFlowId(flowId);
+    return QJsonObject{{QStringLiteral("status"), QStringLiteral("ok")},
+                       {QStringLiteral("activeFlowId"), proj->activeFlowId()},
+                       {QStringLiteral("name"), flowName},
+                       {QStringLiteral("changed"), previous != proj->activeFlowId()}};
+}
+
+QJsonObject AgentActor::findPluginsByPort(const QJsonObject& params) {
+    const QString inputType = params.value(QStringLiteral("inputType")).toString().trimmed();
+    const QString outputType = params.value(QStringLiteral("outputType")).toString().trimmed();
+    const QString category = params.value(QStringLiteral("category")).toString().trimmed();
+    const QString keyword = params.value(QStringLiteral("keyword")).toString().trimmed();
+    const bool includeAny = params.value(QStringLiteral("includeAny")).toBool(true);
+
+    auto matchesPortType = [includeAny](const QJsonArray& portsJson, const QString& expectedType) {
+        if (expectedType.isEmpty())
+            return true;
+        for (const QJsonValue& val : portsJson) {
+            const QString typeStr = val.toObject().value(QStringLiteral("type")).toString();
+            if (typeStr.compare(expectedType, Qt::CaseInsensitive) == 0 ||
+                (typeStr.compare(QLatin1String("Any"), Qt::CaseInsensitive) == 0 &&
+                 (includeAny || expectedType.compare(QLatin1String("Any"), Qt::CaseInsensitive) == 0))) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    const QList<PluginInfo> infos = PluginManager::instance().moduleInfos();
+    QJsonArray matched;
+    for (const PluginInfo& info : infos) {
+        if (!category.isEmpty() && !info.category.contains(category, Qt::CaseInsensitive))
+            continue;
+        if (!keyword.isEmpty() && !info.name.contains(keyword, Qt::CaseInsensitive) &&
+            !info.description.contains(keyword, Qt::CaseInsensitive) &&
+            !info.id.contains(keyword, Qt::CaseInsensitive)) {
+            continue;
+        }
+        const QJsonArray inputsJson = portSpecsToJson(info.inputPorts);
+        const QJsonArray outputsJson = portSpecsToJson(info.outputPorts);
+        if (!matchesPortType(inputsJson, inputType) || !matchesPortType(outputsJson, outputType))
+            continue;
+        matched.append(QJsonObject{{QStringLiteral("id"), info.id},
+                                   {QStringLiteral("name"), info.name},
+                                   {QStringLiteral("category"), info.category},
+                                   {QStringLiteral("loaded"), info.loaded},
+                                   {QStringLiteral("description"), info.description.left(240)},
+                                   {QStringLiteral("inputs"), inputsJson},
+                                   {QStringLiteral("outputs"), outputsJson}});
+    }
+    return QJsonObject{{QStringLiteral("status"), QStringLiteral("ok")},
+                       {QStringLiteral("total"), matched.size()},
+                       {QStringLiteral("plugins"), matched}};
 }
 
 QJsonObject AgentActor::getAvailablePlugins(const QJsonObject& params) {

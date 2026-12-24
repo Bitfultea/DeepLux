@@ -174,6 +174,81 @@ bool RunEngine::synchronizeProjectModules(Project* project, const QList<ModuleBa
         return false;
     }
 
+    // 同工程增量单步恢复：在同一工程单步执行中途插入下游节点/改线/调参再点单步时，
+    // 保留未失效模块的输出缓存与单步游标，不强制清回流程起点；切换工程或已停止时走全清。
+    bool sameProjectMidStep = false;
+    QString savedStepModule;
+    ImageData savedStepPipelineData;
+    QString savedRunId;
+    qint64 savedFrameId = 0;
+    QDateTime savedRunStartTime;
+    bool savedRunAllSuccess = true;
+    QString savedRunFirstError;
+    QSet<QString> savedInvalidated;
+    QSet<QString> savedExistingNames;
+    QList<ModuleConnection> savedControlEdges;
+    QList<ModuleConnection> savedDataEdges;
+    QStringList savedControlQueue;
+    QSet<QString> savedControlActivated;
+    QSet<QString> savedControlProcessed;
+    QMap<QString, int> savedLoopIndices;
+    QStringList savedActiveLoops;
+    QMap<QString, ImageData> savedModuleOutputs;
+    ImageData savedLastOutput;
+    QString savedLastOutputModuleName;
+    QMap<QString, QMap<QString, QVariant>> savedOutputMap;
+    QMap<QString, PortValueMap> savedNodeOutputs;
+    QMap<QString, PortValueMap> savedRunPortOutputs;
+    RunObservation savedRunObservation;
+    QMap<QString, DisplayFrame> savedLatestDisplayFrames;
+    QMap<QString, DisplayMediaEntry> savedLatestDisplayMedia;
+    RunSnapshot savedLatestRunSnapshot;
+    {
+        QMutexLocker lifecycleLocker(&m_lifecycleMutex);
+        QReadLocker moduleLocker(&m_moduleLock);
+        QMutexLocker observationLocker(&m_runObservationMutex);
+        sameProjectMidStep = (m_loadedProject.data() == project && !m_stepCurrentModuleName.isEmpty());
+        if (sameProjectMidStep) {
+            savedStepModule = m_stepCurrentModuleName;
+            savedStepPipelineData = m_stepPipelineData;
+            savedRunId = m_runId;
+            savedFrameId = m_frameId.load(std::memory_order_acquire);
+            savedRunStartTime = m_runStartTime;
+            savedRunAllSuccess = m_runAllSuccess;
+            savedRunFirstError = m_runFirstError;
+            savedInvalidated = m_invalidatedInStep;
+            for (auto it = m_moduleMap.constBegin(); it != m_moduleMap.constEnd(); ++it) {
+                savedExistingNames.insert(it.key());
+            }
+            savedControlEdges = m_controlEdges;
+            savedDataEdges = m_connections;
+            savedControlQueue = m_controlQueue;
+            savedControlActivated = m_controlActivated;
+            savedControlProcessed = m_controlProcessed;
+            savedLoopIndices = m_loopIndices;
+            savedActiveLoops = m_activeLoops;
+            savedNodeOutputs = m_nodeOutputs;
+            savedRunPortOutputs = m_runPortOutputs;
+            savedRunObservation = m_runObservation;
+            {
+                QMutexLocker outputLocker(&m_outputMutex);
+                savedOutputMap = m_outputMap;
+            }
+            {
+                QMutexLocker lastLocker(&m_lastOutputMutex);
+                savedModuleOutputs = m_moduleOutputs;
+                savedLastOutput = m_lastOutput;
+                savedLastOutputModuleName = m_lastOutputModuleName;
+            }
+            {
+                QMutexLocker frameLocker(&m_displayFrameMutex);
+                savedLatestDisplayFrames = m_latestDisplayFrames;
+                savedLatestDisplayMedia = m_latestDisplayMedia;
+                savedLatestRunSnapshot = m_latestRunSnapshot;
+            }
+        }
+    }
+
     clearModulesLocked();
     for (int i = 0; i < modules.size(); ++i) {
         ModuleBase* module = modules[i];
@@ -191,6 +266,192 @@ bool RunEngine::synchronizeProjectModules(Project* project, const QList<ModuleBa
         clearModulesLocked();
         releaseMaintenance();
         return false;
+    }
+    if (sameProjectMidStep) {
+        QMutexLocker lifecycleLocker(&m_lifecycleMutex);
+        QReadLocker moduleLocker(&m_moduleLock);
+        QMutexLocker observationLocker(&m_runObservationMutex);
+        m_runId = savedRunId;
+        m_frameId.store(savedFrameId, std::memory_order_release);
+        m_runStartTime = savedRunStartTime;
+        m_runAllSuccess = savedRunAllSuccess;
+        m_runFirstError = savedRunFirstError;
+        m_runObservation = savedRunObservation;
+        {
+            QMutexLocker outputLocker(&m_outputMutex);
+            for (auto it = savedOutputMap.constBegin(); it != savedOutputMap.constEnd(); ++it) {
+                if (m_moduleMap.contains(it.key()) && !savedInvalidated.contains(it.key())) {
+                    m_outputMap.insert(it.key(), it.value());
+                }
+            }
+        }
+        {
+            QMutexLocker lastLocker(&m_lastOutputMutex);
+            for (auto it = savedModuleOutputs.constBegin(); it != savedModuleOutputs.constEnd(); ++it) {
+                if (m_moduleMap.contains(it.key()) && !savedInvalidated.contains(it.key())) {
+                    m_moduleOutputs.insert(it.key(), it.value());
+                }
+            }
+            if (!savedLastOutputModuleName.isEmpty() && m_moduleMap.contains(savedLastOutputModuleName) &&
+                !savedInvalidated.contains(savedLastOutputModuleName)) {
+                m_lastOutput = savedLastOutput;
+                m_lastOutputModuleName = savedLastOutputModuleName;
+            }
+        }
+        for (auto it = savedNodeOutputs.constBegin(); it != savedNodeOutputs.constEnd(); ++it) {
+            if (m_moduleMap.contains(it.key()) && !savedInvalidated.contains(it.key())) {
+                m_nodeOutputs.insert(it.key(), it.value());
+            }
+        }
+        for (auto it = savedRunPortOutputs.constBegin(); it != savedRunPortOutputs.constEnd(); ++it) {
+            if (m_moduleMap.contains(it.key()) && !savedInvalidated.contains(it.key())) {
+                m_runPortOutputs.insert(it.key(), it.value());
+            }
+        }
+        {
+            QMutexLocker frameLocker(&m_displayFrameMutex);
+            // 来源模块已删除或单步期间失效的帧不得回填（旧图不得配新叠加）；
+            // m_latestDisplayFrames 的 key 是 viewportId，按帧内 moduleId 过滤。
+            const auto frameSourceKeepable = [this, &savedInvalidated](const QString& srcId) {
+                return srcId.isEmpty() || (m_moduleMap.contains(srcId) && !savedInvalidated.contains(srcId));
+            };
+            for (auto it = savedLatestDisplayFrames.constBegin(); it != savedLatestDisplayFrames.constEnd(); ++it) {
+                if (frameSourceKeepable(it.value().moduleId))
+                    m_latestDisplayFrames.insert(it.key(), it.value());
+            }
+            // 运行快照同理：移除已删除/失效模块的场景与测量记录，保留未失效节点的耗时与状态。
+            RunSnapshot filteredSnapshot = savedLatestRunSnapshot;
+            QList<SceneItem> keptScenes;
+            keptScenes.reserve(savedLatestRunSnapshot.sceneItems.size());
+            for (const SceneItem& item : savedLatestRunSnapshot.sceneItems) {
+                if (frameSourceKeepable(item.moduleId))
+                    keptScenes.append(item);
+            }
+            filteredSnapshot.sceneItems = keptScenes;
+            QList<MeasurementItem> keptMeasurements;
+            keptMeasurements.reserve(savedLatestRunSnapshot.measurements.size());
+            for (const MeasurementItem& item : savedLatestRunSnapshot.measurements) {
+                if (frameSourceKeepable(item.moduleId))
+                    keptMeasurements.append(item);
+            }
+            filteredSnapshot.measurements = keptMeasurements;
+            QMap<QString, CoordinateFrame> keptFrames;
+            for (auto it = savedLatestRunSnapshot.frameTree.constBegin();
+                 it != savedLatestRunSnapshot.frameTree.constEnd(); ++it) {
+                if (frameSourceKeepable(it.key()))
+                    keptFrames.insert(it.key(), it.value());
+            }
+            filteredSnapshot.frameTree = keptFrames;
+            m_latestRunSnapshot = filteredSnapshot;
+            for (auto it = savedLatestDisplayMedia.constBegin(); it != savedLatestDisplayMedia.constEnd(); ++it) {
+                const QString ownerId = it.key().section(QStringLiteral("::"), 0, 0);
+                if (m_moduleMap.contains(ownerId) && !savedInvalidated.contains(ownerId)) {
+                    m_latestDisplayMedia.insert(it.key(), it.value());
+                }
+            }
+        }
+        for (const QString& invId : savedInvalidated) {
+            if (m_moduleMap.contains(invId)) {
+                m_invalidatedInStep.insert(invId);
+            }
+        }
+        if (m_controlEdges.isEmpty()) {
+            // 若在原单步游标之前插入了新节点或失效节点，只回退到最早受影响节点；
+            // 否则（如在下游追加新节点）保持原单步游标不变，直接继续单步。
+            QString resumedCursor;
+            int resumedIdx = -1;
+            for (int idx = 0; idx < m_executionOrder.size(); ++idx) {
+                const QString& candidate = m_executionOrder.at(idx);
+                if (candidate == savedStepModule || savedInvalidated.contains(candidate) ||
+                    !savedExistingNames.contains(candidate)) {
+                    resumedCursor = candidate;
+                    resumedIdx = idx;
+                    break;
+                }
+            }
+            if (!resumedCursor.isEmpty()) {
+                m_stepCurrentModuleName = resumedCursor;
+                if (resumedCursor == savedStepModule) {
+                    // 旧模块有任何一个从新执行顺序中消失（上游被删/改名）：保存的流水线数据
+                    // 来源已不可信，从新直接上游的输出重取（无上游则置空）；否则照旧复用。
+                    bool upstreamDeleted = false;
+                    for (const QString& oldName : savedExistingNames) {
+                        if (!m_executionOrder.contains(oldName)) {
+                            upstreamDeleted = true;
+                            break;
+                        }
+                    }
+                    if (upstreamDeleted && resumedIdx > 0) {
+                        QMutexLocker lastLocker(&m_lastOutputMutex);
+                        m_stepPipelineData = m_moduleOutputs.value(m_executionOrder.at(resumedIdx - 1));
+                    } else if (upstreamDeleted) {
+                        m_stepPipelineData = ImageData();
+                    } else {
+                        m_stepPipelineData = savedStepPipelineData;
+                    }
+                } else if (resumedIdx > 0) {
+                    QMutexLocker lastLocker(&m_lastOutputMutex);
+                    m_stepPipelineData = m_moduleOutputs.value(m_executionOrder.at(resumedIdx - 1));
+                } else {
+                    // 流程最前端插入新节点（resumedIdx==0 且非原游标）：旧流水线数据失效，清空。
+                    m_stepPipelineData = ImageData();
+                }
+            }
+        } else {
+            const auto sameConnList = [](const QList<ModuleConnection>& a, const QList<ModuleConnection>& b) {
+                if (a.size() != b.size())
+                    return false;
+                for (int k = 0; k < a.size(); ++k) {
+                    if (a[k].fromModuleId != b[k].fromModuleId || a[k].fromPort != b[k].fromPort ||
+                        a[k].toModuleId != b[k].toModuleId || a[k].toPort != b[k].toPort ||
+                        a[k].edgeType != b[k].edgeType) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+            bool processedClean = true;
+            for (const QString& procId : savedControlProcessed) {
+                if (savedInvalidated.contains(procId)) {
+                    processedClean = false;
+                    break;
+                }
+            }
+            // 数据边集合一致性：涉及已处理节点的新旧连接集合不一致（增/删/改）时，
+            // 旧控制决策可能失效 → 走重算而非保留旧控制态。
+            if (processedClean && !savedControlProcessed.isEmpty()) {
+                const auto edgeKey = [](const ModuleConnection& c) {
+                    return QString("%1\x1f%2\x1f%3\x1f%4\x1f%5")
+                        .arg(c.fromModuleId, c.fromPort, c.toModuleId, c.toPort, c.edgeType);
+                };
+                const auto touchesProcessed = [&savedControlProcessed](const ModuleConnection& c) {
+                    return savedControlProcessed.contains(c.fromModuleId) ||
+                           savedControlProcessed.contains(c.toModuleId);
+                };
+                QSet<QString> oldKeys;
+                for (const ModuleConnection& c : savedDataEdges) {
+                    if (touchesProcessed(c))
+                        oldKeys.insert(edgeKey(c));
+                }
+                QSet<QString> newKeys;
+                for (const ModuleConnection& c : m_connections) {
+                    if (touchesProcessed(c))
+                        newKeys.insert(edgeKey(c));
+                }
+                if (oldKeys != newKeys)
+                    processedClean = false;
+            }
+            if (processedClean && sameConnList(m_controlEdges, savedControlEdges) &&
+                m_moduleMap.contains(savedStepModule)) {
+                m_controlQueue = savedControlQueue;
+                m_controlActivated = savedControlActivated;
+                m_controlProcessed = savedControlProcessed;
+                m_loopIndices = savedLoopIndices;
+                m_activeLoops = savedActiveLoops;
+                m_stepCurrentModuleName = savedStepModule;
+                m_stepPipelineData = savedStepPipelineData;
+            }
+        }
     }
     {
         QMutexLocker observationLocker(&m_runObservationMutex);
@@ -266,6 +527,154 @@ DisplayFrame RunEngine::latestDisplayFrame(const QString& viewportId) const {
 void RunEngine::clearLatestDisplayFrames() {
     QMutexLocker locker(&m_displayFrameMutex);
     m_latestDisplayFrames.clear();
+    // 多视口绑定路由（Phase 1）：媒体表与帧槽位同生命周期——新 job/清帧即失效，
+    // UI 不会再把旧轮媒体当作当前轮内容渲染。
+    m_latestDisplayMedia.clear();
+    m_latestRunSnapshot = RunSnapshot{};
+}
+
+QMap<QString, DisplayMediaEntry> RunEngine::latestDisplayMedia() const {
+    QMutexLocker locker(&m_displayFrameMutex);
+    return m_latestDisplayMedia;
+}
+
+QString RunEngine::displayMediaKey(const QString& moduleId, const QString& regionId) {
+    if (moduleId.isEmpty()) {
+        return QString();
+    }
+    return regionId.isEmpty() ? moduleId : moduleId + QStringLiteral("::") + regionId;
+}
+
+void RunEngine::storeDisplayMediaEntry(const QString& key, const DisplayMediaEntry& entry) {
+    if (key.isEmpty()) {
+        return;
+    }
+    QMutexLocker locker(&m_displayFrameMutex);
+    m_latestDisplayMedia.insert(key, entry);
+}
+
+void RunEngine::recordDisplayMedia(const QString& moduleName, const ImageData& output, const PortValueMap& portOutputs,
+                                   quint64 frameId, const QString& runId) {
+    // 与显示帧同门控：窗口不可见/无显示消费者时不做任何媒体记录（零额外开销）。
+    if (!m_displayCaptureEnabled.load(std::memory_order_acquire) || moduleName.isEmpty()) {
+        return;
+    }
+    const quint64 jobId = m_displayJobId.load(std::memory_order_acquire);
+    const auto stampAndStore = [this, &jobId, &runId, frameId](const QString& key, const ImageData& media) {
+        if (key.isEmpty() || !media.isValid()) {
+            return;
+        }
+        DisplayMediaEntry entry;
+        entry.media = media; // 引用计数共享缓冲拷贝：模块输出后缓冲不再被原地修改
+        entry.coordinateProvenance = media.coordinateProvenance();
+        entry.jobId = jobId;
+        entry.runId = runId;
+        entry.frameId = frameId;
+        storeDisplayMediaEntry(key, entry);
+    };
+    // 主输出：仅有有效图像时记录（纯点云/元数据模块由轮末快照的 moduleDataSnapshot 承载）。
+    stampAndStore(displayMediaKey(moduleName), output);
+    // 多区域模块（CropImage 等）的 region:* 端口输出：按 "moduleId::regionId" 分键记录。
+    for (auto it = portOutputs.constBegin(); it != portOutputs.constEnd(); ++it) {
+        if (!it.key().startsWith(QStringLiteral("region:"))) {
+            continue;
+        }
+        const QString regionId = it.key().section(QLatin1Char(':'), 1);
+        if (regionId.isEmpty()) {
+            continue;
+        }
+        stampAndStore(displayMediaKey(moduleName, regionId), it.value().value<ImageData>());
+    }
+}
+
+RunSnapshot RunEngine::latestRunSnapshot() const {
+    QMutexLocker locker(&m_displayFrameMutex);
+    return m_latestRunSnapshot;
+}
+
+RunSnapshot RunEngine::buildRunSnapshot(const QString& runId) const {
+    struct ModuleDescriptor {
+        QString instanceId;
+        QString displayName;
+        QString pluginId;
+        QList<PortSpec> outputPorts;
+    };
+
+    QList<ModuleDescriptor> descriptors;
+    QSet<QString> seenModules;
+    {
+        QReadLocker locker(&m_moduleLock);
+        const auto appendModule = [&](ModuleBase* module) {
+            if (!module) {
+                return;
+            }
+            const QString id = runtimeModuleName(module);
+            if (id.isEmpty() || seenModules.contains(id)) {
+                return;
+            }
+            seenModules.insert(id);
+            ModuleDescriptor desc;
+            desc.instanceId = id;
+            desc.displayName = module->name().isEmpty() ? id : module->name();
+            desc.pluginId = module->moduleId();
+            desc.outputPorts = module->outputPorts();
+            descriptors.append(std::move(desc));
+        };
+
+        for (const QString& orderedId : m_executionOrder) {
+            appendModule(m_moduleMap.value(orderedId, nullptr));
+        }
+        for (ModuleBase* module : m_modules) {
+            appendModule(module);
+        }
+    }
+
+    QMap<QString, ImageData> outputsCopy;
+    {
+        QMutexLocker locker(&m_lastOutputMutex);
+        outputsCopy = m_moduleOutputs;
+    }
+
+    QList<RunSnapshotBuilder::ModuleSnapshotInput> inputs;
+    inputs.reserve(descriptors.size() + outputsCopy.size());
+    for (const ModuleDescriptor& desc : descriptors) {
+        RunSnapshotBuilder::ModuleSnapshotInput item;
+        item.instanceId = desc.instanceId;
+        item.displayName = desc.displayName;
+        item.pluginId = desc.pluginId;
+        item.outputPorts = desc.outputPorts;
+        if (!desc.pluginId.isEmpty()) {
+            const PluginInfo info = PluginManager::instance().pluginInfo(desc.pluginId);
+            item.uiResultsMeta = info.ui.value(QStringLiteral("results")).toObject();
+        }
+        if (outputsCopy.contains(desc.instanceId)) {
+            const ImageData& out = outputsCopy.value(desc.instanceId);
+            item.data = out.allData();
+            item.provenance = out.coordinateProvenance();
+            if (out.isValid()) {
+                item.localSize = QSize(out.width(), out.height());
+            }
+        }
+        inputs.append(std::move(item));
+    }
+
+    for (auto it = outputsCopy.constBegin(); it != outputsCopy.constEnd(); ++it) {
+        if (seenModules.contains(it.key())) {
+            continue;
+        }
+        RunSnapshotBuilder::ModuleSnapshotInput item;
+        item.instanceId = it.key();
+        item.displayName = it.key();
+        item.data = it.value().allData();
+        item.provenance = it.value().coordinateProvenance();
+        if (it.value().isValid()) {
+            item.localSize = QSize(it.value().width(), it.value().height());
+        }
+        inputs.append(std::move(item));
+    }
+
+    const quint64 jobId = m_displayJobId.load(std::memory_order_acquire);
+    return RunSnapshotBuilder::build(m_flowId, jobId, runId, inputs);
 }
 
 QMap<QString, QVariantMap> RunEngine::displayModuleDataSnapshot() const {
@@ -282,7 +691,7 @@ QMap<QString, QVariantMap> RunEngine::displayModuleDataSnapshot() const {
 }
 
 void RunEngine::publishDisplayFrame(const QString& moduleId, const ImageData& image, quint64 frameId,
-                                    const QString& runId, int delayMs) {
+                                    const QString& runId, int delayMs, const QString& preferredViewport) {
     if (!m_displayCaptureEnabled.load(std::memory_order_acquire)) {
         return;
     }
@@ -294,11 +703,15 @@ void RunEngine::publishDisplayFrame(const QString& moduleId, const ImageData& im
     frameImage.detach();
 
     DisplayFrame frame;
+    frame.flowId = m_flowId;
     frame.jobId = m_displayJobId.load(std::memory_order_acquire);
     frame.runId = runId; // T2.9：用调用线程快照，不再读 m_runId
     frame.frameId = frameId;
     frame.moduleId = moduleId;
-    frame.viewportId = QStringLiteral("main"); // 本轮仅覆盖主视口（viewportId 作为键保留）
+    // 多视口路由（Phase 1）：展示型模块显式指定 preferredViewport() 时按其投递
+    // （合并器已支持按 (flowId, viewportId) 分槽节流）；否则沿用 "main" 主显示流槽位。
+    const QString targetViewport = preferredViewport.trimmed();
+    frame.viewportId = targetViewport.isEmpty() ? QStringLiteral("main") : targetViewport;
     frame.image = frameImage;
     frame.delayMs = qMax(0, delayMs);
     frame.coordinateProvenance = image.coordinateProvenance();
@@ -315,10 +728,12 @@ std::optional<DisplayFrame> RunEngine::snapshotFinalDisplayFrame(const QString& 
     }
 
     DisplayFrame frame;
+    frame.flowId = m_flowId;
     frame.jobId = m_displayJobId.load(std::memory_order_acquire);
     frame.runId = runId;
     frame.viewportId = QStringLiteral("main");
     frame.moduleDataSnapshot = displayModuleDataSnapshot();
+    frame.runSnapshot = buildRunSnapshot(runId);
     {
         QMutexLocker locker(&m_displayFrameMutex);
         const auto it = m_latestDisplayFrames.constFind(frame.viewportId);
@@ -349,6 +764,7 @@ void RunEngine::publishFinalDisplayFrame(std::optional<DisplayFrame> frame) {
         }
         QMutexLocker frameLocker(&m_displayFrameMutex);
         m_latestDisplayFrames.insert(frame->viewportId, *frame);
+        m_latestRunSnapshot = frame->runSnapshot;
     }
     // 即使本轮没有 2D 图像，也发布带身份的快照帧：UI 据此只更新/清除叠加，不改变画面。
     emit displayFrameReady(frame->viewportId, frame->jobId, frame->runId);
@@ -502,7 +918,10 @@ bool RunEngine::buildExecutionOrder(const Project* project, QString& error) {
     m_reentrantModules.clear();
     m_loopRegions.clear();
     m_connections = project ? project->connections() : QList<ModuleConnection>{};
-    if (!project || project->connections().isEmpty()) {
+    const QList<ModuleConnection> flowConns = (project && project->flows().size() > 1)
+                                                  ? project->connectionsInFlow(m_flowId)
+                                                  : (project ? project->connections() : QList<ModuleConnection>{});
+    if (!project || flowConns.isEmpty()) {
         return true;
     }
 
@@ -523,7 +942,7 @@ bool RunEngine::buildExecutionOrder(const Project* project, QString& error) {
     const FlowGraphCatalog catalog{catalogModules};
 
     QString normalizeError;
-    m_connections = FlowGraphAnalyzer::normalizeConnections(catalog, project->connections(), &normalizeError);
+    m_connections = FlowGraphAnalyzer::normalizeConnections(catalog, flowConns, &normalizeError);
     if (!normalizeError.isEmpty()) {
         error = normalizeError;
         return false;
@@ -650,6 +1069,21 @@ QVariantMap RunEngine::loopMetadataForTest() const {
     metadata.insert(QStringLiteral("reentrantModules"), reentrant);
     metadata.insert(QStringLiteral("loopRegions"), regions);
     return metadata;
+}
+
+ImageData RunEngine::stepPipelineDataForTest() const {
+    QMutexLocker locker(&m_lifecycleMutex);
+    return m_stepPipelineData;
+}
+
+QString RunEngine::stepCurrentModuleNameForTest() const {
+    QMutexLocker locker(&m_lifecycleMutex);
+    return m_stepCurrentModuleName;
+}
+
+QSet<QString> RunEngine::invalidatedInStepForTest() const {
+    QMutexLocker locker(&m_lifecycleMutex);
+    return m_invalidatedInStep;
 }
 #endif
 

@@ -19,6 +19,10 @@
 #include <QSet>
 #include <QWidget>
 
+class QToolButton;
+class QResizeEvent;
+class QWheelEvent;
+
 namespace DeepLux {
 
 class FlowNodeItem;
@@ -76,10 +80,18 @@ public:
     QStringList nodeIds() const;
     FlowNodeItem* nodeItem(const QString& nodeId) const;
     QList<FlowNodeItem*> getOrderedModules() const;
+    void refreshNodePorts(const QString& nodeId, const QList<PortSpec>& inputs, const QList<PortSpec>& outputs);
 
     // 按 ID 选择节点（程序化调用）
     void selectNode(const QString& nodeId);
     void setNodeExecutionState(const QString& nodeId, const QString& status, const QString& timeText);
+    void fitCanvasToView();
+    void setCanvasExpanded(bool expanded);
+    bool isCanvasExpanded() const {
+        return m_canvasExpanded;
+    }
+    // 弹出独立窗口（Phase 4）：浮动工具条按钮文案随状态切换（独立窗口 ⇄ 归位）。
+    void setPopOutActive(bool active);
 
     // 端口兼容性检查
     static bool portsCompatible(const PortSpec& fromPort, const PortSpec& toPort);
@@ -102,12 +114,17 @@ signals:
                           bool crossedDragThreshold, bool canceled);
     void editRejected(const QString& reason);
     void pluginDropRequested(const QString& pluginId, const QPointF& scenePosition);
+    void expandToggled(bool expanded);
+    // 点击「独立窗口/归位」按钮：MainWindow 负责 reparent 到 DetachableHostWindow 或归位。
+    void popOutClicked();
 
 protected:
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dragMoveEvent(QDragMoveEvent* event) override;
     void dropEvent(QDropEvent* event) override;
     void drawBackground(QPainter* painter, const QRectF& rect) override;
+    void resizeEvent(QResizeEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
     // 连线选中后按 Delete/Backspace 删除；右键连线弹删除菜单。
     void keyPressEvent(QKeyEvent* event) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
@@ -116,6 +133,7 @@ private:
     friend class FlowNodeItem;
     void removeConnectionsForNode(const QString& nodeId);
     bool hasMoveFinishedHandler() const;
+    void repositionOverlayToolbar();
 
 public:
     /// 连接键规则（B5.1 提升为 public static）：与 FlowGraphAnalyzer / RunEngine
@@ -144,6 +162,12 @@ public:
     bool m_applyingLayout = false;           // 程序化布局期间抑制拖动写回
     QGraphicsPathItem* m_dragLine = nullptr; // P1-fix: 场景级临时拖线
     QSet<QString> m_loopBackEdgeKeys;        // B5.1：当前计划的回边规范键，供新增连线复用
+    QWidget* m_overlayToolbar = nullptr;
+    QToolButton* m_fitViewBtn = nullptr;
+    QToolButton* m_expandBtn = nullptr;
+    QToolButton* m_popOutBtn = nullptr;
+    bool m_canvasExpanded = false;
+    bool m_isDarkTheme = false;
 };
 
 /**

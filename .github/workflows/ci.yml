@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+# Phase 1：连续 push 同一 PR 时自动取消过时的旧 run；main push 永不取消
+# （cancel-in-progress 仅在 pull_request 事件为 true）。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   docs-status:
     runs-on: ubuntu-22.04
@@ -27,6 +33,39 @@ jobs:
             python3 scripts/check_docs_status.py --base "$BASE_SHA"
           else
             python3 scripts/check_docs_status.py
+          fi
+
+  # Phase 1：轻量 changes 探测——纯文档 PR（仅 docs/** 与 *.md）跳过 6 个重型 C++
+  # 构建/测试 job；main push 与非文档改动恒跑全量。docs-status / plugin-affinity-lint /
+  # format-gate 为轻量 job 不受门控（docs PR 仍需状态页门禁；format-gate 自带空变更放行）。
+  detect-changes:
+    runs-on: ubuntu-22.04
+    outputs:
+      heavy: ${{ steps.filter.outputs.heavy }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Detect non-docs changes
+        id: filter
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "heavy=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          BASE="${{ github.event.pull_request.base.sha }}"
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            BASE="$(git rev-list --max-parents=0 HEAD)"
+          fi
+          # 仅放行 docs/** 与仓库根目录 *.md：任意子目录 .md 可能是内嵌编译资源
+          # （如 src/core/agent/knowledge/DEEPLUX.md 进 Qt .qrc 并被测试断言），绝不短路。
+          NON_DOCS=$(git diff --name-only "$BASE" HEAD | grep -vE '^(docs/|[^/]+\.md$)' || true)
+          if [ -z "$NON_DOCS" ]; then
+            echo "No non-docs files changed; heavy C++ jobs skipped."
+            echo "heavy=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "heavy=true" >> "$GITHUB_OUTPUT"
           fi
 
   plugin-affinity-lint:
@@ -55,6 +94,8 @@ jobs:
         run: python3 scripts/check_plugin_affinity.py
 
   ubuntu-qt5:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.heavy == 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -64,12 +105,23 @@ jobs:
       - name: Install Qt5 dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y qtbase5-dev qt5-qmake qttools5-dev \
+          # fonts-noto-cjk：ThemeManager sansFamily() 栈的 CJK 字体须在 CI 可解析，否则
+          # 布局/像素级断言（inspector 回行/elide/inkDiff）因字体回退差异与本地分歧。
+          sudo apt-get install -y qtbase5-dev qt5-qmake qttools5-dev fonts-noto-cjk \
             libqt5serialport5-dev libeigen3-dev libopencv-dev \
-            libssl-dev pkg-config cmake build-essential
+            libssl-dev pkg-config cmake build-essential ninja-build ccache
+
+      # Phase 1：按 job+编译器/Qt 版本分 key 的编译缓存（跨 run 复用 TU 对象）
+      - name: Set up ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ci-ubuntu-qt5-gcc
 
       - name: Configure
-        run: cmake -S . -B build -DBUILD_TESTS=ON -DDEEPLUX_NATIVE_SAM=OFF -DENABLE_HYMSON3D=OFF
+        run: >-
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DBUILD_TESTS=ON -DDEEPLUX_NATIVE_SAM=OFF -DENABLE_HYMSON3D=OFF
 
       - name: Build
         run: cmake --build build -j$(nproc)
@@ -87,11 +139,21 @@ jobs:
         run: python3 scripts/verify_ci_plugin_sync.py --build-dir build --plugin FitCirclePlugin
 
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        # Phase 1：并行 CTest（RUN_SERIAL 用例仍由 ctest 串行保护；Phase 2 进一步
+        # 以 RESOURCE_LOCK 细化隔离域）
+        run: ctest --test-dir build --output-on-failure -j$(nproc)
 
       - name: Check skipped tests
         if: always() && hashFiles('build/Testing/Temporary/LastTest.log') != ''
         run: python3 scripts/check_ctest_skips.py build/Testing/Temporary/LastTest.log
+
+      - name: Upload qt5 CTest diagnostics
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-qt5-ctest-diagnostics
+          path: build/Testing/Temporary/LastTest.log
 
   # 阶5: 格式门禁只检查 PR/提交变更的 C++ 文件（受控列表），避免整仓大规模改动。
   # 本轮修改文件已全部格式化，故对变更文件的检查可通过；不静默（set -e）。
@@ -124,6 +186,8 @@ jobs:
 
   # 步6: Windows 编译门禁（含 ConPTY/串口依赖）
   windows-msvc:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.heavy == 'true'
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -138,6 +202,32 @@ jobs:
           version: 6.8.3
           arch: win64_msvc2022_64
           modules: qtserialport
+      # Phase 1：vcpkg 二进制缓存（installed 树 + downloads 归档），避免每次 run 重编
+      # OpenCV4/eigen3。注：与 windows-msvc-ctest 共用同一 key 前缀，两 job 互相复用。
+      # 不合并双 job 的原因：test_ci_plugin_isolation.py 强制 sync job 集合不变，且
+      # --check-release-no-test-hooks 对 BUILD_TESTS=ON 的测试可执行文件会误报。
+      # 版本因子：C:/vcpkg 基线提交哈希拼入 key——windows-2022 镜像升级 vcpkg 端口版本后
+      # 不再复用旧 installed 树（避免与新 portfile 冲突）；无 .git 时退回静态前缀。
+      - name: Compute vcpkg baseline fingerprint
+        id: vcpkg-fingerprint
+        shell: pwsh
+        run: |
+          $base = 'noversion'
+          if (Test-Path 'C:/vcpkg/.git/HEAD') { $base = (git -C C:/vcpkg rev-parse HEAD) }
+          $sha = [BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($base))).Replace('-','').Substring(0,12).ToLower()
+          "key=vcpkg-windows-x64-eigen3-opencv4-$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Cache vcpkg downloads
+        uses: actions/cache@v4
+        with:
+          path: C:/vcpkg/downloads
+          key: vcpkg-downloads-${{ steps.vcpkg-fingerprint.outputs.key }}
+          restore-keys: |
+            vcpkg-downloads-
+      - name: Cache vcpkg installed tree
+        uses: actions/cache@v4
+        with:
+          path: C:/vcpkg/installed
+          key: ${{ steps.vcpkg-fingerprint.outputs.key }}
       - name: Install vcpkg deps
         run: vcpkg install eigen3 opencv4 --triplet x64-windows
       - name: Configure
@@ -158,6 +248,8 @@ jobs:
   windows-msvc-ctest:
     # Collect hosted Windows results first; promote to blocking after a stable green run.
     continue-on-error: true
+    needs: detect-changes
+    if: needs.detect-changes.outputs.heavy == 'true'
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -172,6 +264,29 @@ jobs:
           version: 6.8.3
           arch: win64_msvc2022_64
           modules: qtserialport
+      # Phase 1：与 windows-msvc 共用 vcpkg 缓存（同 key 前缀）
+      # 版本因子：C:/vcpkg 基线提交哈希拼入 key——windows-2022 镜像升级 vcpkg 端口版本后
+      # 不再复用旧 installed 树（避免与新 portfile 冲突）；无 .git 时退回静态前缀。
+      - name: Compute vcpkg baseline fingerprint
+        id: vcpkg-fingerprint
+        shell: pwsh
+        run: |
+          $base = 'noversion'
+          if (Test-Path 'C:/vcpkg/.git/HEAD') { $base = (git -C C:/vcpkg rev-parse HEAD) }
+          $sha = [BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($base))).Replace('-','').Substring(0,12).ToLower()
+          "key=vcpkg-windows-x64-eigen3-opencv4-$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Cache vcpkg downloads
+        uses: actions/cache@v4
+        with:
+          path: C:/vcpkg/downloads
+          key: vcpkg-downloads-${{ steps.vcpkg-fingerprint.outputs.key }}
+          restore-keys: |
+            vcpkg-downloads-
+      - name: Cache vcpkg installed tree
+        uses: actions/cache@v4
+        with:
+          path: C:/vcpkg/installed
+          key: ${{ steps.vcpkg-fingerprint.outputs.key }}
       - name: Install vcpkg deps
         run: vcpkg install eigen3 opencv4 --triplet x64-windows
       - name: Add vcpkg runtime DLLs to PATH
@@ -192,7 +307,8 @@ jobs:
         continue-on-error: true
         env:
           QT_QPA_PLATFORM: offscreen
-        run: ctest --test-dir build -C Release --output-on-failure
+        # Phase 1：并行 CTest（Windows runner 4 核，-j4 打满；RUN_SERIAL 仍受保护）
+        run: ctest --test-dir build -C Release --output-on-failure -j4
       - name: Check skipped tests
         if: always() && hashFiles('build/Testing/Temporary/LastTest.log') != ''
         run: python scripts/check_ctest_skips.py build/Testing/Temporary/LastTest.log
@@ -233,6 +349,8 @@ jobs:
           if-no-files-found: warn
 
   linux-asan-ubsan:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.heavy == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -241,18 +359,27 @@ jobs:
       - name: Install Qt5 and build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y qtbase5-dev qt5-qmake qttools5-dev libqt5serialport5-dev \
-            libeigen3-dev libopencv-dev libssl-dev pkg-config cmake build-essential xvfb
+          sudo apt-get install -y qtbase5-dev qt5-qmake qttools5-dev libqt5serialport5-dev fonts-noto-cjk \
+            libeigen3-dev libopencv-dev libssl-dev pkg-config cmake build-essential xvfb \
+            ninja-build ccache
+      - name: Set up ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ci-linux-asan-gcc
       - name: Configure with ASan and UBSan
         run: >-
-          cmake -S . -B build -DBUILD_TESTS=ON -DDEEPLUX_NATIVE_SAM=OFF -DENABLE_HYMSON3D=OFF
+          cmake -S . -B build -G Ninja
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DBUILD_TESTS=ON -DDEEPLUX_NATIVE_SAM=OFF -DENABLE_HYMSON3D=OFF
           -DUSE_QT6=OFF
           -DDEEPLUX_TEST_QPA_PLATFORM=xcb
           -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
           -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
           -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined"
       - name: Build
-        run: cmake --build build -j2
+        # Phase 1：-j2 → -j3（runner 4 核；ASan 内存压力大，暂不取满 -j$(nproc)，
+        # 出现 OOM 再降 -j2——计划允许的保守回退档）
+        run: cmake --build build -j3
       - name: Isolate plugin data directory
         run: python3 scripts/configure_ci_plugin_isolation.py --name asan
       - name: Sync plugins
@@ -282,6 +409,8 @@ jobs:
 
   linux-tsan:
     continue-on-error: true
+    needs: detect-changes
+    if: needs.detect-changes.outputs.heavy == 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -291,18 +420,26 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y qtbase5-dev qt5-qmake qttools5-dev libqt5serialport5-dev \
-            libeigen3-dev libopencv-dev libssl-dev pkg-config cmake build-essential
+            libeigen3-dev libopencv-dev libssl-dev pkg-config cmake build-essential \
+            ninja-build ccache
+      - name: Set up ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ci-linux-tsan-gcc
       - name: Configure with TSan
         id: configure-tsan
         run: >-
-          cmake -S . -B build -DBUILD_TESTS=ON -DDEEPLUX_NATIVE_SAM=OFF -DENABLE_HYMSON3D=OFF
+          cmake -S . -B build -G Ninja
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DBUILD_TESTS=ON -DDEEPLUX_NATIVE_SAM=OFF -DENABLE_HYMSON3D=OFF
           -DCMAKE_BUILD_TYPE=RelWithDebInfo
           -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer"
           -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"
           -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread"
       - name: Build
         id: build-tsan
-        run: cmake --build build -j2
+        # Phase 1：-j2 → -j3（TSan 内存开销大，保守档；与 ASan job 同策略）
+        run: cmake --build build -j3
       - name: Isolate plugin data directory
         run: python3 scripts/configure_ci_plugin_isolation.py --name tsan
       - name: Sync plugins
@@ -357,6 +494,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   ubuntu-qt6:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.heavy == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -366,12 +505,20 @@ jobs:
       - name: Install Qt6 dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y qt6-base-dev qt6-tools-dev \
+          sudo apt-get install -y qt6-base-dev qt6-tools-dev fonts-noto-cjk \
             libqt6serialport6-dev libeigen3-dev libopencv-dev \
-            libssl-dev pkg-config cmake build-essential xvfb
+            libssl-dev pkg-config cmake build-essential xvfb ninja-build ccache
+
+      - name: Set up ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ci-ubuntu-qt6-gcc
 
       - name: Configure
-        run: cmake -S . -B build -DBUILD_TESTS=ON -DDEEPLUX_TEST_QPA_PLATFORM=xcb -DDEEPLUX_NATIVE_SAM=OFF -DENABLE_HYMSON3D=OFF
+        run: >-
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DBUILD_TESTS=ON -DDEEPLUX_TEST_QPA_PLATFORM=xcb -DDEEPLUX_NATIVE_SAM=OFF -DENABLE_HYMSON3D=OFF
 
       - name: Build
         run: cmake --build build -j$(nproc)
@@ -389,8 +536,17 @@ jobs:
         run: python3 scripts/verify_ci_plugin_sync.py --build-dir build --plugin FitCirclePlugin
 
       - name: Test
-        run: xvfb-run -a ctest --test-dir build --output-on-failure
+        # Phase 1：xvfb 下并行 CTest（RUN_SERIAL 保护不变）
+        run: xvfb-run -a ctest --test-dir build --output-on-failure -j$(nproc)
 
       - name: Check skipped tests
         if: always() && hashFiles('build/Testing/Temporary/LastTest.log') != ''
         run: python3 scripts/check_ctest_skips.py build/Testing/Temporary/LastTest.log
+
+      - name: Upload qt6 CTest diagnostics
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-qt6-ctest-diagnostics
+          path: build/Testing/Temporary/LastTest.log

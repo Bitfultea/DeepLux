@@ -16,11 +16,13 @@ Use this page to find the current user, developer, architecture, and acceptance 
 - [Contributing](../CONTRIBUTING.md): local checks and pull-request requirements.
 - [Plugin ABI contract](PLUGIN_ABI.md): compatibility checks and plugin rebuild requirements.
 - [Architecture](architecture.md): module boundaries and runtime responsibilities.
+- [HymsonVision3D integration](hymson3d-integration.md): submodule setup, anti-corruption bridge, and 3D algorithm plugin guide.
 - [Agent capability plan](agent-capability-improvement-plan.md): Agent scope and acceptance matrices.
 - [Reusable engineering skills](skills/README.md): repository workflows and validation practices.
 
 ## Design and Acceptance
 
+- [Unified multi-region & multi-source architecture](design/unified-multi-region-and-multi-source-architecture.md): implemented 4-primitive architecture (Phase 1–3) for multi-region cropping/results/display and multi-source/multi-flow execution.
 - [Background execution acceptance](reports/background-execution-acceptance.md): implementation evidence, deviations, and unverified gates.
 - [Superpowers specifications](superpowers/specs/): reviewed designs.
 - [Superpowers plans](superpowers/plans/): implementation plans and review evidence.

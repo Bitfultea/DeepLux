@@ -16,6 +16,7 @@ set(UI_SOURCES
     views/SplashScreen.cpp
     viewmodels/MainViewModel.cpp
     widgets/HImageWidget.cpp
+    widgets/DetachableHostWindow.cpp
     widgets/FlowCanvas.cpp
     widgets/PropertyPanel.cpp
     widgets/TerminalWidget.cpp
@@ -24,6 +25,7 @@ set(UI_SOURCES
     widgets/AgentActionLogWidget.cpp
     widgets/AnnotationOverlayWidget.cpp
     widgets/AgentChatPanel.cpp
+    widgets/AgentMemoryDialog.cpp
     widgets/AgentMessageBubble.cpp
     widgets/AgentToolPreviewCard.cpp
     widgets/AppIconProvider.cpp
@@ -34,6 +36,7 @@ set(UI_SOURCES
     widgets/ViewportWidget.cpp
     widgets/ModuleInspectorPanel.cpp
     panels/DataSourcePanel.cpp
+    panels/MeasurementResultsPanel.cpp
     bridge/TerminalBridge.cpp
     process/BashProcess.cpp
     display/DisplayManager.cpp
@@ -77,6 +80,7 @@ set(UI_HEADERS
     widgets/PanelCornerOverlay.h
     widgets/AgentActionLogWidget.h
     widgets/AgentChatPanel.h
+    widgets/AgentMemoryDialog.h
     widgets/AgentMessageBubble.h
     widgets/AgentToolPreviewCard.h
     widgets/AppIconProvider.h
@@ -108,6 +112,7 @@ set(UI_HEADERS
     dialogs/PluginTestDialog.h
     dialogs/SamAnnotatorDialog.h
     panels/DataSourcePanel.h
+    panels/MeasurementResultsPanel.h
     views/CameraSetView.h
     views/CommunicationSetView.h
     views/GlobalVarView.h

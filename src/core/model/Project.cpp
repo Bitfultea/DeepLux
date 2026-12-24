@@ -224,6 +224,22 @@ void Project::addModule(const ModuleInstance& module, int index, ModuleOrderChan
     m_modules.insert(index < 0 ? m_modules.size() : qMin(index, m_modules.size()), module);
     if (source == ModuleOrderChangeSource::External)
         ++m_moduleOrderExternalGeneration;
+    if (!m_flows.isEmpty()) {
+        const QString targetFlow = activeFlowId();
+        bool assigned = false;
+        for (ProjectFlow& f : m_flows) {
+            if (f.id == targetFlow) {
+                if (!f.nodeIds.contains(module.id)) {
+                    f.nodeIds.append(module.id);
+                }
+                assigned = true;
+                break;
+            }
+        }
+        if (!assigned && !m_flows.isEmpty() && !m_flows.first().nodeIds.contains(module.id)) {
+            m_flows.first().nodeIds.append(module.id);
+        }
+    }
     if (!m_positionGenerations.contains(module.id))
         m_positionGenerations.insert(module.id, PositionGenerations{});
     ++m_parameterInstanceGenerations[module.id];
@@ -244,6 +260,9 @@ void Project::removeModule(const QString& instanceId, ModuleOrderChangeSource so
             recordParameterChanges(instanceId, parameterKeys, ParameterChangeSource::Unknown);
             ++m_parameterInstanceGenerations[instanceId];
             m_modules.removeAt(i);
+            for (ProjectFlow& f : m_flows) {
+                f.nodeIds.removeAll(instanceId);
+            }
             if (source == ModuleOrderChangeSource::External)
                 ++m_moduleOrderExternalGeneration;
             touch();
@@ -713,7 +732,20 @@ std::optional<DataSource> Project::findDataSource(const QString& id) const {
 
 void Project::setFlows(const QList<ProjectFlow>& flows) {
     m_flows = flows;
+    if (!m_flows.isEmpty()) {
+        bool hasActive = false;
+        for (const ProjectFlow& f : m_flows) {
+            if (f.id == m_activeFlowId) {
+                hasActive = true;
+                break;
+            }
+        }
+        if (!hasActive) {
+            m_activeFlowId = m_flows.first().id;
+        }
+    }
     touch();
+    emit flowsChanged();
 }
 
 ProjectFlow Project::flow(const QString& flowId) const {
@@ -724,6 +756,129 @@ ProjectFlow Project::flow(const QString& flowId) const {
     return ProjectFlow();
 }
 
+void Project::setActiveFlowId(const QString& flowId) {
+    const QString target = flowId.isEmpty() ? QStringLiteral("main") : flowId;
+    if (m_activeFlowId == target) {
+        return;
+    }
+    m_activeFlowId = target;
+    emit activeFlowChanged(m_activeFlowId);
+}
+
+bool Project::addFlow(const QString& id, const QString& name) {
+    const QString trimmedId = id.trimmed();
+    if (trimmedId.isEmpty()) {
+        return false;
+    }
+    if (m_flows.isEmpty()) {
+        ProjectFlow mainFlow;
+        mainFlow.id = QStringLiteral("main");
+        mainFlow.name = QStringLiteral("主流程");
+        for (const ModuleInstance& m : m_modules) {
+            mainFlow.nodeIds.append(m.id);
+        }
+        m_flows.append(mainFlow);
+    }
+    for (const ProjectFlow& existing : m_flows) {
+        if (existing.id == trimmedId) {
+            return false;
+        }
+    }
+    ProjectFlow flow;
+    flow.id = trimmedId;
+    flow.name = name.trimmed().isEmpty() ? trimmedId : name.trimmed();
+    m_flows.append(flow);
+    touch();
+    emit flowsChanged();
+    return true;
+}
+
+bool Project::removeFlow(const QString& id) {
+    if (m_flows.size() <= 1) {
+        return false;
+    }
+    for (int i = 0; i < m_flows.size(); ++i) {
+        if (m_flows[i].id == id) {
+            m_flows.removeAt(i);
+            if (m_activeFlowId == id) {
+                m_activeFlowId = m_flows.first().id;
+                emit activeFlowChanged(m_activeFlowId);
+            }
+            touch();
+            emit flowsChanged();
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Project::assignModuleToFlow(const QString& moduleId, const QString& flowId) {
+    if (!moduleById(moduleId)) {
+        return false;
+    }
+    if (m_flows.isEmpty()) {
+        ProjectFlow mainFlow;
+        mainFlow.id = QStringLiteral("main");
+        mainFlow.name = QStringLiteral("主流程");
+        for (const ModuleInstance& m : m_modules) {
+            mainFlow.nodeIds.append(m.id);
+        }
+        m_flows.append(mainFlow);
+    }
+    int targetIdx = -1;
+    for (int i = 0; i < m_flows.size(); ++i) {
+        if (m_flows[i].id == flowId) {
+            targetIdx = i;
+        }
+        m_flows[i].nodeIds.removeAll(moduleId);
+    }
+    if (targetIdx < 0) {
+        return false;
+    }
+    m_flows[targetIdx].nodeIds.append(moduleId);
+    touch();
+    emit flowsChanged();
+    return true;
+}
+
+QList<ModuleInstance> Project::modulesInFlow(const QString& flowId) const {
+    if (m_flows.isEmpty()) {
+        return (flowId.isEmpty() || flowId == QLatin1String("main")) ? m_modules : QList<ModuleInstance>{};
+    }
+    const ProjectFlow target = flow(flowId);
+    if (target.id.isEmpty()) {
+        return {};
+    }
+    const QSet<QString> ids(target.nodeIds.cbegin(), target.nodeIds.cend());
+    QList<ModuleInstance> filtered;
+    for (const ModuleInstance& inst : m_modules) {
+        if (ids.contains(inst.id)) {
+            filtered.append(inst);
+        }
+    }
+    return filtered;
+}
+
+QList<ModuleConnection> Project::connectionsInFlow(const QString& flowId) const {
+    const QList<ModuleInstance> mods = modulesInFlow(flowId);
+    QSet<QString> ids;
+    for (const ModuleInstance& m : mods) {
+        ids.insert(m.id);
+    }
+    QList<ModuleConnection> filtered;
+    for (const ModuleConnection& c : m_connections) {
+        if (ids.contains(c.fromModuleId) && ids.contains(c.toModuleId)) {
+            filtered.append(c);
+        }
+    }
+    return filtered;
+}
+
+void Project::setTriggerGroups(const QList<TriggerGroupSpec>& groups) {
+    m_triggerGroups = groups;
+    touch();
+}
+
 void Project::setRecipes(const QJsonObject& recipes) {
     m_recipes = recipes;
     touch();
@@ -731,6 +886,19 @@ void Project::setRecipes(const QJsonObject& recipes) {
 
 void Project::setDashboard(const QJsonObject& dashboard) {
     m_dashboard = dashboard;
+    touch();
+}
+
+void Project::setViewportLayout(ViewportLayoutPreset preset) {
+    if (m_viewportLayout == preset) {
+        return;
+    }
+    m_viewportLayout = preset;
+    touch();
+}
+
+void Project::setViewportBindings(const QList<ViewportBinding>& bindings) {
+    m_viewportBindings = bindings;
     touch();
 }
 
@@ -801,6 +969,24 @@ QJsonObject Project::toJson() const {
     // B2：布局初始化标记（旧工程缺省 false）
     json["layoutInitialized"] = m_layoutInitialized;
 
+    if (m_viewportLayout != ViewportLayoutPreset::Single) {
+        json["viewportLayout"] = static_cast<int>(m_viewportLayout);
+    }
+    if (!m_viewportBindings.isEmpty()) {
+        QJsonArray bindingsArray;
+        for (const ViewportBinding& binding : m_viewportBindings) {
+            bindingsArray.append(binding.toJson());
+        }
+        json["viewportBindings"] = bindingsArray;
+    }
+    if (!m_triggerGroups.isEmpty()) {
+        QJsonArray tgArray;
+        for (const TriggerGroupSpec& spec : m_triggerGroups) {
+            tgArray.append(spec.toJson());
+        }
+        json["triggerGroups"] = tgArray;
+    }
+
     return json;
 }
 
@@ -808,6 +994,8 @@ QByteArray Project::executionFingerprint() const {
     QJsonObject configuration = toJson();
     configuration.remove(QStringLiteral("modified"));
     configuration.remove(QStringLiteral("layoutInitialized"));
+    configuration.remove(QStringLiteral("viewportLayout"));
+    configuration.remove(QStringLiteral("viewportBindings"));
     QJsonArray modules = configuration.value(QStringLiteral("modules")).toArray();
     for (int i = 0; i < modules.size(); ++i) {
         QJsonObject module = modules.at(i).toObject();
@@ -878,6 +1066,34 @@ bool Project::fromJson(const QJsonObject& json) {
 
     // B2：旧工程无 layoutInitialized 时默认 false；每次加载生成新会话标识
     m_layoutInitialized = json.value("layoutInitialized").toBool(false);
+    // 旧版 .dproj（viewportLayout 为 1/2/4 或缺失/未知值）零警告向上兼容：缺省 Single。
+    const int rawLayout = json.value(QStringLiteral("viewportLayout")).toInt(1);
+    if (rawLayout == static_cast<int>(ViewportLayoutPreset::Grid4)) {
+        m_viewportLayout = ViewportLayoutPreset::Grid4;
+    } else if (rawLayout == static_cast<int>(ViewportLayoutPreset::Split3)) {
+        m_viewportLayout = ViewportLayoutPreset::Split3;
+    } else if (rawLayout == static_cast<int>(ViewportLayoutPreset::Split2)) {
+        m_viewportLayout = ViewportLayoutPreset::Split2;
+    } else {
+        m_viewportLayout = ViewportLayoutPreset::Single;
+    }
+    m_viewportBindings.clear();
+    for (const QJsonValue& val : json.value(QStringLiteral("viewportBindings")).toArray()) {
+        if (val.isObject()) {
+            m_viewportBindings.append(ViewportBinding::fromJson(val.toObject()));
+        }
+    }
+    m_triggerGroups.clear();
+    for (const QJsonValue& val : json.value(QStringLiteral("triggerGroups")).toArray()) {
+        if (val.isObject()) {
+            m_triggerGroups.append(TriggerGroupSpec::fromJson(val.toObject()));
+        }
+    }
+    if (!m_flows.isEmpty()) {
+        m_activeFlowId = m_flows.first().id;
+    } else {
+        m_activeFlowId = QStringLiteral("main");
+    }
     m_sessionToken = QUuid::createUuid();
 
     m_hasUnsavedChanges = false;

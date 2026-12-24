@@ -59,8 +59,11 @@ public:
     void clearPending();
 
     bool hasPending(const QString& viewportId = QStringLiteral("main")) const;
+    bool hasPending(const QString& flowId, const QString& viewportId) const;
     quint64 pendingFrameId(const QString& viewportId = QStringLiteral("main")) const;
+    quint64 pendingFrameId(const QString& flowId, const QString& viewportId) const;
     QString pendingRunId(const QString& viewportId = QStringLiteral("main")) const;
+    QString pendingRunId(const QString& flowId, const QString& viewportId) const;
     quint64 currentJobId() const {
         return m_jobId;
     }
@@ -74,10 +77,11 @@ private:
         qint64 pendingAtMs = 0;
     };
 
-    Slot& slotFor(const QString& viewportId);
-    const Slot* findSlot(const QString& viewportId) const;
+    static QString slotKey(const QString& flowId, const QString& viewportId);
+    Slot& slotFor(const QString& flowId, const QString& viewportId);
+    const Slot* findSlot(const QString& flowId, const QString& viewportId) const;
     void scheduleSlot(Slot& slot);
-    void renderSlot(const QString& viewportId);
+    void renderSlot(const QString& key);
     bool accepts(const DisplayFrame& frame) const;
 
     RenderCallback m_renderCallback;

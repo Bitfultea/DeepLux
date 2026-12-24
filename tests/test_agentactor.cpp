@@ -2,8 +2,10 @@
 #define DEEPLUX_BUILD_TESTS 1
 #include "core/agent/AgentActor.h"
 #include "core/agent/AgentController.h"
+#include "core/agent/AgentMemoryStore.h"
 #include "core/agent/AgentRunWaiter.h"
 #include "core/agent/AgentToolImage.h"
+#include "core/agent/PointCloudProjection.h"
 #include "core/agent/ToolSchema.h"
 #include "core/base/ModuleBase.h"
 #include "core/common/Logger.h"
@@ -28,6 +30,7 @@
 #include <QJsonDocument>
 #include <QRect>
 #include <QSemaphore>
+#include <QSet>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QThread>
@@ -532,6 +535,8 @@ private slots:
         QVERIFY(PluginManager::instance().loadPlugin(QStringLiteral("Parallel")));
         QVERIFY(PluginManager::instance().loadPlugin(QStringLiteral("SamPredict")));
         QVERIFY(PluginManager::instance().loadPlugin(QStringLiteral("CropImage")));
+        // tune 回滚用例的 elapsed 下界钉子（Delay 节点，见 testTuneWithRollbackQuantitativeExpectation）
+        QVERIFY(PluginManager::instance().loadPlugin(QStringLiteral("延时")));
     }
 
     void cleanupTestCase() {
@@ -1801,8 +1806,8 @@ private slots:
         QVERIFY(defectContent.contains(QStringLiteral("[来源: DEEPLUX.md]")));
         QVERIFY(defectContent.contains(QStringLiteral("[来源: USER_MANUAL.md]")));
         QVERIFY(defectContent.contains(QStringLiteral("[来源: PLUGINS.md]")));
-        QVERIFY(defectContent.contains(QStringLiteral("HymsonVision3D SDK 未启用，缺陷检测不可用")));
-        QVERIFY(defectContent.contains(QStringLiteral("AND FALSE")));
+        QVERIFY(defectContent.contains(QStringLiteral("ENABLE_HYMSON3D=ON")));
+        QVERIFY(!defectContent.contains(QStringLiteral("AND FALSE")));
         QVERIFY(defectContent.contains(QStringLiteral("defect_point_cloud")));
 
         // 用户知识库目录由 DEEPLUX_APP_DATA_DIR 隔离（initTestCase 已设置临时目录）
@@ -4008,7 +4013,11 @@ private slots:
         project->addModule(instance);
 
         RunEngine& engine = RunEngine::instance();
-        QVERIFY(engine.loadProject(project, [](const ModuleInstance&) { return new BlockingAgentModule(); }));
+        // busy 窗口 900ms→10s（CI 实测根因：-j4 满核负载下测试主线程被饿死 ~1s——QTRY/
+        // executeTool 链整体后移，而模块窗口在 worker 线程从 process() 起算，call2 到达时
+        // 窗口已过期 → ENGINE_BUSY 断言拿到空 errorCode）。10s ≫ 主线程饿死量级；
+        // 本地/CI 通过路径 cost = stop() 等模块自然结束 ≈ 窗口时长。
+        QVERIFY(engine.loadProject(project, [](const ModuleInstance&) { return new BlockingAgentModule(10000); }));
         const QList<ModuleBase*> modules = engine.modules();
         QVERIFY(!modules.isEmpty());
         QVERIFY(engine.runOnceAsync());
@@ -5239,6 +5248,382 @@ private slots:
         QVERIFY(!project->moduleById(QStringLiteral("grab"))->params.contains(QStringLiteral("grabTimeout")));
     }
 
+    // Phase 1（量化 expectation）：numericBounds/arraySizeBounds/equals/maxElapsedMs 评估 + 回滚行为
+    void testTuneWithRollbackQuantitativeExpectation() {
+        AgentActor actor;
+        QVERIFY(!actor.executeTool("create_project", QJsonObject{{"name", "tune-quant"}}).contains("error"));
+        QVERIFY(addDemoGrab(actor, QStringLiteral("grab")));
+        const QJsonObject addCrop =
+            actor.executeTool("add_module", QJsonObject{{"plugin", "CropImage"}, {"instanceName", "crop_q"}});
+        const QString cropId = addCrop.value("instanceId").toString();
+        QVERIFY(!cropId.isEmpty());
+        QVERIFY(
+            !actor.executeTool("connect_modules", QJsonObject{{"fromId", "grab"}, {"toId", cropId}}).contains("error"));
+
+        Project* project = ProjectManager::instance().currentProject();
+        QVERIFY(project != nullptr);
+
+        // maxElapsedMs=0 回滚用例要求试跑必然超 0ms：elapsedMs 是整数毫秒（msecsTo 截断），
+        // 快核上亚毫秒运行记 0，0>0 不成立（CI -j4 满核环境实测失败，本地 -j24 争抢下偶然通过）。
+        // 在 crop 之后串入 delayMs=50 的 Delay 节点，钉住耗时下界，令「_elapsed 超预算→回滚」
+        // 断言与环境速度无关；下游直通节点不影响 crop 的输出断言。
+        const QJsonObject addDelay = actor.executeTool(QStringLiteral("add_module"),
+                                                       QJsonObject{{"plugin", "延时"}, {"instanceName", "tune_dly"}});
+        QVERIFY(!addDelay.contains("error"));
+        const QString delayId = addDelay.value(QStringLiteral("instanceId")).toString();
+        QVERIFY(!delayId.isEmpty());
+        QVERIFY(!actor.executeTool("connect_modules", QJsonObject{{"fromId", cropId}, {"toId", delayId}})
+                     .contains("error"));
+        QVERIFY(project->setModuleParam(delayId, QStringLiteral("delayMs"), 50));
+        const QJsonArray goodRects{QJsonArray{30.0, 30.0, 10.0, 10.0, 0.0}};
+        const QJsonArray twoRects{QJsonArray{30.0, 30.0, 10.0, 10.0, 0.0}, QJsonArray{150.0, 150.0, 10.0, 10.0, 0.0}};
+        const QJsonArray shiftedRects{QJsonArray{100.0, 100.0, 10.0, 10.0, 0.0}};
+        auto currentRects = [&project, &cropId]() {
+            const auto mod = project->moduleById(cropId);
+            return mod.has_value() ? mod->params.value(QStringLiteral("rectangles")).toArray() : QJsonArray();
+        };
+        auto tuneWith = [&actor, &cropId](const QJsonArray& rects, const QJsonObject& expectation) {
+            QJsonObject args{
+                {"nodeName", cropId},
+                {"parameters", QJsonObject{{"rectangles", rects}}},
+            };
+            if (!expectation.isEmpty())
+                args.insert(QStringLiteral("expectation"), expectation);
+            return actor.executeTool(QStringLiteral("tune_node_with_rollback"), args);
+        };
+
+        // 基线：单矩形 → crop_count=1（demo 图像 640x480）
+        QJsonObject baseline = tuneWith(goodRects, QJsonObject());
+        QVERIFY2(baseline.value("success").toBool(),
+                 qPrintable(QString::fromUtf8(QJsonDocument(baseline).toJson(QJsonDocument::Compact))));
+        QCOMPARE(baseline.value("outputs").toObject().value("crop_count").toDouble(), 1.0);
+        QCOMPARE(currentRects(), goodRects);
+
+        // numericBounds 超上限 → 失败 + 回滚恢复原参数
+        QJsonObject overMax =
+            tuneWith(twoRects, QJsonObject{{"numericBounds", QJsonObject{{"crop_count", QJsonObject{{"max", 1}}}}}});
+        QCOMPARE(overMax.value("success").toBool(), false);
+        QCOMPARE(overMax.value("expectationMet").toBool(), false);
+        QCOMPARE(overMax.value("parametersRolledBack").toBool(), true);
+        QCOMPARE(currentRects(), goodRects);
+        const QJsonArray overFailures = overMax.value("expectationFailures").toArray();
+        QCOMPARE(overFailures.size(), 1);
+        QCOMPARE(overFailures.first().toObject().value("key").toString(), QStringLiteral("crop_count"));
+        QCOMPARE(overFailures.first().toObject().value("rule").toString(), QStringLiteral("numericBounds"));
+        QCOMPARE(overFailures.first().toObject().value("reason").toString(), QStringLiteral("value 2 is above max 1"));
+        bool sawTuneLesson = false;
+        for (const AgentMemoryEntry& mem : AgentMemoryStore::listEntries(project, MemoryScope::Project)) {
+            if (mem.kind == MemoryKind::FailureLesson && mem.source == QLatin1String("tune_rollback") &&
+                mem.plugins.contains(QStringLiteral("CropImage"))) {
+                sawTuneLesson = true;
+                break;
+            }
+        }
+        QVERIFY2(sawTuneLesson, "tune_node_with_rollback must persist a FailureLesson memory on rollback");
+
+        // numericBounds 低于下限 → 失败 + 回滚
+        QJsonObject underMin = tuneWith(
+            shiftedRects, QJsonObject{{"numericBounds", QJsonObject{{"crop_count", QJsonObject{{"min", 2}}}}}});
+        QCOMPARE(underMin.value("parametersRolledBack").toBool(), true);
+        QCOMPARE(currentRects(), goodRects);
+
+        // 缺键 → 结构化失败原因 + 回滚
+        QJsonObject missingKey =
+            tuneWith(goodRects, QJsonObject{{"numericBounds", QJsonObject{{"no_such_key", QJsonObject{{"min", 1}}}}}});
+        QCOMPARE(missingKey.value("parametersRolledBack").toBool(), true);
+        QCOMPARE(missingKey.value("expectationFailures").toArray().first().toObject().value("reason").toString(),
+                 QStringLiteral("output key not present"));
+
+        // 类型不匹配（image 序列化为对象）→ 失败 + 回滚
+        QJsonObject typeMismatch =
+            tuneWith(goodRects, QJsonObject{{"numericBounds", QJsonObject{{"image", QJsonObject{{"min", 1}}}}}});
+        QCOMPARE(typeMismatch.value("parametersRolledBack").toBool(), true);
+        QCOMPARE(typeMismatch.value("expectationFailures").toArray().first().toObject().value("reason").toString(),
+                 QStringLiteral("output is not numeric"));
+
+        // equals 匹配 → 不回滚；不匹配 → 回滚
+        QJsonObject equalsMet = tuneWith(goodRects, QJsonObject{{"equals", QJsonObject{{"crop_count", 1}}}});
+        QVERIFY(equalsMet.value("success").toBool());
+        QVERIFY(equalsMet.value("expectationMet").toBool());
+        QVERIFY(!equalsMet.contains("parametersRolledBack"));
+        QJsonObject equalsMiss = tuneWith(twoRects, QJsonObject{{"equals", QJsonObject{{"crop_count", 1}}}});
+        QCOMPARE(equalsMiss.value("parametersRolledBack").toBool(), true);
+        QCOMPARE(equalsMiss.value("expectationFailures").toArray().first().toObject().value("reason").toString(),
+                 QStringLiteral("value mismatch"));
+        QCOMPARE(currentRects(), goodRects);
+
+        // arraySizeBounds：crop_images 列表规模（序列化 {"type":"list","count":N}）
+        QJsonObject sizeMet = tuneWith(
+            goodRects,
+            QJsonObject{{"arraySizeBounds", QJsonObject{{"crop_images", QJsonObject{{"min", 1}, {"max", 1}}}}}});
+        QVERIFY(sizeMet.value("success").toBool());
+        QVERIFY(sizeMet.value("expectationMet").toBool());
+        QJsonObject sizeMiss = tuneWith(
+            twoRects,
+            QJsonObject{{"arraySizeBounds", QJsonObject{{"crop_images", QJsonObject{{"min", 1}, {"max", 1}}}}}});
+        QCOMPARE(sizeMiss.value("parametersRolledBack").toBool(), true);
+        QCOMPARE(currentRects(), goodRects);
+
+        // maxElapsedMs=0 → 任何真实耗时都超预算 → 失败 + 回滚
+        QJsonObject timeBudget = tuneWith(goodRects, QJsonObject{{"maxElapsedMs", 0}});
+        QCOMPARE(timeBudget.value("parametersRolledBack").toBool(), true);
+        QCOMPARE(timeBudget.value("expectationFailures").toArray().first().toObject().value("key").toString(),
+                 QStringLiteral("_elapsed"));
+    }
+
+    // Phase 1：expectation 规则预校验（试跑前拒收、零副作用）、旧字段兼容、strict Schema 序列化
+    void testTuneExpectationValidationAndCompat() {
+        AgentActor actor;
+        QVERIFY(!actor.executeTool("create_project", QJsonObject{{"name", "tune-valid"}}).contains("error"));
+        QVERIFY(addDemoGrab(actor, QStringLiteral("grab")));
+        const QJsonObject addCrop =
+            actor.executeTool("add_module", QJsonObject{{"plugin", "CropImage"}, {"instanceName", "crop_v"}});
+        const QString cropId = addCrop.value("instanceId").toString();
+        QVERIFY(!cropId.isEmpty());
+        QVERIFY(
+            !actor.executeTool("connect_modules", QJsonObject{{"fromId", "grab"}, {"toId", cropId}}).contains("error"));
+        Project* project = ProjectManager::instance().currentProject();
+        QVERIFY(project != nullptr);
+        const QJsonArray goodRects{QJsonArray{30.0, 30.0, 10.0, 10.0, 0.0}};
+        const QJsonArray twoRects{QJsonArray{30.0, 30.0, 10.0, 10.0, 0.0}, QJsonArray{150.0, 150.0, 10.0, 10.0, 0.0}};
+        QJsonObject baseline = actor.executeTool(
+            QStringLiteral("tune_node_with_rollback"),
+            QJsonObject{{"nodeName", cropId}, {"parameters", QJsonObject{{"rectangles", goodRects}}}});
+        QVERIFY(baseline.value("success").toBool());
+
+        // min > max → invalid_param 且零副作用（不触发运行、参数不变）
+        const int runsBefore = RunEngine::instance().totalRuns();
+        QJsonObject minMax = actor.executeTool(
+            QStringLiteral("tune_node_with_rollback"),
+            QJsonObject{
+                {"nodeName", cropId},
+                {"parameters", QJsonObject{{"rectangles", twoRects}}},
+                {"expectation",
+                 QJsonObject{{"numericBounds", QJsonObject{{"crop_count", QJsonObject{{"min", 5}, {"max", 1}}}}}}}});
+        QCOMPARE(minMax.value("code").toString(), QStringLiteral("invalid_parameter"));
+        QCOMPARE(minMax.value("parameter").toString(), QStringLiteral("expectation"));
+        QCOMPARE(RunEngine::instance().totalRuns(), runsBefore);
+        const auto mod = project->moduleById(cropId);
+        QVERIFY(mod.has_value());
+        QCOMPARE(mod->params.value(QStringLiteral("rectangles")).toArray(), goodRects);
+
+        // 非数值边界 / 负 maxElapsedMs / equals 非对象 → 同样在试跑前拒收
+        QJsonObject badBound = actor.executeTool(
+            QStringLiteral("tune_node_with_rollback"),
+            QJsonObject{{"nodeName", cropId},
+                        {"parameters", QJsonObject{{"rectangles", twoRects}}},
+                        {"expectation",
+                         QJsonObject{{"numericBounds", QJsonObject{{"crop_count", QJsonObject{{"min", "abc"}}}}}}}});
+        QCOMPARE(badBound.value("code").toString(), QStringLiteral("invalid_parameter"));
+        QJsonObject badElapsed = actor.executeTool(QStringLiteral("tune_node_with_rollback"),
+                                                   QJsonObject{{"nodeName", cropId},
+                                                               {"parameters", QJsonObject{{"rectangles", twoRects}}},
+                                                               {"expectation", QJsonObject{{"maxElapsedMs", -1}}}});
+        QCOMPARE(badElapsed.value("code").toString(), QStringLiteral("invalid_parameter"));
+        QJsonObject badEquals = actor.executeTool(QStringLiteral("tune_node_with_rollback"),
+                                                  QJsonObject{{"nodeName", cropId},
+                                                              {"parameters", QJsonObject{{"rectangles", twoRects}}},
+                                                              {"expectation", QJsonObject{{"equals", 5}}}});
+        QCOMPARE(badEquals.value("code").toString(), QStringLiteral("invalid_parameter"));
+        QJsonObject badExpectationType = actor.executeTool(
+            QStringLiteral("tune_node_with_rollback"),
+            QJsonObject{
+                {"nodeName", cropId}, {"parameters", QJsonObject{{"rectangles", twoRects}}}, {"expectation", "bad"}});
+        QCOMPARE(badExpectationType.value("code").toString(), QStringLiteral("invalid_parameter"));
+        QCOMPARE(badExpectationType.value("parameter").toString(), QStringLiteral("expectation"));
+        QCOMPARE(RunEngine::instance().totalRuns(), runsBefore);
+
+        // 旧行为兼容：无 expectation（requiredSuccess 默认 true）/ requiredOutputs 依旧生效
+        QJsonObject legacy = actor.executeTool(
+            QStringLiteral("tune_node_with_rollback"),
+            QJsonObject{{"nodeName", cropId}, {"parameters", QJsonObject{{"rectangles", goodRects}}}});
+        QVERIFY(legacy.value("success").toBool());
+        QVERIFY(legacy.value("expectationMet").toBool());
+        QJsonObject legacyOutputs = actor.executeTool(
+            QStringLiteral("tune_node_with_rollback"),
+            QJsonObject{{"nodeName", cropId},
+                        {"parameters", QJsonObject{{"rectangles", goodRects}}},
+                        {"expectation", QJsonObject{{"requiredOutputs", QJsonArray{QStringLiteral("crop_count")}}}}});
+        QVERIFY(legacyOutputs.value("success").toBool());
+        QVERIFY(legacyOutputs.value("expectationMet").toBool());
+
+        // strictToolSchema 序列化校验：strict 形状 + 可选参数 null 联合 + default 剥离
+        const ToolDefinition tool = ToolSchema::instance().findTool(QStringLiteral("tune_node_with_rollback"));
+        QVERIFY(!tool.name.isEmpty());
+        const QJsonObject fn = tool.toOpenAIFunction(true).value(QStringLiteral("function")).toObject();
+        QCOMPARE(fn.value(QStringLiteral("strict")).toBool(), true);
+        const QJsonObject parameters = fn.value(QStringLiteral("parameters")).toObject();
+        QCOMPARE(parameters.value(QStringLiteral("additionalProperties")).toBool(), false);
+        QCOMPARE(parameters.value(QStringLiteral("required")).toArray().size(), 8);
+        const QJsonObject props = parameters.value(QStringLiteral("properties")).toObject();
+        const QJsonArray expectationType =
+            props.value(QStringLiteral("expectation")).toObject().value(QStringLiteral("type")).toArray();
+        QCOMPARE(expectationType.size(), 2);
+        QCOMPARE(expectationType.first().toString(), QStringLiteral("object"));
+        QCOMPARE(expectationType.last().toString(), QStringLiteral("null"));
+        // timeoutMs 携带 default —— strict 模式必须剥离
+        QVERIFY(!props.value(QStringLiteral("timeoutMs")).toObject().contains(QStringLiteral("default")));
+    }
+
+    // Phase 2（3D 投影快照）：CPU 正交投影——三视图/包围盒/z 梯度/退化点云/错误码
+    void testPointCloudProjectionHeights() {
+        PointCloudData cloud;
+        // 平面：z=0，x,y ∈ {0,2,…,98}（50×50）
+        for (int x = 0; x < 50; ++x) {
+            for (int y = 0; y < 50; ++y) {
+                cloud.points.emplace_back(x * 2.0, y * 2.0, 0.0);
+            }
+        }
+        // 台阶块：z=10，x,y ∈ {40,…,58}（10×10）
+        for (int x = 20; x < 30; ++x) {
+            for (int y = 20; y < 30; ++y) {
+                cloud.points.emplace_back(x * 2.0, y * 2.0, 10.0);
+            }
+        }
+        QCOMPARE(cloud.points.size(), std::size_t(2600));
+
+        const ProjectionAxis axes[] = {ProjectionAxis::TopZ, ProjectionAxis::FrontY, ProjectionAxis::SideX};
+        for (const ProjectionAxis axis : axes) {
+            const PointCloudProjectionResult result = PointCloudProjection::project(cloud, axis);
+            QVERIFY2(result.valid, qPrintable(result.errorText));
+            QVERIFY(!result.image.isNull());
+            QVERIFY(result.image.width() >= 8);
+            QVERIFY(result.image.height() >= 8);
+            QCOMPARE(result.plotWidth, result.image.width() - 64); // 图例宽度 64
+            QCOMPARE(result.pointCount, 2600);
+            // 包围盒精确（投影轴无关）：x/y ∈ [0,98]，z ∈ [0,10]
+            QCOMPARE(result.bounds[0], 0.0);
+            QCOMPARE(result.bounds[1], 98.0);
+            QCOMPARE(result.bounds[2], 0.0);
+            QCOMPARE(result.bounds[3], 98.0);
+            QCOMPARE(result.bounds[4], 0.0);
+            QCOMPARE(result.bounds[5], 10.0);
+            // 高度梯度像素变化：绘图区至少两种颜色（平面 vs 台阶 / 平面梯度）
+            QSet<QRgb> plotColors;
+            for (int v = 0; v < result.image.height(); ++v) {
+                for (int u = 0; u < result.plotWidth; ++u) {
+                    plotColors.insert(result.image.pixel(u, v));
+                }
+            }
+            QVERIFY2(plotColors.size() >= 2, qPrintable(QStringLiteral("axis %1: only %2 distinct plot colors")
+                                                            .arg(projectionAxisName(axis))
+                                                            .arg(plotColors.size())));
+        }
+        // 轴向名往返解析
+        for (const ProjectionAxis axis : axes) {
+            ProjectionAxis parsed = ProjectionAxis::TopZ;
+            QVERIFY(parseProjectionAxis(projectionAxisName(axis), &parsed));
+            QCOMPARE(static_cast<int>(parsed), static_cast<int>(axis));
+        }
+
+        // 空点云 → no_point_cloud
+        const PointCloudProjectionResult empty = PointCloudProjection::project(PointCloudData(), ProjectionAxis::TopZ);
+        QVERIFY(!empty.valid);
+        QVERIFY(empty.image.isNull());
+        QCOMPARE(empty.errorCode, QStringLiteral("no_point_cloud"));
+
+        // 全 NaN/Inf → invalid_point_cloud（不崩溃、不除零）
+        PointCloudData bad;
+        bad.points.emplace_back(std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0);
+        bad.points.emplace_back(0.0, std::numeric_limits<double>::infinity(), 1.0);
+        const PointCloudProjectionResult badResult = PointCloudProjection::project(bad, ProjectionAxis::FrontY);
+        QVERIFY(!badResult.valid);
+        QCOMPARE(badResult.errorCode, QStringLiteral("invalid_point_cloud"));
+
+        // 退化点云（y/z 跨度=0）→ 有效输出、不崩溃
+        PointCloudData line;
+        for (int i = 0; i < 20; ++i)
+            line.points.emplace_back(i * 1.0, 5.0, 2.0);
+        const PointCloudProjectionResult lineResult = PointCloudProjection::project(line, ProjectionAxis::TopZ);
+        QVERIFY2(lineResult.valid, qPrintable(lineResult.errorText));
+        QVERIFY(!lineResult.image.isNull());
+        QCOMPARE(lineResult.pointCount, 20);
+
+        // 单点包围盒退化（三轴跨度均 0）→ 仍产出有效图像
+        PointCloudData single;
+        single.points.emplace_back(3.0, 4.0, 5.0);
+        const PointCloudProjectionResult singleResult = PointCloudProjection::project(single, ProjectionAxis::SideX);
+        QVERIFY(singleResult.valid);
+        QCOMPARE(singleResult.bounds[0], 3.0);
+        QCOMPARE(singleResult.bounds[5], 5.0);
+    }
+
+    // Phase 2 接线：capture_viewport_image projection 参数——非法值拒收、无点云严格报错、strict 序列化
+    void testCaptureViewportImageProjectionWiring() {
+        AgentActor actor;
+        QVERIFY(!actor.executeTool("create_project", QJsonObject{{"name", "proj-wire"}}).contains("error"));
+        // 非法投影值 → invalid_param（先于一切处理）
+        const QJsonObject badMode =
+            actor.executeTool("capture_viewport_image", QJsonObject{{"projection", "diagonal"}});
+        QCOMPARE(badMode.value("code").toString(), QStringLiteral("invalid_param"));
+        // 显式轴但引擎无输出/无点云源 → no_point_cloud（严格错误，不静默换源）
+        const QJsonObject noCloud = actor.executeTool("capture_viewport_image", QJsonObject{{"projection", "top_z"}});
+        QCOMPARE(noCloud.value("code").toString(), QStringLiteral("no_point_cloud"));
+        // regionId 指定但不存在 → 同样 no_point_cloud
+        const QJsonObject noRegionCloud =
+            actor.executeTool("capture_viewport_image", QJsonObject{{"projection", "front_y"}, {"regionId", "rect_x"}});
+        QCOMPARE(noRegionCloud.value("code").toString(), QStringLiteral("no_point_cloud"));
+        // regionId 指定且无 2D 图/无视口绑定，但存在 region:<id> 点云输出：
+        // projection="auto" 必须回退到 CPU top_z 投影，而非提前报 region_not_resolved。
+        {
+            class PointCloudRegionStubModule final : public ModuleBase {
+            public:
+                PointCloudRegionStubModule() {
+                    m_moduleId = QStringLiteral("com.deeplux.test.pointcloudregion");
+                    m_name = QStringLiteral("PointCloudRegionStub");
+                    m_category = QStringLiteral("test");
+                }
+                ExecutionResult execute(const PortValueMap&, PortValueMap& outputs, ExecutionContext&) override {
+                    PointCloudData cloud;
+                    cloud.points.emplace_back(0.0, 0.0, 100.0);
+                    cloud.points.emplace_back(10.0, 0.0, 100.0);
+                    cloud.points.emplace_back(0.0, 10.0, 100.0);
+                    cloud.points.emplace_back(10.0, 10.0, 100.0);
+                    outputs.insert(QStringLiteral("region:rect_pc"), QVariant::fromValue(cloud));
+                    return ExecutionResult::ok();
+                }
+
+            protected:
+                bool process(const ImageData&, ImageData&) override {
+                    return true;
+                }
+                QWidget* createConfigWidget() override {
+                    return nullptr;
+                }
+            };
+
+            Project* proj = ProjectManager::instance().currentProject();
+            QVERIFY(proj != nullptr);
+            ModuleInstance inst;
+            inst.id = QStringLiteral("pc_stub");
+            inst.moduleId = QStringLiteral("com.deeplux.test.pointcloudregion");
+            inst.name = QStringLiteral("pc_stub");
+            proj->addModule(inst);
+            QVERIFY(RunEngine::instance().loadProject(
+                proj, [](const ModuleInstance&) -> ModuleBase* { return new PointCloudRegionStubModule(); }));
+            QVERIFY(RunEngine::instance().runOnceChecked());
+
+            const QJsonObject autoRegionCloud = actor.executeTool(
+                "capture_viewport_image", QJsonObject{{"regionId", "rect_pc"}, {"projection", "auto"}});
+            QVERIFY2(!autoRegionCloud.contains("error"), qPrintable(autoRegionCloud.value("error").toString()));
+            QCOMPARE(autoRegionCloud.value("source").toString(), QStringLiteral("pointcloud_projection"));
+            QCOMPARE(autoRegionCloud.value("projection").toString(), QStringLiteral("top_z"));
+            QCOMPARE(autoRegionCloud.value("regionId").toString(), QStringLiteral("rect_pc"));
+            QCOMPARE(autoRegionCloud.value("pointCount").toInt(), 4);
+            QVERIFY(QFileInfo::exists(autoRegionCloud.value("imagePath").toString()));
+
+            RunEngine::instance().clearModules();
+        }
+        // Schema：五参数 + strict 序列化形状（viewportId/regionId/projection/annotateGrid/cropRect）
+        const ToolDefinition tool = ToolSchema::instance().findTool(QStringLiteral("capture_viewport_image"));
+        QCOMPARE(tool.params.size(), 5);
+        const QJsonObject fn = tool.toOpenAIFunction(true).value(QStringLiteral("function")).toObject();
+        QCOMPARE(fn.value(QStringLiteral("strict")).toBool(), true);
+        const QJsonObject parameters = fn.value(QStringLiteral("parameters")).toObject();
+        QCOMPARE(parameters.value(QStringLiteral("additionalProperties")).toBool(), false);
+        QCOMPARE(parameters.value(QStringLiteral("required")).toArray().size(), 5);
+    }
+
     void testTuneRejectsWhileEngineBusy() {
         AgentActor actor;
         QVERIFY(!actor.executeTool("create_project", QJsonObject{{"name", "busy-tune"}}).contains("error"));
@@ -5261,7 +5646,7 @@ private slots:
         QCOMPARE(actor.executeTool("capture_viewport_image", QJsonObject()).value("code").toString(),
                  QStringLiteral("no_image"));
 
-        actor.setViewportImageProvider([](QString*) {
+        actor.setViewportImageProvider([](const QString&, QString*) {
             QImage image(100, 80, QImage::Format_RGB32);
             image.fill(Qt::red);
             return image;
@@ -5287,6 +5672,91 @@ private slots:
         QJsonObject fallback = actor.executeTool("capture_viewport_image", QJsonObject());
         QCOMPARE(fallback.value("source").toString(), QStringLiteral("last_output"));
         QVERIFY(QFileInfo::exists(fallback.value("imagePath").toString()));
+
+        // 多视口升级（Visual-in-the-Loop）：显式 viewportId 按目标路由给 provider；
+        // 指定视口无内容时报错，绝不回退 last_output（避免「要 B 给 A」的假成功）。
+        QStringList requestedViewportIds;
+        actor.setViewportImageProvider([&requestedViewportIds](const QString& id, QString* err) -> QImage {
+            requestedViewportIds.append(id);
+            if (id == QLatin1String("viewport_blank")) {
+                if (err)
+                    *err = QStringLiteral("blank viewport");
+                return {};
+            }
+            QImage image(40, 30, QImage::Format_RGB32);
+            image.fill(Qt::blue);
+            return image;
+        });
+        QJsonObject byId = actor.executeTool("capture_viewport_image", QJsonObject{{"viewportId", "viewport_2"}});
+        QVERIFY2(!byId.contains("error"), qPrintable(byId.value("error").toString()));
+        QCOMPARE(byId.value("viewportId").toString(), QStringLiteral("viewport_2"));
+        QCOMPARE(requestedViewportIds.last(), QStringLiteral("viewport_2"));
+        QCOMPARE(byId.value("source").toString(), QStringLiteral("viewport"));
+        QJsonObject blank = actor.executeTool("capture_viewport_image", QJsonObject{{"viewportId", "viewport_blank"}});
+        QVERIFY(blank.contains("error"));
+
+        // regionId → 解析固定到该区域的视口绑定（兼容 region:rect_k 端口 id 写法）。
+        if (Project* proj = ProjectManager::instance().currentProject()) {
+            ViewportBinding pinned;
+            pinned.viewportId = QStringLiteral("viewport_2");
+            pinned.sourceMode = ViewportSourceMode::PinnedNode;
+            pinned.pinnedNodeId = QStringLiteral("grab");
+            pinned.pinnedRegionId = QStringLiteral("rect_1");
+            proj->setViewportBindings({pinned});
+            QJsonObject byRegion =
+                actor.executeTool("capture_viewport_image", QJsonObject{{"regionId", "region:rect_1"}});
+            QVERIFY2(!byRegion.contains("error"), qPrintable(byRegion.value("error").toString()));
+            QCOMPARE(byRegion.value("viewportId").toString(), QStringLiteral("viewport_2"));
+            QCOMPARE(byRegion.value("regionId").toString(), QStringLiteral("rect_1"));
+            QCOMPARE(requestedViewportIds.last(), QStringLiteral("viewport_2"));
+
+            // 无参遗留路径：provider 收到空 id（主数据源视口语义不变）。
+            QJsonObject legacy = actor.executeTool("capture_viewport_image", QJsonObject());
+            QVERIFY2(!legacy.contains("error"), qPrintable(legacy.value("error").toString()));
+            QCOMPARE(requestedViewportIds.last(), QString());
+            QCOMPARE(legacy.value("source").toString(), QStringLiteral("viewport"));
+        }
+
+        // regionId 端到端回退（审核问题 #1 回归）：未绑定区域 → 扫描模块 region:<id> 输出图；
+        // 注册键解析与 resolveNodeRef 对齐（现引擎以实例 id 为键，此乃防御性对齐）。
+        {
+            const QJsonObject addCrop =
+                actor.executeTool("add_module", QJsonObject{{"plugin", "CropImage"}, {"instanceName", "crop_fb"}});
+            const QString cropId = addCrop.value("instanceId").toString();
+            QVERIFY(!cropId.isEmpty());
+            const QJsonArray rects{QJsonArray{30.0, 30.0, 10.0, 10.0, 0.0}};
+            // regionSpecs 非 CropImage schema 参数（set_module_params 会拒收）；
+            // 未指定显式 id 时区域自动命名 rect_<i>——单矩形 → region:rect_0。
+            QVERIFY(
+                !actor
+                     .executeTool("set_module_params", QJsonObject{{"instanceId", cropId},
+                                                                   {"values", QJsonObject{{"rectangles", rects},
+                                                                                          {"outputFirstAsImage", true},
+                                                                                          {"mode", "2d"}}}})
+                     .contains("error"));
+            QVERIFY(!actor.executeTool("connect_modules", QJsonObject{{"fromId", "grab"}, {"toId", cropId}})
+                         .contains("error"));
+            QCOMPARE(actor.executeTool("run_flow", QJsonObject()).value("success").toBool(), true);
+            QJsonObject byRegion = actor.executeTool("capture_viewport_image", QJsonObject{{"regionId", "rect_0"}});
+            QVERIFY2(!byRegion.contains("error"), qPrintable(byRegion.value("error").toString()));
+            QCOMPARE(byRegion.value("regionId").toString(), QStringLiteral("rect_0"));
+            QVERIFY(QFileInfo::exists(byRegion.value("imagePath").toString()));
+        }
+    }
+
+    // 审核问题 #4：search_tools 空查询守卫——query 与 category 皆空会命中全部工具
+    // 并一次性解锁多个领域分组，削弱分层按需加载的省 token 效果。
+    void testSearchToolsEmptyQueryGuard() {
+        AgentActor actor;
+        QJsonObject emptySearch = actor.executeTool("search_tools", QJsonObject());
+        QVERIFY(emptySearch.contains("error"));
+        // 带查询词 → 正常返回。
+        QJsonObject byQuery = actor.executeTool("search_tools", QJsonObject{{"query", "capture"}});
+        QVERIFY2(!byQuery.contains("error"), qPrintable(byQuery.value("error").toString()));
+        QVERIFY(byQuery.value("tools").toArray().size() > 0);
+        // 仅按类别 → 正常（激活范围受限于该类别）。
+        QJsonObject byCategory = actor.executeTool("search_tools", QJsonObject{{"category", "viewport"}});
+        QVERIFY(!byCategory.contains("error"));
     }
 
     void testExportNodeOutput() {
@@ -5303,7 +5773,7 @@ private slots:
 
         // R3（设计 §4.6）：export_node_output 只接受节点运行输出，不得回退视口——
         // 即使宿主注入了 provider，无节点图像输出也必须失败关闭
-        actor.setViewportImageProvider([](QString*) {
+        actor.setViewportImageProvider([](const QString&, QString*) {
             QImage image(64, 48, QImage::Format_RGB32);
             image.fill(Qt::blue);
             return image;
@@ -5816,6 +6286,88 @@ private slots:
         QCOMPARE(connections.size(), 1);
         QCOMPARE(connections.at(0).toObject().value("from").toString(), QStringLiteral("grab_ok"));
         QCOMPARE(connections.at(0).toObject().value("to").toString(), broken.id);
+    }
+
+    void testMultiFlowToolsAndDynamicRegionPorts() {
+        AgentActor actor;
+        QCOMPARE(actor.executeTool("create_project", QJsonObject{{"name", "MultiFlowRegionTest"}})
+                     .value("status")
+                     .toString(),
+                 QStringLiteral("created"));
+
+        const QJsonObject flowListInitial = actor.executeTool("list_flows", QJsonObject{});
+        QCOMPARE(flowListInitial.value("status").toString(), QStringLiteral("ok"));
+        QCOMPARE(flowListInitial.value("activeFlowId").toString(), QStringLiteral("main"));
+        QCOMPARE(flowListInitial.value("total").toInt(), 1);
+
+        const QJsonObject createdFlow =
+            actor.executeTool("create_flow", QJsonObject{{"name", "SubStation"}, {"flowId", "sub_1"}});
+        QCOMPARE(createdFlow.value("status").toString(), QStringLiteral("created"));
+        QCOMPARE(createdFlow.value("flowId").toString(), QStringLiteral("sub_1"));
+        QCOMPARE(createdFlow.value("activeFlowId").toString(), QStringLiteral("sub_1"));
+
+        const QJsonObject switched = actor.executeTool("set_active_flow", QJsonObject{{"flowId", "main"}});
+        QCOMPARE(switched.value("status").toString(), QStringLiteral("ok"));
+        QCOMPARE(switched.value("activeFlowId").toString(), QStringLiteral("main"));
+        QCOMPARE(switched.value("changed").toBool(), true);
+
+        const QJsonObject stateBefore = actor.executeTool("get_flow_state", QJsonObject{});
+        QCOMPARE(stateBefore.value("activeFlowId").toString(), QStringLiteral("main"));
+        QCOMPARE(stateBefore.value("flows").toArray().size(), 2);
+
+        const QJsonObject addCrop =
+            actor.executeTool("add_module", QJsonObject{{"plugin", "CropImage"}, {"instanceName", "crop_multi"}});
+        const QString cropId = addCrop.value("instanceId").toString();
+        QVERIFY(!cropId.isEmpty());
+
+        const QJsonObject addCircle =
+            actor.executeTool("add_module", QJsonObject{{"plugin", "MeasureCircle"}, {"instanceName", "circle_1"}});
+        const QString circleId = addCircle.value("instanceId").toString();
+        QVERIFY(!circleId.isEmpty());
+
+        const QJsonArray rects{
+            QJsonArray{100.0, 100.0, 20.0, 20.0, 0.0},
+            QJsonArray{200.0, 200.0, 20.0, 20.0, 0.0},
+        };
+        const QJsonObject setRes = actor.executeTool(
+            "set_module_params", QJsonObject{{"instanceId", cropId}, {"values", QJsonObject{{"rectangles", rects}}}});
+        QVERIFY(!setRes.contains("error"));
+
+        const QJsonObject stateAfter = actor.executeTool("get_flow_state", QJsonObject{});
+        bool foundDynamicPort = false;
+        for (const QJsonValue& modVal : stateAfter.value("modules").toArray()) {
+            const QJsonObject mod = modVal.toObject();
+            if (mod.value("id").toString() != cropId)
+                continue;
+            const QJsonArray outputs = mod.value("ports").toObject().value("outputs").toArray();
+            for (const QJsonValue& portVal : outputs) {
+                if (portVal.toObject().value("id").toString() == QStringLiteral("region:rect_0")) {
+                    foundDynamicPort = true;
+                    break;
+                }
+            }
+        }
+        QVERIFY2(foundDynamicPort, "CropImage dynamic region:rect_0 port must appear in get_flow_state");
+
+        const QJsonObject connected = actor.executeTool(
+            "connect_modules",
+            QJsonObject{{"fromId", cropId}, {"fromPort", "region:rect_0"}, {"toId", circleId}, {"toPort", "image"}});
+        QCOMPARE(connected.value("status").toString(), QStringLiteral("connected"));
+        QCOMPARE(connected.value("fromPort").toString(), QStringLiteral("region:rect_0"));
+    }
+
+    void testKnowledgeReflectsNewFeatures() {
+        AgentActor actor;
+        const QJsonObject hymsonDoc = actor.executeTool("read_documentation", QJsonObject{{"topic", "Hymson 3D"}});
+        const QString hymsonContent = hymsonDoc.value("content").toString();
+        QVERIFY(hymsonContent.contains(QStringLiteral("ENABLE_HYMSON3D=ON")));
+        QVERIFY(!hymsonContent.contains(QStringLiteral("HymsonVision3D_FOUND AND FALSE")));
+
+        const QJsonObject viewportDoc =
+            actor.executeTool("read_documentation", QJsonObject{{"topic", "Multi-viewport"}});
+        const QString viewportContent = viewportDoc.value("content").toString();
+        QVERIFY(viewportContent.contains(QStringLiteral("set_viewport_layout")));
+        QVERIFY(viewportContent.contains(QStringLiteral("set_viewport_binding")));
     }
 };
 

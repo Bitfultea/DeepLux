@@ -7,8 +7,10 @@
 
 #include <QBrush>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QEvent>
 #include <QFont>
+#include <QFormLayout>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -26,6 +28,7 @@
 #include <QScopedValueRollback>
 #include <QScrollArea>
 #include <QSet>
+#include <QSignalBlocker>
 #include <QStyle>
 #include <QStyleOption>
 #include <QTextLayout>
@@ -280,15 +283,33 @@ void ModuleInspectorPanel::setupTabs() {
     // 取到的是平台默认亮色 —— 不关掉的话深色主题下页签条顶部会有一条 1px 纯白线。
     m_tabWidget->tabBar()->setDrawBase(false);
 
-    // 参数页 — 复用 PropertyPanel
+    // 参数页 — 输入来源选择区 + 复用 PropertyPanel
     m_paramsTab = new QWidget();
     auto* paramsLayout = new QVBoxLayout(m_paramsTab);
     paramsLayout->setContentsMargins(0, 0, 0, 0);
+    paramsLayout->setSpacing(0);
+
+    m_inputSourceFrame = new QFrame(m_paramsTab);
+    m_inputSourceFrame->setObjectName(QStringLiteral("InspectorInputSourceGroup"));
+    auto* sourceContainerLayout = new QVBoxLayout(m_inputSourceFrame);
+    sourceContainerLayout->setContentsMargins(10, 8, 10, 6);
+    sourceContainerLayout->setSpacing(4);
+    auto* sourceHeader = new QLabel(tr("输入数据来源"), m_inputSourceFrame);
+    sourceHeader->setObjectName(QStringLiteral("InspectorInputSourceHeader"));
+    sourceContainerLayout->addWidget(sourceHeader);
+    m_inputSourceLayout = new QFormLayout();
+    m_inputSourceLayout->setContentsMargins(0, 2, 0, 0);
+    m_inputSourceLayout->setHorizontalSpacing(8);
+    m_inputSourceLayout->setVerticalSpacing(4);
+    sourceContainerLayout->addLayout(m_inputSourceLayout);
+    m_inputSourceFrame->setVisible(false);
+    paramsLayout->addWidget(m_inputSourceFrame);
+
     m_propertyPanel = new PropertyPanel(m_paramsTab);
     connect(m_propertyPanel, &PropertyPanel::paramsChanged, this, &ModuleInspectorPanel::onParamChanged);
     connect(m_propertyPanel, &PropertyPanel::viewportInputRequested, this,
             &ModuleInspectorPanel::onViewportInputRequested);
-    paramsLayout->addWidget(m_propertyPanel);
+    paramsLayout->addWidget(m_propertyPanel, 1);
     m_tabWidget->addTab(m_paramsTab, tr("参数"));
 
     // 结果页
@@ -755,15 +776,139 @@ void ModuleInspectorPanel::setModule(IModule* module, const QString& instanceId,
     m_nameLabel->setToolTip(module->name());
     m_statusLabel->setText(tr("就绪"));
     m_statusLabel->setStyleSheet(QString());
+    m_lastStatusBadgeState = -1;
     m_elapsedLabel->clear();
     m_iconLabel->setPixmap(module->icon().pixmap(20, 20));
 
     // 更新参数页 — 先设置 PluginInfo（含 ui.parameters），再设置模块
+    setInputPortBindings({});
     m_propertyPanel->setPluginInfo(info);
     m_propertyPanel->setModule(module, instanceId);
 
     // 清空结果
     clearResultCards();
+}
+
+void ModuleInspectorPanel::setInputPortBindings(const QList<InputPortBindingInfo>& bindings) {
+    if (!m_inputSourceFrame || !m_inputSourceLayout) {
+        return;
+    }
+
+    auto populateCombo = [](QComboBox* combo, const InputPortBindingInfo& binding) {
+        if (!combo) {
+            return;
+        }
+        const QSignalBlocker blocker(combo);
+        combo->clear();
+        combo->addItem(tr("自动（默认顺序流）"), QStringList{QString(), QString()});
+        int selectedIndex = 0;
+        for (const InputSourceOption& opt : binding.options) {
+            const int idx = combo->count();
+            combo->addItem(opt.label, QStringList{opt.fromModuleId, opt.fromPortId});
+            if (!binding.currentFromModuleId.isEmpty() && opt.fromModuleId == binding.currentFromModuleId &&
+                opt.fromPortId == binding.currentFromPortId) {
+                selectedIndex = idx;
+            }
+        }
+        combo->setCurrentIndex(selectedIndex);
+        if (binding.currentSummary.size() > 1) {
+            combo->setToolTip(tr("当前多路输入：%1").arg(binding.currentSummary.join(QStringLiteral("，"))));
+        } else if (combo->currentIndex() > 0) {
+            combo->setToolTip(combo->currentText());
+        } else {
+            combo->setToolTip(tr("选择上游模块或裁剪区域作为此输入端口的数据来源（无需切画布连线）"));
+        }
+    };
+
+    auto clearInputSourceRows = [this]() {
+        // 延后销毁旧行控件，避免在 QComboBox::activated 调用栈内同步 delete 控件导致 UAF。
+        while (m_inputSourceLayout->rowCount() > 0) {
+            const QFormLayout::TakeRowResult taken = m_inputSourceLayout->takeRow(0);
+            for (QLayoutItem* item : {taken.labelItem, taken.fieldItem}) {
+                if (!item) {
+                    continue;
+                }
+                if (QWidget* w = item->widget()) {
+                    w->setObjectName(QString());
+                    w->hide();
+                    w->setParent(nullptr);
+                    w->deleteLater();
+                }
+                delete item;
+            }
+        }
+        m_inputSourceRows.clear();
+    };
+
+    if (bindings.isEmpty() || !m_currentModule) {
+        clearInputSourceRows();
+        m_inputSourceFrame->setVisible(false);
+        return;
+    }
+
+    bool canUpdateInPlace = (m_inputSourceRows.size() == bindings.size());
+    for (int i = 0; canUpdateInPlace && i < bindings.size(); ++i) {
+        const InputSourceRowWidgets& row = m_inputSourceRows.at(i);
+        const bool needsSummary = (bindings.at(i).currentSummary.size() > 1);
+        if (row.portId != bindings.at(i).portId || !row.combo || bool(row.summaryLabel) != needsSummary) {
+            canUpdateInPlace = false;
+        }
+    }
+    if (canUpdateInPlace) {
+        for (int i = 0; i < bindings.size(); ++i) {
+            const InputPortBindingInfo& binding = bindings.at(i);
+            const InputSourceRowWidgets& row = m_inputSourceRows.at(i);
+            populateCombo(row.combo, binding);
+            if (row.summaryLabel) {
+                row.summaryLabel->setText(tr("已连接 %1 路：%2")
+                                              .arg(binding.currentSummary.size())
+                                              .arg(binding.currentSummary.join(QStringLiteral(" + "))));
+            }
+        }
+        m_inputSourceFrame->setVisible(true);
+        return;
+    }
+
+    clearInputSourceRows();
+
+    for (const InputPortBindingInfo& binding : bindings) {
+        auto* combo = new QComboBox(m_inputSourceFrame);
+        combo->setObjectName(QStringLiteral("InspectorInputSourceCombo_%1").arg(binding.portId));
+        combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        combo->setMinimumContentsLength(10);
+        populateCombo(combo, binding);
+
+        const QString portId = binding.portId;
+        connect(combo, QOverload<int>::of(&QComboBox::activated), this, [this, combo, portId](int index) {
+            if (index < 0 || m_instanceId.isEmpty()) {
+                return;
+            }
+            const QStringList payload = combo->itemData(index).toStringList();
+            const QString fromMod = payload.value(0);
+            const QString fromPort = payload.value(1);
+            emit inputSourceChanged(m_instanceId, portId, fromMod, fromPort);
+        });
+
+        const QString rowLabel = binding.portLabel.isEmpty() ? binding.portId : binding.portLabel;
+        m_inputSourceLayout->addRow(rowLabel, combo);
+
+        InputSourceRowWidgets rowWidgets;
+        rowWidgets.portId = binding.portId;
+        rowWidgets.combo = combo;
+        if (binding.currentSummary.size() > 1) {
+            auto* summaryLabel = new QLabel(tr("已连接 %1 路：%2")
+                                                .arg(binding.currentSummary.size())
+                                                .arg(binding.currentSummary.join(QStringLiteral(" + "))),
+                                            m_inputSourceFrame);
+            summaryLabel->setObjectName(QStringLiteral("InspectorFieldLabel"));
+            summaryLabel->setWordWrap(true);
+            m_inputSourceLayout->addRow(QString(), summaryLabel);
+            rowWidgets.summaryLabel = summaryLabel;
+        }
+        m_inputSourceRows.append(std::move(rowWidgets));
+    }
+
+    m_inputSourceFrame->setVisible(true);
 }
 
 void ModuleInspectorPanel::setOutput(const ImageData& output, bool success, int elapsedMs) {
@@ -849,6 +994,7 @@ void ModuleInspectorPanel::setDirty(bool dirty) {
     if (dirty) {
         m_statusLabel->clear();
         m_statusLabel->setStyleSheet(QString());
+        m_lastStatusBadgeState = -1;
         m_elapsedLabel->clear();
         clearResultCards();
     }
@@ -867,10 +1013,12 @@ void ModuleInspectorPanel::clear() {
     m_nameLabel->setToolTip(QString());
     m_statusLabel->clear();
     m_statusLabel->setStyleSheet(QString());
+    m_lastStatusBadgeState = -1;
     m_elapsedLabel->clear();
     m_iconLabel->clear();
     clearResultCards();
     setDirty(false);
+    setInputPortBindings({});
 
     m_propertyPanel->clear();
 }
@@ -939,6 +1087,13 @@ void ModuleInspectorPanel::applyTheme(bool isDark) {
     updateBottomIcons();
     const ThemeTokens tokens = ThemeManager::tokens(isDark);
     const LayoutMetrics metrics = ThemeManager::layoutMetrics();
+    if (m_inputSourceFrame) {
+        m_inputSourceFrame->setStyleSheet(
+            QStringLiteral("QFrame#InspectorInputSourceGroup { background-color: %1; border-bottom: 1px solid %2; }"
+                           "QLabel#InspectorInputSourceHeader { color: %3; font-size: %4px; font-weight: 600; "
+                           "background: transparent; }")
+                .arg(tokens.raised, tokens.borderSoft, tokens.text2, QString::number(metrics.baseFontSize - 1)));
+    }
     if (m_resultsContent) {
         // 设计稿 .group / .result：分组卡片带 raised 底、1px 描边与控件圆角；
         // 主结果用 panel 底 + 琥珀描边，与普通字段行区分。
@@ -1153,6 +1308,11 @@ void ModuleInspectorPanel::refreshResults(const ImageData& output) {
         QString valueText;
         if (value.canConvert<double>() && precision >= 0) {
             valueText = QString::number(value.toDouble(), 'f', precision);
+        } else if (value.userType() == qMetaTypeId<QString>()) {
+            // Qt6 实测：QString 的 QVariant 对 QVariantList 的 canConvert 误判为真，
+            // toList() 把字符串拆成逐字符列表 → 字符串值被错误渲染成「[N 项]」摘要
+            // （CI qt6 testLongResultValuesStayVisible 红）。字符串必须先按严格类型走 toString。
+            valueText = value.toString();
         } else if (value.canConvert<QVariantList>()) {
             // 复杂值（大数组）只显示摘要
             QVariantList list = value.toList();

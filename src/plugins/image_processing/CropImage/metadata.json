@@ -83,6 +83,14 @@
                 "required": false,
                 "multiple": false,
                 "role": "secondary"
+            },
+            {
+                "id": "regions",
+                "displayName": "区域集合",
+                "type": "Image2D",
+                "required": false,
+                "multiple": true,
+                "role": "secondary"
             }
         ]
     }

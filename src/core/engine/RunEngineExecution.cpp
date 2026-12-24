@@ -515,7 +515,9 @@ PortValueMap RunEngine::collectModuleInputs(const QString& moduleName, const Ima
         return {};
 
     QSet<QString> multiPorts;
+    QMap<QString, PortSpec> inPortSpecs;
     for (const PortSpec& spec : module->inputPorts()) {
+        inPortSpecs.insert(spec.id, spec);
         if (spec.multiple && !spec.control)
             multiPorts.insert(spec.id);
     }
@@ -541,10 +543,18 @@ PortValueMap RunEngine::collectModuleInputs(const QString& moduleName, const Ima
         const PortValueMap upstream = m_nodeOutputs.value(connection.fromModuleId);
         if (!upstream.contains(connection.fromPort))
             continue;
-        if (multiPorts.contains(connection.toPort))
-            multiValues[connection.toPort].append(upstream.value(connection.fromPort));
-        else
-            inputs.insert(connection.toPort, upstream.value(connection.fromPort));
+        const QVariant& val = upstream.value(connection.fromPort);
+        if (multiPorts.contains(connection.toPort)) {
+            const PortSpec targetSpec = inPortSpecs.value(connection.toPort);
+            if (val.type() == QVariant::List && targetSpec.type != DataType::Table &&
+                targetSpec.type != DataType::DetectionList && targetSpec.type != DataType::PointSet2D) {
+                multiValues[connection.toPort].append(val.toList());
+            } else {
+                multiValues[connection.toPort].append(val);
+            }
+        } else {
+            inputs.insert(connection.toPort, val);
+        }
     }
     for (auto it = multiValues.constBegin(); it != multiValues.constEnd(); ++it)
         inputs.insert(it.key(), it.value());
@@ -932,7 +942,9 @@ void RunEngine::clearLoopIterationOutputs(const QString& loopModule) {
             QMutexLocker locker(&m_runObservationMutex);
             m_runPortOutputs.remove(moduleName);
         }
-        invalidateModuleOutput(moduleName);
+        // 循环正常迭代不是用户编辑：不标记单步失效，否则增量同步会把整段循环
+        // 误判为 savedInvalidated（processedClean=false）丢掉单步游标。
+        invalidateModuleOutput(moduleName, /*markDirtyInStep=*/false);
     }
 }
 
@@ -1029,6 +1041,10 @@ void RunEngine::executeRunLegacy(ImageData& pipelineData, bool& allSuccess, QStr
 }
 
 void RunEngine::executeModule(const QString& moduleName, ImageData& pipelineData) {
+    {
+        QMutexLocker lifecycleLocker(&m_lifecycleMutex);
+        m_invalidatedInStep.remove(moduleName);
+    }
     m_lastModuleError.clear();
     m_lastControlResult = false;
     ModuleBase* module = getModule(moduleName);
@@ -1105,14 +1121,15 @@ void RunEngine::executeModule(const QString& moduleName, ImageData& pipelineData
     ExecutionResult execResult;
     const ExecutionAffinity affinity = executionAffinityFor(moduleName, module);
     QCoreApplication* app = QCoreApplication::instance();
-    auto executeInline = [&]() {
-        if (affinity == ExecutionAffinity::Worker && app && QThread::currentThread() != app->thread())
-            logWorkerExecutionThread(moduleName);
-        execResult = executeModuleSafe(module, portInputs, portOutputs, execCtx);
-    };
-    if (affinity == ExecutionAffinity::Worker || !app || QThread::currentThread() == app->thread()) {
-        executeInline();
-    } else {
+    auto dispatchSingle = [&](const PortValueMap& itemInputs, PortValueMap& itemOutputs,
+                              ExecutionContext& itemCtx) -> ExecutionResult {
+        ExecutionResult singleResult;
+        if (affinity == ExecutionAffinity::Worker || !app || QThread::currentThread() == app->thread()) {
+            if (affinity == ExecutionAffinity::Worker && app && QThread::currentThread() != app->thread())
+                logWorkerExecutionThread(moduleName);
+            singleResult = executeModuleSafe(module, itemInputs, itemOutputs, itemCtx);
+            return singleResult;
+        }
         // T2.2：GUI 回投改为自持有上下文 + 显式状态机。超时只取消尚未开始的回调；
         // 已进入 Running 的回调必须等其真正完成，期间模块与 job 租约保持有效。
         auto record = QSharedPointer<GuiDispatchRecord>::create();
@@ -1122,7 +1139,7 @@ void RunEngine::executeModule(const QString& moduleName, ImageData& pipelineData
         constexpr int timeoutMs = 5000;
 #endif
         const quint64 generation = m_dispatchGeneration.load(std::memory_order_acquire);
-        auto callback = [this, record, module, inputs = portInputs, ctx = execCtx, generation]() mutable {
+        auto callback = [this, record, module, inputs = itemInputs, ctx = itemCtx, generation]() mutable {
             if (m_dispatchGeneration.load(std::memory_order_acquire) != generation) {
                 record->phase.store(GuiDispatchRecord::Cancelled, std::memory_order_release);
 #ifdef DEEPLUX_BUILD_TESTS
@@ -1144,7 +1161,6 @@ void RunEngine::executeModule(const QString& moduleName, ImageData& pipelineData
             record->done.release();
         };
         if (!QMetaObject::invokeMethod(app, callback, Qt::QueuedConnection)) {
-            // 无事件循环/正在退出时不得静默跳过：模块按失败处理并记录（设计 §6.2）。
             const QString dispatchError = tr("GUI-thread module dispatch failed: %1").arg(moduleName);
             Logger::instance().warning(dispatchError, "Run");
 #ifdef DEEPLUX_BUILD_TESTS
@@ -1153,49 +1169,145 @@ void RunEngine::executeModule(const QString& moduleName, ImageData& pipelineData
                 m_lastGuiDispatchErrorCode = QStringLiteral("affinity_dispatch_failed");
             }
 #endif
-            execResult =
-                ExecutionResult::fail(ExecError::Processing, dispatchError, QStringLiteral("affinity_dispatch_failed"));
-        } else if (record->done.tryAcquire(1, timeoutMs)) {
+            return ExecutionResult::fail(ExecError::Processing, dispatchError,
+                                         QStringLiteral("affinity_dispatch_failed"));
+        }
+        if (record->done.tryAcquire(1, timeoutMs)) {
             if (record->phase.load(std::memory_order_acquire) == GuiDispatchRecord::Finished) {
-                execResult = record->result;
-                portOutputs = record->outputs;
-            } else {
-                // 世代已变化：回调被整体作废，不采用其输出。
-#ifdef DEEPLUX_BUILD_TESTS
-                {
-                    QMutexLocker locker(&m_guiDispatchMutex);
-                    m_lastGuiDispatchErrorCode = QStringLiteral("affinity_dispatch_cancelled");
-                }
-#endif
-                execResult = ExecutionResult::fail(ExecError::Processing,
-                                                   tr("GUI-thread module dispatch cancelled: %1").arg(moduleName),
-                                                   QStringLiteral("affinity_dispatch_cancelled"));
+                itemOutputs = record->outputs;
+                return record->result;
             }
-        } else {
-#ifdef DEEPLUX_BUILD_TESTS
-            m_guiDispatchTimeoutHits.fetch_add(1, std::memory_order_relaxed);
-#endif
-            int expected = GuiDispatchRecord::Pending;
-            const bool cancelled = record->phase.compare_exchange_strong(expected, GuiDispatchRecord::Cancelled);
-            if (!cancelled && record->phase.load(std::memory_order_acquire) == GuiDispatchRecord::Running) {
-                // 回调已开始：不得销毁上下文或复用模块，等它真正结束。
-#ifdef DEEPLUX_BUILD_TESTS
-                m_guiDispatchRunningWaitHits.fetch_add(1, std::memory_order_relaxed);
-#endif
-                record->done.acquire();
-            }
-            Logger::instance().warning(
-                QString("GUI-thread module dispatch timed out after %1 ms: %2").arg(timeoutMs).arg(moduleName), "Run");
 #ifdef DEEPLUX_BUILD_TESTS
             {
                 QMutexLocker locker(&m_guiDispatchMutex);
-                m_lastGuiDispatchErrorCode = QStringLiteral("affinity_dispatch_timeout");
+                m_lastGuiDispatchErrorCode = QStringLiteral("affinity_dispatch_cancelled");
             }
 #endif
-            execResult = ExecutionResult::fail(ExecError::Processing,
-                                               tr("GUI-thread module dispatch timed out: %1").arg(moduleName),
-                                               QStringLiteral("affinity_dispatch_timeout"));
+            return ExecutionResult::fail(ExecError::Processing,
+                                         tr("GUI-thread module dispatch cancelled: %1").arg(moduleName),
+                                         QStringLiteral("affinity_dispatch_cancelled"));
         }
+#ifdef DEEPLUX_BUILD_TESTS
+        m_guiDispatchTimeoutHits.fetch_add(1, std::memory_order_relaxed);
+#endif
+        int expected = GuiDispatchRecord::Pending;
+        const bool cancelled = record->phase.compare_exchange_strong(expected, GuiDispatchRecord::Cancelled);
+        if (!cancelled && record->phase.load(std::memory_order_acquire) == GuiDispatchRecord::Running) {
+#ifdef DEEPLUX_BUILD_TESTS
+            m_guiDispatchRunningWaitHits.fetch_add(1, std::memory_order_relaxed);
+#endif
+            record->done.acquire();
+        }
+        Logger::instance().warning(
+            QString("GUI-thread module dispatch timed out after %1 ms: %2").arg(timeoutMs).arg(moduleName), "Run");
+#ifdef DEEPLUX_BUILD_TESTS
+        {
+            QMutexLocker locker(&m_guiDispatchMutex);
+            m_lastGuiDispatchErrorCode = QStringLiteral("affinity_dispatch_timeout");
+        }
+#endif
+        return ExecutionResult::fail(ExecError::Processing,
+                                     tr("GUI-thread module dispatch timed out: %1").arg(moduleName),
+                                     QStringLiteral("affinity_dispatch_timeout"));
+    };
+
+    // 阶段 C3（Auto-Map Lift）：若上游输出 List[ImageData] 连入标量端口（!multiple && !control），
+    // 自动按元素依次映射执行并聚合结果列表，无需在画布复制 N 条并行分支。
+    QString liftPortId;
+    const QList<PortSpec> declaredInputs = module->inputPorts();
+    auto isImageList = [](const QVariant& val) {
+        if (val.type() != QVariant::List) {
+            return false;
+        }
+        const QVariantList list = val.toList();
+        if (list.isEmpty()) {
+            return false;
+        }
+        for (const QVariant& elem : list) {
+            if (!elem.canConvert<ImageData>()) {
+                return false;
+            }
+        }
+        return true;
+    };
+    for (const PortSpec& inSpec : declaredInputs) {
+        if (inSpec.control || inSpec.multiple || inSpec.type == DataType::Table ||
+            inSpec.type == DataType::DetectionList) {
+            continue;
+        }
+        if (inSpec.type != DataType::Image2D && inSpec.type != DataType::HeightMap2D &&
+            inSpec.type != DataType::PointCloud3D && inSpec.type != DataType::Any) {
+            continue;
+        }
+        if (portInputs.contains(inSpec.id) && isImageList(portInputs.value(inSpec.id))) {
+            liftPortId = inSpec.id;
+            break;
+        }
+    }
+    if (liftPortId.isEmpty() && declaredInputs.isEmpty() && isImageList(portInputs.value(QStringLiteral("image")))) {
+        liftPortId = QStringLiteral("image");
+    }
+
+    if (!liftPortId.isEmpty()) {
+        const QVariantList listInputs = portInputs.value(liftPortId).toList();
+        QMap<QString, QVariantList> aggregatedPorts;
+        QVariantList autoMapRows;
+        ImageData representativeOutput;
+        execResult = ExecutionResult::ok();
+        for (int i = 0; i < listInputs.size(); ++i) {
+            if (m_cancellationToken && m_cancellationToken->isCancelledFast()) {
+                execResult = ExecutionResult::fail(ExecError::Cancelled, tr("模块被取消：%1").arg(moduleName));
+                break;
+            }
+            PortValueMap singleIn = portInputs;
+            singleIn.insert(liftPortId, listInputs.at(i));
+            PortValueMap singleOut;
+            ExecutionContext singleCtx = execCtx;
+            if (i > 0) {
+                singleCtx.frameId = m_frameId.fetch_add(1, std::memory_order_relaxed);
+            }
+            const ExecutionResult itemRes = dispatchSingle(singleIn, singleOut, singleCtx);
+            if (!itemRes.success) {
+                execResult = itemRes;
+                break;
+            }
+            for (auto it = singleOut.constBegin(); it != singleOut.constEnd(); ++it) {
+                aggregatedPorts[it.key()].append(it.value());
+            }
+            ImageData itemImg = singleOut.value(QStringLiteral("image")).value<ImageData>();
+            QVariantMap itemData = itemImg.allData();
+            for (auto it = singleOut.constBegin(); it != singleOut.constEnd(); ++it) {
+                if (it.key() != QLatin1String("image") && !itemData.contains(it.key())) {
+                    itemData.insert(it.key(), it.value());
+                }
+            }
+            const ImageData inElemImg = listInputs.at(i).value<ImageData>();
+            if (itemData.value(QStringLiteral("region_id")).toString().isEmpty()) {
+                const QString inRid = inElemImg.data(QStringLiteral("region_id")).toString();
+                itemData.insert(QStringLiteral("region_id"),
+                                inRid.isEmpty() ? QStringLiteral("rect_%1").arg(i) : inRid);
+            }
+            if (itemData.value(QStringLiteral("region_label")).toString().isEmpty()) {
+                const QString inRlabel = inElemImg.data(QStringLiteral("region_label")).toString();
+                itemData.insert(QStringLiteral("region_label"),
+                                inRlabel.isEmpty() ? QStringLiteral("区域 %1").arg(i + 1) : inRlabel);
+            }
+            autoMapRows.append(itemData);
+            if (i == 0) {
+                representativeOutput = itemImg;
+            }
+        }
+        if (execResult.success) {
+            for (auto it = aggregatedPorts.constBegin(); it != aggregatedPorts.constEnd(); ++it) {
+                portOutputs.insert(it.key(), it.value());
+            }
+            representativeOutput.setData(QStringLiteral("auto_map_results"), autoMapRows);
+            representativeOutput.removeData(QStringLiteral("region_id"));
+            representativeOutput.removeData(QStringLiteral("region_label"));
+            output = std::move(representativeOutput);
+        }
+    } else {
+        execResult = dispatchSingle(portInputs, portOutputs, execCtx);
     }
     bool success = execResult.success;
     if (success) {
@@ -1207,7 +1319,7 @@ void RunEngine::executeModule(const QString& moduleName, ImageData& pipelineData
         QMutexLocker locker(&m_runObservationMutex);
         m_runPortOutputs.remove(moduleName);
     }
-    if (success && portOutputs.contains(QStringLiteral("image"))) {
+    if (success && liftPortId.isEmpty() && portOutputs.contains(QStringLiteral("image"))) {
         output = portOutputs.value(QStringLiteral("image")).value<ImageData>();
     }
     if (!success && !execResult.userMessage.isEmpty()) {
@@ -1256,10 +1368,14 @@ void RunEngine::executeModule(const QString& moduleName, ImageData& pipelineData
             m_lastOutputModuleName = moduleName;
             m_moduleOutputs[moduleName] = output;
         }
+        // 多视口绑定路由（Phase 1）：按 moduleId / region:* 端口记录可展示媒体（受捕获开关门控），
+        // UI 轮末按视口绑定取用；主显示流仍只由显式显示节点驱动。
+        recordDisplayMedia(moduleName, output, portOutputs, static_cast<quint64>(execCtx.frameId), execRunId);
         // 只让显式显示节点刷新主视图；延时同帧携带到 UI 的 latest-wins coalescer。
         if (auto* displayPort = dynamic_cast<IDisplayPort*>(module)) {
             const int delayMs = qMax(0, displayPort->getDisplayData().metadata().value("delay").toInt());
-            publishDisplayFrame(moduleName, output, static_cast<quint64>(execCtx.frameId), execRunId, delayMs);
+            publishDisplayFrame(moduleName, output, static_cast<quint64>(execCtx.frameId), execRunId, delayMs,
+                                displayPort->preferredViewport());
         }
     } else {
         {

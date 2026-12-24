@@ -11,6 +11,7 @@
 #include "../display/DisplayManager.h"
 #include "../display/ImageRefreshCoalescer.h"
 #include "../panels/DataSourcePanel.h"
+#include "../panels/MeasurementResultsPanel.h"
 #include "../widgets/AgentActionLogWidget.h"
 #include "../widgets/AgentChatPanel.h"
 #include "../widgets/AppIconProvider.h"
@@ -676,6 +677,34 @@ void MainWindow::renderDisplayFrame(const DisplayFrame& frame) {
     m_displayRequestModuleId = frame.moduleId;
     m_latestDisplayFrame = frame;
     m_hasDisplayFrame = true;
+    if (frame.hasSnapshot() && m_measurementResultsPanel) {
+        m_measurementResultsPanel->setSnapshot(resolvedLatestRunSnapshot());
+    }
+    // 多视口绑定路由（Phase 1）：viewportCount>1 时按各视口 ViewportBinding 分别投递底图/底云，
+    // PinnedNode 视口不被选择切换或其它模块的帧抢占；单视口沿用下方遗留路径（行为不变）。
+    if (m_displayManager && m_displayManager->viewportCount() > 1) {
+        if (frame.hasImage() && frame.hasSnapshot()) {
+            renderDisplayFrameToBoundViewports(frame);
+        } else if (frame.hasImage()) {
+            // 中间帧：显式视口（preferredViewport）优先；"main" 落到第一个非固定视口。
+            const QString targetViewport = midRoundFrameTargetViewport(frame);
+            m_displayingModuleId = frame.moduleId;
+            m_displayingImage2D = true;
+            m_displayManager->displayImage(frame.image, targetViewport, /*preserveView=*/true,
+                                           frame.coordinateProvenance);
+        } else if (frame.hasSnapshot()) {
+            // 仅快照帧（本轮无 2D 图像）：仍按绑定重解析底媒体，叠加在末尾统一刷新。
+            renderDisplayFrameToBoundViewports(frame);
+        }
+        // 同步显示（delayMs=0），此刻视口内容已是这一帧。
+        updateRenderModeComboForViewports();
+        if (frame.hasSnapshot()) {
+            updateMeasurementResultOnOverlay();
+        } else {
+            clearMeasurementOverlays();
+        }
+        return;
+    }
     if (frame.hasImage() && m_displayManager) {
         m_displayingModuleId = frame.moduleId;
         m_displayingImage2D = true;
@@ -708,6 +737,338 @@ void MainWindow::renderDisplayFrame(const DisplayFrame& frame) {
         // 中间帧无同轮快照：清除叠加，避免 A 帧图像搭配 B 轮结果（设计 §7.3）。
         clearMeasurementOverlays();
     }
+}
+
+// ---------------------------------------------------------------------------
+// 多视口绑定路由（Phase 1）：轮末快照帧按 ViewportBinding 分视口投递底图/底云
+// ---------------------------------------------------------------------------
+
+void MainWindow::renderDisplayFrameToBoundViewports(const DisplayFrame& frame) {
+    if (!m_displayManager) {
+        return;
+    }
+    // 媒体表一次取出（互斥锁保护下的拷贝）；条目身份在 renderViewportBaseMedia 内校验。
+    const QMap<QString, DisplayMediaEntry> media = RunEngine::instance().latestDisplayMedia();
+    for (const QString& viewportId : m_displayManager->viewportOrder()) {
+        ViewportWidget* viewport = m_displayManager->viewport(viewportId);
+        if (!viewport || !viewport->isVisible()) {
+            continue;
+        }
+        const ViewportBinding binding = m_displayManager->viewportBinding(viewportId);
+        QString moduleId;
+        QString regionId;
+        if (!resolveViewportMediaSource(binding, frame, media, moduleId, regionId,
+                                        /*allowExplicitViewportFrame=*/true)) {
+            continue; // 无可解析来源：保持视口现有内容，不清屏
+        }
+        renderViewportBaseMedia(viewportId, moduleId, regionId, frame, media);
+    }
+}
+
+bool MainWindow::resolveViewportMediaSource(const ViewportBinding& binding, const DisplayFrame& frame,
+                                            const QMap<QString, DisplayMediaEntry>& media, QString& moduleId,
+                                            QString& regionId, bool allowExplicitViewportFrame) const {
+    moduleId.clear();
+    regionId.clear();
+    // 绑定里的区域 id 兼容 "region:rect_1" 写法（与端口 id 一致），统一剥前缀。
+    const auto stripRegionPrefix = [](QString region) {
+        return region.startsWith(QStringLiteral("region:")) ? region.section(QLatin1Char(':'), 1) : region;
+    };
+    switch (binding.sourceMode) {
+    case ViewportSourceMode::PinnedNode:
+        // 固定视口只响应对应节点/区域；切换主选择时不被抢占。
+        moduleId = binding.pinnedNodeId;
+        regionId = stripRegionPrefix(binding.pinnedRegionId);
+        break;
+    case ViewportSourceMode::FlowOverview: {
+        // 全流程共享底图/底云：优先当前帧归属模块；否则取生产序最早的同轮媒体条目。
+        if (!frame.moduleId.isEmpty()) {
+            moduleId = frame.moduleId;
+            break;
+        }
+        bool found = false;
+        quint64 earliestFrameId = 0;
+        for (auto it = media.constBegin(); it != media.constEnd(); ++it) {
+            if (it.key().contains(QStringLiteral("::"))) {
+                continue; // 区域条目不作共享底图
+            }
+            const DisplayMediaEntry& entry = it.value();
+            if (!entry.matchesIdentity(frame.jobId, frame.runId) || !entry.hasImage()) {
+                continue;
+            }
+            if (!found || entry.frameId < earliestFrameId) {
+                found = true;
+                earliestFrameId = entry.frameId;
+                moduleId = it.key();
+            }
+        }
+        break;
+    }
+    case ViewportSourceMode::FollowSelection:
+    default:
+        // Phase 1 × Phase 5 协同：轮末快照结算时，若本轮已有展示模块通过 preferredViewport()
+        // 显式直投该视口（且有有效图像并匹配当前 (jobId, runId)），保留该直投画面，
+        // 防止默认 FollowSelection 把其它选中模块覆写上去。
+        if (allowExplicitViewportFrame && !binding.viewportId.isEmpty()) {
+            const DisplayFrame explicitFrame = RunEngine::instance().latestDisplayFrame(binding.viewportId);
+            if (explicitFrame.hasImage() && !explicitFrame.moduleId.isEmpty() &&
+                explicitFrame.matchesIdentity(frame.jobId, frame.runId)) {
+                moduleId = explicitFrame.moduleId;
+                break;
+            }
+        }
+        if (!m_selectedModuleId.isEmpty()) {
+            moduleId = m_selectedModuleId;
+            regionId = stripRegionPrefix(m_selectedRegionId);
+        } else if (!frame.moduleId.isEmpty()) {
+            moduleId = frame.moduleId; // 无选择：跟随当前帧（遗留语义）
+        }
+        break;
+    }
+    return !moduleId.isEmpty();
+}
+
+void MainWindow::renderViewportBaseMedia(const QString& viewportId, const QString& moduleId, const QString& regionId,
+                                         const DisplayFrame& frame, const QMap<QString, DisplayMediaEntry>& media) {
+    if (!m_displayManager) {
+        return;
+    }
+    ViewportWidget* viewport = m_displayManager->viewport(viewportId);
+    if (!viewport) {
+        return;
+    }
+    // --- 底图：媒体表条目（身份校验：旧 job/旧轮条目丢弃）→ 当前帧图像（来源即帧归属模块时）---
+    const auto findMedia = [&](const QString& key) -> const DisplayMediaEntry* {
+        auto it = media.constFind(key);
+        if (it == media.constEnd()) {
+            return nullptr;
+        }
+        const DisplayMediaEntry& entry = it.value();
+        if (!entry.matchesIdentity(frame.jobId, frame.runId) || !entry.hasImage()) {
+            return nullptr;
+        }
+        return &it.value();
+    };
+    const DisplayMediaEntry* entry =
+        regionId.isEmpty() ? nullptr : findMedia(RunEngine::displayMediaKey(moduleId, regionId));
+    if (!entry) {
+        entry = findMedia(RunEngine::displayMediaKey(moduleId));
+    }
+    QImage image;
+    ImageCoordinateProvenance provenance;
+    if (entry) {
+        image = entry->media.toQImage();
+        provenance = entry->coordinateProvenance;
+    } else if (moduleId == frame.moduleId && frame.hasImage()) {
+        image = frame.image;
+        provenance = frame.coordinateProvenance;
+    }
+    // --- 底云：轮末快照的每模块 PointCloud → 区域/主输出图像附带的点云 ---
+    QVariant cloudVariant;
+    if (frame.hasSnapshot()) {
+        cloudVariant = frame.moduleDataSnapshot.value(moduleId).value(QString::fromLatin1(MeasurementKeys::PointCloud));
+    }
+    const auto cloud = MeasurementData::pointCloudRef(cloudVariant, nullptr);
+    const bool hasCloud = cloud && !cloud->isEmpty();
+    // --- 投递：双数据/仅图像/仅点云三分支，全部显式路由到目标视口 ---
+    if (!image.isNull() && hasCloud) {
+        DisplayData cloudData;
+        cloudData.variant() = *cloud;
+        m_displayRequestModuleId = moduleId; // dataDisplayed 按请求者记录模块→视口归属
+        m_displayingModuleId = moduleId;
+        m_displayingImage2D = false;
+        m_displayManager->displayDualDataToViewport(image, cloudData, viewportId, /*delayMs=*/0,
+                                                    /*preserveView=*/true);
+    } else if (!image.isNull()) {
+        m_displayRequestModuleId = moduleId;
+        m_displayingModuleId = moduleId;
+        m_displayingImage2D = true;
+        m_displayManager->displayImage(image, viewportId, /*preserveView=*/true, provenance);
+    } else if (hasCloud) {
+        DisplayData cloudData;
+        cloudData.variant() = *cloud;
+        m_displayRequestModuleId = moduleId;
+        m_displayingModuleId.clear(); // 云视口无 2D 模块归属（与 displayImage 双数据分支一致）
+        m_displayingImage2D = false;
+        m_displayManager->displayToViewport(cloudData, viewportId, /*delayMs=*/0, /*preserveView=*/true);
+    }
+    // 来源既无图像也无点云：保持视口现有内容（空帧不清屏，等待下一次有效帧）。
+}
+
+QString MainWindow::midRoundFrameTargetViewport(const DisplayFrame& frame) const {
+    if (!m_displayManager) {
+        return frame.viewportId;
+    }
+    // 显式视口（展示模块 preferredViewport()）优先。
+    if (!frame.viewportId.isEmpty() && frame.viewportId != QStringLiteral("main")) {
+        return frame.viewportId;
+    }
+    // "main" 中间帧：落到第一个可见的非固定视口，不抢占 PinnedNode 视口内容。
+    QString firstFallback;
+    for (const QString& viewportId : m_displayManager->viewportOrder()) {
+        ViewportWidget* viewport = m_displayManager->viewport(viewportId);
+        if (!viewport || !viewport->isVisible()) {
+            continue;
+        }
+        if (firstFallback.isEmpty()) {
+            firstFallback = viewportId;
+        }
+        if (m_displayManager->viewportBinding(viewportId).sourceMode != ViewportSourceMode::PinnedNode) {
+            return viewportId;
+        }
+    }
+    // 全部被固定（或无可见视口）：回退第一个可见视口，保持遗留「总要有地方显示」语义。
+    return firstFallback.isEmpty() ? QStringLiteral("main") : firstFallback;
+}
+
+void MainWindow::refreshSelectionBoundViewports(const QString& instanceId) {
+    // 仅多视口有意义：单视口沿用遗留选择显示路径（IDisplayPort 门控）。
+    if (!m_displayManager || m_displayManager->viewportCount() <= 1) {
+        return;
+    }
+    // 归属请求者只在本次刷新内有效（RAII 清理，见 refreshViewportFromLatestFrame）。
+    struct DisplayRequestScope {
+        QString* slot;
+        ~DisplayRequestScope() {
+            slot->clear();
+        }
+    } requestScope{&m_displayRequestModuleId};
+    // CropImage 框选编辑会话期间不介入（遗留路径负责源图与区域叠加）。
+    if (displayCropSourceForEditing(instanceId)) {
+        return;
+    }
+    // 无同轮快照帧：不刷新底媒体（避免旧图配新选择），叠加链由 selectModule 末尾统一处理。
+    if (!m_hasDisplayFrame || !m_latestDisplayFrame.hasSnapshot()) {
+        return;
+    }
+    const DisplayFrame frame = m_latestDisplayFrame;
+    const QMap<QString, DisplayMediaEntry> media = RunEngine::instance().latestDisplayMedia();
+    for (const QString& viewportId : m_displayManager->viewportOrder()) {
+        ViewportWidget* viewport = m_displayManager->viewport(viewportId);
+        if (!viewport || !viewport->isVisible()) {
+            continue;
+        }
+        const ViewportBinding binding = m_displayManager->viewportBinding(viewportId);
+        if (binding.sourceMode != ViewportSourceMode::FollowSelection) {
+            continue; // 固定/概览视口不被选择切换抢占
+        }
+        QString moduleId;
+        QString regionId;
+        if (!resolveViewportMediaSource(binding, frame, media, moduleId, regionId)) {
+            continue;
+        }
+        renderViewportBaseMedia(viewportId, moduleId, regionId, frame, media);
+    }
+    updateRenderModeComboForViewports();
+}
+
+// ---------------------------------------------------------------------------
+// 来源绑定入口（Phase 2）：菜单选择 → 绑定更新 + 持久化 + 立即重渲
+// ---------------------------------------------------------------------------
+
+void MainWindow::onViewportBindingRequested(const QString& viewportId, const ViewportBinding& binding) {
+    if (!m_displayManager || viewportId.isEmpty()) {
+        return;
+    }
+    ViewportBinding normalized = binding;
+    normalized.viewportId = viewportId;
+    if (normalized.flowId.isEmpty()) {
+        normalized.flowId = QStringLiteral("main");
+    }
+    // setViewportBinding 触发 viewportBindingChanged → syncViewportBindingUi（菜单勾选态 + 标签）。
+    m_displayManager->setViewportBinding(normalized);
+    if (Project* project = ProjectManager::instance().currentProject()) {
+        project->setViewportBindings(m_displayManager->allViewportBindings());
+    }
+    // 立即从最近一次快照重渲染该视口（无需等待下次运行）。
+    refreshViewportFromLatestFrame(viewportId);
+}
+
+void MainWindow::syncViewportBindingUi(const ViewportBinding& changed) {
+    Q_UNUSED(changed);
+    if (!m_displayManager) {
+        return;
+    }
+    // 双向同步：第一视口的 FlowOverview ⇄ 「主视口多区域概览」菜单勾选态。
+    const QStringList order = m_displayManager->viewportOrder();
+    if (m_viewportOverviewAction && !order.isEmpty()) {
+        const ViewportBinding primary = m_displayManager->viewportBinding(order.first());
+        const bool checked = primary.sourceMode == ViewportSourceMode::FlowOverview;
+        if (m_viewportOverviewAction->isChecked() != checked) {
+            const QSignalBlocker blocker(m_viewportOverviewAction);
+            m_viewportOverviewAction->setChecked(checked);
+        }
+    }
+    // 刷新所有视口的来源按钮文案/勾选态。
+    for (ViewportWidget* viewport : m_displayManager->allViewports()) {
+        if (viewport) {
+            viewport->updateSourceBindingUi(m_displayManager->viewportBinding(viewport->viewportId()));
+        }
+    }
+}
+
+void MainWindow::refreshViewportFromLatestFrame(const QString& viewportId) {
+    if (!m_displayManager) {
+        return;
+    }
+    // 归属请求者只在本次刷新内有效（与 renderDisplayFrame 同一 RAII 约定），
+    // 防止陈旧值污染后续 dataDisplayed 的模块→视口归属。
+    struct DisplayRequestScope {
+        QString* slot;
+        ~DisplayRequestScope() {
+            slot->clear();
+        }
+    } requestScope{&m_displayRequestModuleId};
+    if (!m_hasDisplayFrame || !m_latestDisplayFrame.hasSnapshot()) {
+        // 无同轮快照帧：底媒体不动，只走叠加链（无快照时表现为清除叠加）。
+        updateMeasurementResultOnOverlay();
+        return;
+    }
+    const DisplayFrame frame = m_latestDisplayFrame;
+    const QMap<QString, DisplayMediaEntry> media = RunEngine::instance().latestDisplayMedia();
+    const ViewportBinding binding = m_displayManager->viewportBinding(viewportId);
+    QString moduleId;
+    QString regionId;
+    if (resolveViewportMediaSource(binding, frame, media, moduleId, regionId)) {
+        renderViewportBaseMedia(viewportId, moduleId, regionId, frame, media);
+    }
+    // 叠加按各视口绑定重新解析（含本视口）；渲染模式菜单与视口内容同步。
+    updateMeasurementResultOnOverlay();
+    updateRenderModeComboForViewports();
+}
+
+QList<ViewportSourceEntry> MainWindow::currentViewportSourceEntries() const {
+    QList<ViewportSourceEntry> entries;
+    Project* project = ProjectManager::instance().currentProject();
+    if (!project) {
+        return entries;
+    }
+    for (const ModuleInstance& instance : project->modules()) {
+        if (instance.id.isEmpty()) {
+            continue;
+        }
+        ViewportSourceEntry entry;
+        entry.nodeId = instance.id;
+        entry.nodeLabel = instance.name;
+        if (entry.nodeLabel.isEmpty()) {
+            entry.nodeLabel = PluginManager::instance().pluginInfo(instance.moduleId).name;
+        }
+        if (entry.nodeLabel.isEmpty()) {
+            entry.nodeLabel = instance.id;
+        }
+        // 多区域模块（CropImage 等）：regionSpecs 提供动态区域清单（id + label）。
+        const QJsonArray specs = instance.params.value(QStringLiteral("regionSpecs")).toArray();
+        for (const QJsonValue& specValue : specs) {
+            const QJsonObject spec = specValue.toObject();
+            const QString regionId = spec.value(QStringLiteral("id")).toString();
+            if (regionId.isEmpty()) {
+                continue;
+            }
+            entry.regions.append(qMakePair(regionId, spec.value(QStringLiteral("label")).toString()));
+        }
+        entries.append(std::move(entry));
+    }
+    return entries;
 }
 
 void MainWindow::updateDisplayCaptureForVisibility() {

@@ -6,6 +6,7 @@
 #include "AnnotationSessionTransform.h"
 #include "SamPredictor.h"
 #include "ToolSchema.h"
+#include "VisualTuningHelpers.h"
 #include "base/ModuleBase.h"
 #include "common/Logger.h"
 #include "common/UserManager.h"
@@ -113,7 +114,8 @@ QJsonObject AgentActor::getModuleParamsSchema(const QJsonObject& params) {
                 {"parameters", info.ui.value(QStringLiteral("parameters")).toObject()},
                 {"ports", QJsonObject{{"inputs", portSpecsToJson(info.inputPorts)},
                                       {"outputs", portSpecsToJson(info.outputPorts)}}},
-                {"results", info.ui.value(QStringLiteral("results")).toObject()}};
+                {"results", info.ui.value(QStringLiteral("results")).toObject()},
+                {"tuningHints", VisualTuningHelpers::tuningHintsForPlugin(info.name, info.category)}};
         const QJsonObject defaults = mod->defaultParams();
         const QJsonObject uiParams = info.ui.value(QStringLiteral("parameters")).toObject();
         QJsonObject descriptors;
@@ -169,6 +171,7 @@ QJsonObject AgentActor::getModuleParamsSchema(const QJsonObject& params) {
         schema["ports"] =
             QJsonObject{{"inputs", portSpecsToJson(info.inputPorts)}, {"outputs", portSpecsToJson(info.outputPorts)}};
         schema["results"] = info.ui.value(QStringLiteral("results")).toObject();
+        schema["tuningHints"] = VisualTuningHelpers::tuningHintsForPlugin(info.name, info.category);
         m_schemaCache[cacheKey] = schema;
     }
     const QJsonObject current = instance ? instance->params : QJsonObject();

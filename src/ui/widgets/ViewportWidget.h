@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/display/DisplayData.h"
+#include "core/display/ViewportBinding.h"
 #include "core/geometry/MeasurementData.h"
 
 #include <QAction>
@@ -66,6 +67,7 @@ public:
         return m_3dContent;
     }
     QImage currentImage() const;
+    QImage captureRenderSnapshot() const;
     ImageCoordinateProvenance imageCoordinateProvenance() const {
         return m_imageCoordinateProvenance;
     }
@@ -169,7 +171,40 @@ public:
      */
     void setReadoutVerdict(const QString& text, bool ok);
 
+    // ===== 来源绑定入口（Phase 2） =====
+    // 工具栏左侧的紧凑下拉按钮（objectName = ViewportSourceButton_<id>）：
+    // 跟随选中 / 全流概览 / 固定模块·区域（动态菜单由 provider 提供）。
+    // 用户选择后发出 bindingRequested，由 MainWindow 统一更新绑定、持久化并重渲染。
+    void setSourceEntriesProvider(std::function<QList<ViewportSourceEntry>()> provider);
+    // 用当前绑定刷新按钮文案（跟随/概览/节点 (区域)）与菜单勾选态。
+    void updateSourceBindingUi(const ViewportBinding& binding);
+    QToolButton* sourceButton() const {
+        return m_sourceButton;
+    }
+
+    // ===== 临时单格放大（Phase 3） =====
+    // 浮动工具条上的专用按钮（objectName = ViewportMaximizeBtn_<id>）：点击发出
+    // soloRequested，由 MainWindow 转 DisplayManager::toggleSoloViewport；
+    // setSoloButtonChecked 由 MainWindow 按 soloViewportChanged 回填权威状态。
+    void setSoloButtonChecked(bool checked);
+    QToolButton* soloButton() const {
+        return m_soloButton;
+    }
+
+    // ===== 弹出独立窗口 / 归位（Phase 4） =====
+    // 工具条按钮（objectName = ViewportPopOutBtn_<id>）：点击发出 popOutToggled，
+    // 由 MainWindow 负责 reparent 到 DetachableHostWindow（弹出）或归位；
+    // setPoppedOut 切换按钮文案（弹出 ⇄ 归位）。
+    void setPoppedOut(bool poppedOut);
+
+    // 跨顶层窗口 reparent 后的 GL 兜底：按缓存点云重投递（渲染器 CPU 侧缓冲
+    // 在新上下文上惰性重上传 VBO/Shader，防止黑屏）。
+    void refresh3DContentAfterReparent();
+
 signals:
+    void bindingRequested(const QString& viewportId, const ViewportBinding& binding);
+    void soloRequested(const QString& viewportId);
+    void popOutToggled(const QString& viewportId);
     void viewportClosed(const QString& viewportId);
     void titleChanged(const QString& viewportId, const QString& title);
     void imageDisplayed();
@@ -191,6 +226,8 @@ protected:
     // 浮动工具条会被算到画布左上角去。
     void resizeEvent(QResizeEvent* event) override;
     void showEvent(QShowEvent* event) override;
+    // 跨顶层窗口 reparent（Phase 4 弹出/归位）：GL 上下文可能重建，触发内容兜底重投递。
+    void changeEvent(QEvent* event) override;
 
 private slots:
     void onCloseClicked();
@@ -207,6 +244,9 @@ private:
     void advanceContentGeneration();
     void setupUi();
     void createActions();
+    // 按 provider 提供的模块/区域列表重建「固定模块/区域」子菜单（aboutToShow 与
+    // updateSourceBindingUi 时都会重建，保证标签最新）。
+    void rebuildSourcePinMenu();
     void switchTo2D();
     void switchTo3D();
     void updateToggleAction();
@@ -269,6 +309,21 @@ private:
     QToolButton* m_colorModeBtn = nullptr;
     QAction* m_colorModeAction = nullptr;
     QStringList m_renderModeNames;
+
+    // 来源绑定入口（Phase 2）
+    QToolButton* m_sourceButton = nullptr;
+    QMenu* m_sourceMenu = nullptr;
+    QAction* m_sourceFollowAction = nullptr;
+    QAction* m_sourceOverviewAction = nullptr;
+    QMenu* m_sourcePinMenu = nullptr;
+    std::function<QList<ViewportSourceEntry>()> m_sourceEntriesProvider;
+    ViewportBinding m_sourceBinding; // 最近一次绑定的本地缓存（菜单勾选/文案用）
+
+    // 临时单格放大按钮（Phase 3）
+    QToolButton* m_soloButton = nullptr;
+    // 弹出独立窗口/归位按钮（Phase 4）
+    QToolButton* m_popOutBtn = nullptr;
+    bool m_poppedOut = false;
 
     DisplayMode m_displayMode = DisplayMode::Auto2D;
     bool m_isDarkTheme = true;

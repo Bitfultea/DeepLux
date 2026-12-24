@@ -11,6 +11,7 @@
 #include <QMap>
 #include <QPointer>
 #include <QScrollArea>
+#include <QShowEvent>
 #include <QSpinBox>
 #include <QStringList>
 #include <QVBoxLayout>
@@ -53,9 +54,13 @@ signals:
     // 参数元数据声明了 viewportPick 时，由参数区的按钮触发：请求在主视窗中交互输入该参数
     void viewportInputRequested(const QString& moduleId, const QString& key);
 
+protected:
+    void showEvent(QShowEvent* event) override;
+
 private:
     void setupUi();
     void loadParams();
+    void syncScrollContentGeometry();
     void createParamWidget(const QString& key, const QJsonObject& paramInfo);
 
     QWidget* createTextWidget(const QString& key, const QJsonObject& info);
@@ -63,7 +68,7 @@ private:
     QWidget* createBoolWidget(const QString& key, const QJsonObject& info);
     QWidget* createChoiceWidget(const QString& key, const QJsonObject& info);
     // 数值矩阵（二维数值数组）参数：逐行逐项编辑，整表提交
-    QWidget* createMatrixWidget(const QString& key, const QJsonObject& info);
+    QWidget* createMatrixWidget(const QString& key, const QJsonObject& info, QWidget* parent = nullptr);
 
     // 提交参数：构造候选 JSON、调用 validateParams、失败则保持旧值并标红
     bool commitParam(const QString& key, const QVariant& value);

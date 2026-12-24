@@ -42,6 +42,12 @@ public:
     bool hasCompletedOutputSnapshotForTest() const;
     void resetParallelPoolStartCountForTest();
     int parallelPoolStartCountForTest() const;
+    // 多视口绑定路由（Phase 1）：直接写入按模块媒体表条目（绕过显示捕获门控）。
+    void storeDisplayMediaEntryForTest(const QString& key, const DisplayMediaEntry& entry);
+    // 单步游标/流水线数据/失效集观察（增量同步回归测试用）。
+    ImageData stepPipelineDataForTest() const;
+    QString stepCurrentModuleNameForTest() const;
+    QSet<QString> invalidatedInStepForTest() const;
 
 private:
     RunEngine& m_engine;

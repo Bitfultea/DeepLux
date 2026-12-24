@@ -20,6 +20,18 @@ QVariantMap RunEngineTestAccess::loopMetadataForTest() const {
     return m_engine.loopMetadataForTest();
 }
 
+ImageData RunEngineTestAccess::stepPipelineDataForTest() const {
+    return m_engine.stepPipelineDataForTest();
+}
+
+QString RunEngineTestAccess::stepCurrentModuleNameForTest() const {
+    return m_engine.stepCurrentModuleNameForTest();
+}
+
+QSet<QString> RunEngineTestAccess::invalidatedInStepForTest() const {
+    return m_engine.invalidatedInStepForTest();
+}
+
 void RunEngineTestAccess::setModuleExecutionAffinityForTest(const QString& moduleName, ExecutionAffinity affinity) {
     m_engine.setModuleExecutionAffinityForTest(moduleName, affinity);
 }
@@ -109,6 +121,10 @@ void RunEngineTestAccess::resetParallelPoolStartCountForTest() {
 
 int RunEngineTestAccess::parallelPoolStartCountForTest() const {
     return DeepLux::parallelPoolStartCountForTest();
+}
+
+void RunEngineTestAccess::storeDisplayMediaEntryForTest(const QString& key, const DisplayMediaEntry& entry) {
+    m_engine.storeDisplayMediaEntry(key, entry);
 }
 
 void FlowExecutionServiceTestAccess::setAfterStartSettledHookForTest(std::function<void()> hook) {

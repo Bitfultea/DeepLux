@@ -45,8 +45,17 @@ public:
         return tr("旋转矩形数组批量裁剪，输出裁剪图组");
     }
 
+    struct CropRegionSpec {
+        QString id;
+        QString label;
+    };
+
+    /// 按 rectangles 与可选 regionSpecs 生成稳定的区域 ID/标签列表。
+    static QList<CropRegionSpec> resolvedRegionSpecs(const QJsonObject& params);
+
     bool initialize() override;
     void shutdown() override;
+    QList<PortSpec> outputPorts() const override;
     // 阶7 批4复核（P1-2）：高级配置页保留 JSON 数组整表编辑（validateParams+
     // setParams 写入）；检查器参数区另有逐项直接编辑入口。
     QWidget* createConfigWidget() override;

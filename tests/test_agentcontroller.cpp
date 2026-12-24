@@ -36,6 +36,7 @@
 #undef private
 
 #include "core/agent/AgentActor.h"
+#include "core/agent/AgentSessionStore.h"
 #include "core/agent/GuiEvent.h"
 #include "core/agent/ILLMClient.h"
 #include "core/agent/ToolSchema.h"
@@ -50,6 +51,8 @@
 #include "core/model/Annotation.h"
 #include "core/model/Project.h"
 #include "project_json_test_helpers.h"
+
+#include <ui/views/MainWindow.h>
 
 using namespace DeepLux;
 
@@ -1404,6 +1407,7 @@ private slots:
         AgentController::instance().setContextLimitsForTest(128000, 6000, 24, 24);
         AgentController::instance().setTurnDeadlineMsForTest(-1);
         AgentController::instance().setTurnDeadlineConfigForTest(-1);
+        AgentController::instance().setCompactionModeForTest(QString()); // Phase 3：防测试间模式覆盖泄漏
 
         m_mock = new MockLLMClient(&AgentController::instance());
         m_oldClient = AgentController::instance().llmClient();
@@ -3022,6 +3026,336 @@ private slots:
                  QStringLiteral("https://api.example.test/v1/chat/completions"));
         QCOMPARE(OpenAILLMClient::normalizeEndpoint(QStringLiteral("http://localhost:8080/custom")),
                  QStringLiteral("http://localhost:8080/custom"));
+    }
+
+    // P0-1：parallel_tool_calls 显式开关 + strict Structured Outputs Schema。
+    // 默认关闭时请求形状与既有完全一致（不携带新键）。
+    void testParallelToolCallsAndStrictSchemaBody() {
+        OpenAILLMClient client;
+        client.setToolsEnabled(true);
+        ToolDefinition tool;
+        tool.name = QStringLiteral("demo_tool");
+        tool.description = QStringLiteral("demo");
+        tool.params = {
+            ToolParam(QStringLiteral("nodeName"), QStringLiteral("string"), QStringLiteral("node"), true),
+            ToolParam(QStringLiteral("format"), QStringLiteral("enum"), QStringLiteral("fmt"), false,
+                      QJsonValue(QStringLiteral("png")), {QStringLiteral("png"), QStringLiteral("jpg")}),
+            ToolParam(QStringLiteral("depth"), QStringLiteral("integer"), QStringLiteral("depth"), false,
+                      QJsonValue(1)),
+            ToolParam(QStringLiteral("meta"), QStringLiteral("json"), QStringLiteral("free-form metadata"), false,
+                      QJsonValue()),
+            ToolParam(QStringLiteral("payload"), QStringLiteral("json"), QStringLiteral("typed payload"), true)};
+        AgentConversation context;
+
+        // 默认关：无 parallel_tool_calls、无 strict、schema 保持原形状。
+        const QJsonObject plainBody = client.buildRequestBody(context, {tool});
+        QVERIFY(!plainBody.contains(QStringLiteral("parallel_tool_calls")));
+        const QJsonObject plainFunction = plainBody.value(QStringLiteral("tools"))
+                                              .toArray()
+                                              .first()
+                                              .toObject()
+                                              .value(QStringLiteral("function"))
+                                              .toObject();
+        QVERIFY(!plainFunction.contains(QStringLiteral("strict")));
+        // 默认关：default 字段保留（既有请求形状不变）。
+        const QJsonObject plainProperties =
+            plainFunction.value(QStringLiteral("parameters")).toObject().value(QStringLiteral("properties")).toObject();
+        QVERIFY(plainProperties.value(QStringLiteral("depth")).toObject().contains(QStringLiteral("default")));
+
+        // 显式开启：并行开关 + strict schema（全属性 required + 封闭 + 可选参数 null 联合）。
+        client.setParallelToolCalls(true);
+        client.setStrictToolSchema(true);
+        const QJsonObject body = client.buildRequestBody(context, {tool});
+        QCOMPARE(body.value(QStringLiteral("parallel_tool_calls")).toBool(), true);
+        const QJsonObject function = body.value(QStringLiteral("tools"))
+                                         .toArray()
+                                         .first()
+                                         .toObject()
+                                         .value(QStringLiteral("function"))
+                                         .toObject();
+        QCOMPARE(function.value(QStringLiteral("strict")).toBool(), true);
+        const QJsonObject parameters = function.value(QStringLiteral("parameters")).toObject();
+        QCOMPARE(parameters.value(QStringLiteral("additionalProperties")).toBool(), false);
+        const QJsonArray required = parameters.value(QStringLiteral("required")).toArray();
+        QCOMPARE(required.size(), 5); // 全部属性进 required（Structured Outputs 约定）
+        const QJsonObject properties = parameters.value(QStringLiteral("properties")).toObject();
+        // 必选参数保持原类型。
+        QCOMPARE(properties.value(QStringLiteral("nodeName")).toObject().value(QStringLiteral("type")).toString(),
+                 QStringLiteral("string"));
+        // 可选枚举参数：type → [string,null] 联合，enum 追加 null。
+        const QJsonObject format = properties.value(QStringLiteral("format")).toObject();
+        const QJsonArray formatType = format.value(QStringLiteral("type")).toArray();
+        QCOMPARE(formatType.size(), 2);
+        QCOMPARE(formatType.first().toString(), QStringLiteral("string"));
+        // 可空类型第二元素必须是字符串 "null"（JSON Schema 类型名），而非 JSON null。
+        QCOMPARE(formatType.last().toString(), QStringLiteral("null"));
+        QVERIFY(format.value(QStringLiteral("enum")).toArray().last().isNull());
+        // 可选整型参数：type → [integer,null] 联合；default 被剥离（默认值由执行器补齐）。
+        const QJsonArray depthType =
+            properties.value(QStringLiteral("depth")).toObject().value(QStringLiteral("type")).toArray();
+        QCOMPARE(depthType.size(), 2);
+        QCOMPARE(depthType.first().toString(), QStringLiteral("integer"));
+        QCOMPARE(depthType.last().toString(), QStringLiteral("null"));
+        QVERIFY(!properties.value(QStringLiteral("depth")).toObject().contains(QStringLiteral("default")));
+        // json 类型参数（anyOf 已含 null 分支）：规范化不重复追加；object 分支剥离 additionalProperties:true。
+        const QJsonArray metaAlts =
+            properties.value(QStringLiteral("meta")).toObject().value(QStringLiteral("anyOf")).toArray();
+        QVERIFY(!metaAlts.isEmpty());
+        int nullBranches = 0;
+        for (const QJsonValue& alt : metaAlts) {
+            const QJsonObject altObj = alt.toObject();
+            const QString altType = altObj.value(QStringLiteral("type")).toString();
+            if (altType == QLatin1String("null"))
+                ++nullBranches;
+            if (altType == QLatin1String("object"))
+                QVERIFY(!altObj.contains(QStringLiteral("additionalProperties")));
+        }
+        QCOMPARE(nullBranches, 1);
+        // 必选 json 参数（payload）：anyOf object 分支同样剥离 additionalProperties:true；null 分支保留。
+        const QJsonArray payloadAlts =
+            properties.value(QStringLiteral("payload")).toObject().value(QStringLiteral("anyOf")).toArray();
+        bool payloadObjStripped = false;
+        bool payloadNullKept = false;
+        for (const QJsonValue& alt : payloadAlts) {
+            const QJsonObject altObj = alt.toObject();
+            const QString altType = altObj.value(QStringLiteral("type")).toString();
+            if (altType == QLatin1String("object"))
+                payloadObjStripped = !altObj.contains(QStringLiteral("additionalProperties"));
+            if (altType == QLatin1String("null"))
+                payloadNullKept = true;
+        }
+        QVERIFY(payloadObjStripped);
+        QVERIFY(payloadNullKept);
+    }
+
+    // 重启上下文恢复（P2-7）：工程打开时自动恢复上次保存的 Agent 会话——
+    // 仅在当前对话为空且配置允许（agent/autoRestoreSession 默认 true）时生效。
+    void testAutoRestoreAgentSessionOnProjectOpen() {
+        struct RestoreAppData {
+            bool wasSet = qEnvironmentVariableIsSet("DEEPLUX_APP_DATA_DIR");
+            QByteArray oldValue = qgetenv("DEEPLUX_APP_DATA_DIR");
+            ~RestoreAppData() {
+                if (wasSet)
+                    qputenv("DEEPLUX_APP_DATA_DIR", oldValue);
+                else
+                    qunsetenv("DEEPLUX_APP_DATA_DIR");
+            }
+        } restore;
+
+        QTemporaryDir appData;
+        QVERIFY(appData.isValid());
+        qputenv("DEEPLUX_APP_DATA_DIR", appData.path().toUtf8());
+
+        AgentController& controller = AgentController::instance();
+        controller.clearConversation();
+        QVERIFY(!controller.hasConversationHistory());
+
+        MainWindow window;
+        window.show();
+        QCoreApplication::processEvents();
+
+        QVERIFY(ProjectManager::instance().newProject());
+        QTemporaryDir projectDir;
+        QVERIFY(projectDir.isValid());
+        const QString projectPath = projectDir.filePath(QStringLiteral("agent-restore.dproj"));
+        Project* project = ProjectManager::instance().currentProject();
+        QVERIFY(project);
+        QVERIFY(project->save(projectPath));
+
+        // 种子「上次会话」（等价于上次运行轮末的自动保存）。
+        AgentSessionStore::SessionData data;
+        data.sessionId = QStringLiteral("seed-session");
+        data.projectKey = AgentSessionStore::projectKeyFor(project);
+        AgentMessage userMessage;
+        userMessage.role = QStringLiteral("user");
+        userMessage.content = QStringLiteral("种子用户消息：调整裁剪区域");
+        AgentMessage assistantMessage;
+        assistantMessage.role = QStringLiteral("assistant");
+        assistantMessage.content = QStringLiteral("种子回复：已记录 region rect_1 参数");
+        data.messages.append(userMessage);
+        data.messages.append(assistantMessage);
+        QVERIFY(AgentSessionStore::saveSession(project, data));
+
+        // 模拟重启：清空对话 → 关闭工程 → 重新打开（触发 onProjectOpened 自动恢复）。
+        controller.clearConversation();
+        QVERIFY(!controller.hasConversationHistory());
+        ProjectManager::instance().closeProject();
+        QCoreApplication::processEvents();
+        QVERIFY(ProjectManager::instance().openProject(projectPath));
+        QCoreApplication::processEvents();
+
+        QVERIFY2(controller.hasConversationHistory(), "session must auto-restore on project open");
+        QCOMPARE(controller.conversationHistory().size(), 2);
+        bool foundSeed = false;
+        for (const AgentMessage& message : controller.conversationHistory()) {
+            if (message.content.contains(QStringLiteral("种子用户消息"))) {
+                foundSeed = true;
+                break;
+            }
+        }
+        QVERIFY(foundSeed);
+
+        // 清理：不污染后续用例。
+        controller.clearConversation();
+        ProjectManager::instance().closeProject();
+        QCoreApplication::processEvents();
+    }
+
+    // 审核问题 #2a：工程关闭/切换必须隔离 Agent 对话——否则新工程因「对话非空」
+    // 跳过自动恢复、旧工程聊天记录泄漏进新工程，且轮末保存会覆盖新工程的 session.json。
+    void testProjectSwitchIsolatesAgentConversation() {
+        struct RestoreAppData {
+            bool wasSet = qEnvironmentVariableIsSet("DEEPLUX_APP_DATA_DIR");
+            QByteArray oldValue = qgetenv("DEEPLUX_APP_DATA_DIR");
+            ~RestoreAppData() {
+                if (wasSet)
+                    qputenv("DEEPLUX_APP_DATA_DIR", oldValue);
+                else
+                    qunsetenv("DEEPLUX_APP_DATA_DIR");
+            }
+        } restore;
+
+        QTemporaryDir appData;
+        QVERIFY(appData.isValid());
+        qputenv("DEEPLUX_APP_DATA_DIR", appData.path().toUtf8());
+
+        AgentController& controller = AgentController::instance();
+        MainWindow window;
+        window.show();
+        QCoreApplication::processEvents();
+
+        // 工程 A：种子会话并打开（自动恢复加载 A 的对话）。
+        QTemporaryDir dirA;
+        QVERIFY(dirA.isValid());
+        QVERIFY(ProjectManager::instance().newProject());
+        Project* projA = ProjectManager::instance().currentProject();
+        QVERIFY(projA);
+        const QString pathA = dirA.filePath(QStringLiteral("a.dproj"));
+        QVERIFY(projA->save(pathA));
+        AgentSessionStore::SessionData seedA;
+        seedA.sessionId = QStringLiteral("seed-a");
+        seedA.projectKey = AgentSessionStore::projectKeyFor(projA);
+        AgentMessage msgA;
+        msgA.role = QStringLiteral("user");
+        msgA.content = QStringLiteral("A 工程对话");
+        seedA.messages.append(msgA);
+        QVERIFY(AgentSessionStore::saveSession(projA, seedA));
+        controller.clearConversation();
+        ProjectManager::instance().closeProject();
+        QVERIFY(ProjectManager::instance().openProject(pathA));
+        QCoreApplication::processEvents();
+        QVERIFY(controller.hasConversationHistory());
+
+        // 关闭 A：对话必须被清空（旧行为：A 对话残留并泄漏进 B）。
+        ProjectManager::instance().closeProject();
+        QCoreApplication::processEvents();
+        QVERIFY2(!controller.hasConversationHistory(), "closing a project must clear the agent conversation");
+
+        // 打开 B（无会话）：对话保持空——不得残留 A 的对话。
+        QTemporaryDir dirB;
+        QVERIFY(dirB.isValid());
+        QVERIFY(ProjectManager::instance().newProject());
+        Project* projB = ProjectManager::instance().currentProject();
+        QVERIFY(projB);
+        const QString pathB = dirB.filePath(QStringLiteral("b.dproj"));
+        QVERIFY(projB->save(pathB));
+        ProjectManager::instance().closeProject();
+        QVERIFY(ProjectManager::instance().openProject(pathB));
+        QCoreApplication::processEvents();
+        QVERIFY2(!controller.hasConversationHistory(), "fresh project without session must stay empty");
+
+        // 给 B 种子会话并重开：B 恢复自己的对话（而非 A 的）。
+        Project* projB2 = ProjectManager::instance().currentProject();
+        QVERIFY(projB2);
+        AgentSessionStore::SessionData seedB;
+        seedB.sessionId = QStringLiteral("seed-b");
+        seedB.projectKey = AgentSessionStore::projectKeyFor(projB2);
+        AgentMessage msgB;
+        msgB.role = QStringLiteral("user");
+        msgB.content = QStringLiteral("B 工程对话");
+        seedB.messages.append(msgB);
+        QVERIFY(AgentSessionStore::saveSession(projB2, seedB));
+        controller.clearConversation();
+        ProjectManager::instance().closeProject();
+        QVERIFY(ProjectManager::instance().openProject(pathB));
+        QCoreApplication::processEvents();
+        QVERIFY(controller.hasConversationHistory());
+        QCOMPARE(controller.conversationHistory().size(), 1);
+        QVERIFY(controller.conversationHistory().first().content.contains(QStringLiteral("B 工程")));
+
+        controller.clearConversation();
+        ProjectManager::instance().closeProject();
+        QCoreApplication::processEvents();
+    }
+
+    // 审核问题 #2b：回滚到空对话检查点不得被最新会话的自动恢复覆盖
+    // （checkpointRestored → onProjectOpened 链路）；最新 session.json 应完好无损。
+    void testCheckpointRestoreWithEmptyHistoryNotOverwritten() {
+        struct RestoreAppData {
+            bool wasSet = qEnvironmentVariableIsSet("DEEPLUX_APP_DATA_DIR");
+            QByteArray oldValue = qgetenv("DEEPLUX_APP_DATA_DIR");
+            ~RestoreAppData() {
+                if (wasSet)
+                    qputenv("DEEPLUX_APP_DATA_DIR", oldValue);
+                else
+                    qunsetenv("DEEPLUX_APP_DATA_DIR");
+            }
+        } restore;
+
+        QTemporaryDir appData;
+        QVERIFY(appData.isValid());
+        qputenv("DEEPLUX_APP_DATA_DIR", appData.path().toUtf8());
+
+        AgentController& controller = AgentController::instance();
+        MainWindow window;
+        window.show();
+        QCoreApplication::processEvents();
+
+        // 打开工程并恢复非空会话（模拟「最近有对话」）。
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(ProjectManager::instance().newProject());
+        Project* proj = ProjectManager::instance().currentProject();
+        QVERIFY(proj);
+        const QString path = dir.filePath(QStringLiteral("cp.dproj"));
+        QVERIFY(proj->save(path));
+        AgentSessionStore::SessionData seed;
+        seed.sessionId = QStringLiteral("seed-cp");
+        seed.projectKey = AgentSessionStore::projectKeyFor(proj);
+        for (int i = 0; i < 2; ++i) {
+            AgentMessage msg;
+            msg.role = i == 0 ? QStringLiteral("user") : QStringLiteral("assistant");
+            msg.content = QStringLiteral("最新会话消息 %1").arg(i);
+            seed.messages.append(msg);
+        }
+        QVERIFY(AgentSessionStore::saveSession(proj, seed));
+        controller.clearConversation();
+        ProjectManager::instance().closeProject();
+        QVERIFY(ProjectManager::instance().openProject(path));
+        QCoreApplication::processEvents();
+        QVERIFY(controller.hasConversationHistory());
+
+        // 创建空对话检查点并回滚到它。
+        Project* projNow = ProjectManager::instance().currentProject();
+        QVERIFY(projNow);
+        const QString cpId =
+            AgentSessionStore::saveCheckpoint(QStringLiteral("empty-cp"), projNow, QList<AgentMessage>());
+        QVERIFY(!cpId.isEmpty());
+        QVERIFY(controller.restoreProjectCheckpoint(cpId));
+        QCoreApplication::processEvents();
+
+        QVERIFY2(!controller.hasConversationHistory(),
+                 "empty-conversation checkpoint must stay empty; auto-restore must not refill the latest session");
+
+        // 最新 session.json 完好（回滚未污染持久化会话）。
+        controller.clearConversation();
+        QVERIFY(controller.restoreSessionForCurrentProject());
+        QVERIFY(controller.hasConversationHistory());
+        QCOMPARE(controller.conversationHistory().size(), 2);
+
+        controller.clearConversation();
+        ProjectManager::instance().closeProject();
+        QCoreApplication::processEvents();
     }
 
     void testDeepSeekFlashImagePayloadAndBudget() {
@@ -6989,6 +7323,228 @@ private slots:
         QVERIFY(!controller.turnDeadlineExceeded());
         QCOMPARE(controller.state(), AgentController::AgentState::Thinking);
         controller.abortCurrentTurn();
+    }
+
+    // ---------------- Phase 3：LLM 摘要压缩（agent/compactionMode = digest|llm） ----------------
+
+    QList<AgentMessage> seedCompactionHistory() {
+        // 41 条：早期区 [0,38) = 旧请求/结论 + 一个旧工具对（idx 5/6）；
+        // idx 38/39 = 最近一个完整工具组（受保护）；idx 40 = 尾部真实 user（保护窗口边界）。
+        QList<AgentMessage> seeded;
+        auto addUser = [&seeded](const QString& text) {
+            AgentMessage m;
+            m.role = QStringLiteral("user");
+            m.content = text;
+            seeded.append(m);
+        };
+        auto addAssistant = [&seeded](const QString& text) {
+            AgentMessage m;
+            m.role = QStringLiteral("assistant");
+            m.content = text;
+            seeded.append(m);
+        };
+        for (int i = 0; i < 5; ++i)
+            addUser(QStringLiteral("旧请求 %1").arg(i));
+        {
+            AgentMessage call;
+            call.role = QStringLiteral("assistant");
+            call.toolCalls =
+                QJsonArray{QJsonObject{{"id", "call_old_1"}, {"name", "get_flow_state"}, {"arguments", QJsonObject{}}}};
+            seeded.append(call);
+            AgentMessage result;
+            result.role = QStringLiteral("tool");
+            result.toolCallId = QStringLiteral("call_old_1");
+            result.content = QStringLiteral("{\"status\":\"ok\"}");
+            seeded.append(result);
+        }
+        for (int i = 0; i < 31; ++i)
+            addAssistant(QStringLiteral("旧结论 %1").arg(i));
+        {
+            AgentMessage call;
+            call.role = QStringLiteral("assistant");
+            call.toolCalls = QJsonArray{
+                QJsonObject{{"id", "call_recent_1"}, {"name", "get_flow_state"}, {"arguments", QJsonObject{}}}};
+            seeded.append(call);
+            AgentMessage result;
+            result.role = QStringLiteral("tool");
+            result.toolCallId = QStringLiteral("call_recent_1");
+            result.content = QStringLiteral("{\"status\":\"ok\"}");
+            seeded.append(result);
+        }
+        addUser(QStringLiteral("当前请求"));
+        return seeded;
+    }
+
+    // 历史中不得出现"无对应 call 的 tool 结果"（工具配对完整性）
+    static bool hasOrphanToolResult(const QList<AgentMessage>& history) {
+        for (int i = 0; i < history.size(); ++i) {
+            const AgentMessage& m = history.at(i);
+            if (m.role != QLatin1String("tool"))
+                continue;
+            bool callFound = false;
+            for (int j = 0; j < i; ++j) {
+                for (const QJsonValue& v : history.at(j).toolCalls) {
+                    if (v.toObject().value(QStringLiteral("id")).toString() == m.toolCallId)
+                        callFound = true;
+                }
+            }
+            if (!callFound)
+                return true;
+        }
+        return false;
+    }
+
+    void testCompactionDigestModeZeroLlmCalls() {
+        AgentController& controller = AgentController::instance();
+        MockLLMClient mock;
+        controller.setLLMClient(&mock);
+        controller.setCompactionModeForTest(QString()); // 默认：跟随配置（未初始化 → digest）
+        QVERIFY(!controller.isCompactionLlmMode());
+
+        const QList<AgentMessage> seeded = seedCompactionHistory();
+        controller.seedConversationForTest(seeded);
+        const int collapsed = controller.compactConversationNow();
+        QCOMPARE(mock.sendCount, 0); // digest 模式零 LLM 调用
+        QCOMPARE(collapsed, 38);
+        QCOMPARE(controller.conversationHistorySize(), 4); // 摘要 + 最近工具组(2) + 尾部 user
+        const QString summary = controller.conversationHistory().first().content;
+        QVERIFY(summary.startsWith(QStringLiteral("[Context Compaction Summary]")));
+        QVERIFY(summary.contains(QStringLiteral("旧请求")));
+        QVERIFY(summary.contains(QStringLiteral("get_flow_state"))); // 旧工具结果进入 digest
+        QVERIFY(!hasOrphanToolResult(controller.conversationHistory()));
+        QCOMPARE(controller.conversationHistory().last().content, QStringLiteral("当前请求"));
+
+        controller.setLLMClient(nullptr);
+        controller.setCompactionModeForTest(QString());
+    }
+
+    void testCompactionLlmModeSuccessReplacesEarlyHistory() {
+        AgentController& controller = AgentController::instance();
+        MockLLMClient mock;
+        controller.setLLMClient(&mock);
+        controller.setCompactionModeForTest(QStringLiteral("llm"));
+        QVERIFY(controller.isCompactionLlmMode());
+
+        const QList<AgentMessage> seeded = seedCompactionHistory();
+        controller.seedConversationForTest(seeded);
+
+        QVERIFY(controller.startLlmCompaction());
+        QCOMPARE(mock.sendCount, 1);
+        QVERIFY(!mock.lastCtx.requestId.isEmpty());
+        // 独立请求身份：不写入会话历史；请求为摘要指令 + 单条摘录（不带对话工具）
+        QCOMPARE(controller.conversationHistorySize(), 41);
+        QCOMPARE(controller.isCompactionInFlight(), true);
+        QVERIFY(mock.lastCtx.systemPrompt.contains(QStringLiteral("compaction")));
+        QCOMPARE(mock.lastCtx.messages.size(), 1);
+        QVERIFY(mock.lastCtx.messages.first().content.contains(QStringLiteral("旧请求 0")));
+        QVERIFY(mock.lastTools.isEmpty());
+
+        QSignalSpy usageSpy(&controller, &AgentController::usageStatsUpdated);
+        AgentResponse resp;
+        resp.success = true;
+        resp.content = QStringLiteral("工程 tune；节点 crop_q 的 gain 调整为 0.8；无未解决错误；用户要求批量导出。");
+        resp.promptTokens = 120;
+        resp.completionTokens = 45;
+        resp.cachedTokens = 30;
+        mock.emitResponse(resp); // 自动关联 requestId + processEvents
+
+        QCOMPARE(usageSpy.count(), 1);
+        QCOMPARE(usageSpy.first().at(0).toInt(), 120);
+        QCOMPARE(usageSpy.first().at(1).toInt(), 45);
+        QCOMPARE(usageSpy.first().at(2).toInt(), 30);
+
+        QCOMPARE(controller.conversationHistorySize(), 4); // 早期 38 条 → 1 条摘要
+        const QString summary = controller.conversationHistory().first().content;
+        QVERIFY(summary.startsWith(QStringLiteral("[Context Compaction Summary]\n")));
+        QVERIFY(summary.contains(QStringLiteral("crop_q"))); // LLM 摘要内容保留
+        QCOMPARE(controller.conversationHistory().last().content, QStringLiteral("当前请求"));
+        // 保护窗口完好：最近工具组的 call 仍在
+        bool recentCallFound = false;
+        for (const AgentMessage& m : controller.conversationHistory()) {
+            for (const QJsonValue& v : m.toolCalls) {
+                if (v.toObject().value(QStringLiteral("id")).toString() == QLatin1String("call_recent_1"))
+                    recentCallFound = true;
+            }
+        }
+        QVERIFY(recentCallFound);
+        QVERIFY(!hasOrphanToolResult(controller.conversationHistory()));
+        QCOMPARE(controller.isCompactionInFlight(), false);
+
+        controller.setLLMClient(nullptr);
+        controller.setCompactionModeForTest(QString());
+    }
+
+    void testCompactionLlmModeFailureFallsBackToDigest() {
+        AgentController& controller = AgentController::instance();
+        MockLLMClient mock;
+        mock.requestCorrelationSupported = true; // requestFailed 仅在关联开启时接线
+        controller.setLLMClient(&mock);
+        controller.setCompactionModeForTest(QStringLiteral("llm"));
+
+        const QList<AgentMessage> seeded = seedCompactionHistory();
+
+        // 空输出 → 本地 digest 兜底（消息不丢）
+        controller.seedConversationForTest(seeded);
+        QVERIFY(controller.startLlmCompaction());
+        AgentResponse emptyResp;
+        emptyResp.success = true;
+        emptyResp.content = QStringLiteral("   ");
+        mock.emitResponse(emptyResp);
+        QCOMPARE(controller.conversationHistorySize(), 4);
+        QVERIFY(controller.conversationHistory().first().content.startsWith(
+            QStringLiteral("[Context Compaction Summary]")));
+        QVERIFY(controller.conversationHistory().first().content.contains(QStringLiteral("旧请求")));
+        QCOMPARE(controller.isCompactionInFlight(), false);
+
+        // 网络错误（requestFailed 关联回调）→ digest 兜底
+        controller.seedConversationForTest(seeded);
+        QVERIFY(controller.startLlmCompaction());
+        mock.emitRequestFailed(mock.lastCtx.requestId, QStringLiteral("network unreachable"));
+        QCoreApplication::processEvents();
+        QCOMPARE(controller.conversationHistorySize(), 4);
+        QVERIFY(controller.conversationHistory().first().content.contains(QStringLiteral("旧请求")));
+        QCOMPARE(controller.isCompactionInFlight(), false);
+
+        // success=false → digest 兜底
+        controller.seedConversationForTest(seeded);
+        QVERIFY(controller.startLlmCompaction());
+        AgentResponse failResp;
+        failResp.success = false;
+        failResp.errorMessage = QStringLiteral("HTTP 500");
+        mock.emitResponse(failResp);
+        QCOMPARE(controller.conversationHistorySize(), 4);
+        QCOMPARE(controller.isCompactionInFlight(), false);
+
+        controller.setLLMClient(nullptr);
+        controller.setCompactionModeForTest(QString());
+    }
+
+    void testCompactionLlmModeLateCallbackDiscardedAfterClear() {
+        AgentController& controller = AgentController::instance();
+        MockLLMClient mock;
+        controller.setLLMClient(&mock);
+        controller.setCompactionModeForTest(QStringLiteral("llm"));
+
+        const QList<AgentMessage> seeded = seedCompactionHistory();
+        controller.seedConversationForTest(seeded);
+        QVERIFY(controller.startLlmCompaction());
+        QCOMPARE(controller.isCompactionInFlight(), true);
+
+        // 压缩期间会话清空（工程关闭同路径）→ 在途压缩作废 + 代际前移
+        controller.clearConversation();
+        QCOMPARE(controller.isCompactionInFlight(), false);
+
+        AgentResponse resp;
+        resp.success = true;
+        resp.content = QStringLiteral("迟到的摘要，不得应用");
+        mock.emitResponse(resp);
+
+        // 迟到回调被丢弃：历史保持为空、无摘要写入、不崩溃
+        QCOMPARE(controller.conversationHistorySize(), 0);
+        QCOMPARE(controller.isCompactionInFlight(), false);
+
+        controller.setLLMClient(nullptr);
+        controller.setCompactionModeForTest(QString());
     }
 };
 

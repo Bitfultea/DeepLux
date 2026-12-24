@@ -106,6 +106,10 @@ set(TEST_SOURCES
     test_agentstream.cpp
     test_agentstreamui.cpp
     test_agentaudit.cpp
+    test_agenteval.cpp
+    test_agentmemory.cpp
+    test_agentsession_history.cpp
+    test_agent_visual_tuning.cpp
     test_mcpbridge.cpp
     test_variable_system_plugins.cpp
     test_measurementdata.cpp
@@ -144,6 +148,9 @@ set(TEST_SOURCES
     test_remainingplugins.cpp
     test_finalplugins.cpp
     test_hymson3d_plugins.cpp
+    test_runsnapshot.cpp
+    test_multiregion_viewport.cpp
+    test_multiflow_automap.cpp
 )
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -460,6 +467,71 @@ function(deeplux_add_test_plugin_defs test_target)
         DEEPLUX_TEST_PLUGIN_MANIFEST="${DEEPLUX_TEST_PLUGIN_MANIFEST}")
 endfunction()
 
+# Phase 5：CTest 语义标签数据（基线：2026-12-22 实测，Phase 3/6 提速后已复核——slow=串行 ≥10s；fast=<2s 且非 gui/sam；
+# plugins=插件机制/领域插件套件（算法数学类单测归 fast 层，避免 -L plugins 过泛）。
+# Phase 3 去空等后需复核 slow/COST 表。快捷入口与标签语义见 AGENTS.md「测试分层」。
+set(PLUGIN_MECHANISM_TESTS
+    test_plugincontracts test_pluginmanager test_pluginparametercontracts test_communicationplugins
+    test_hymson3d_plugins test_imageplugins test_logicplugins test_queueplugins
+    test_systemplugins test_variable_system_plugins test_finalplugins test_remainingplugins)
+set(SLOW_TESTS
+    test_sam_onnx_inference test_mainwindow test_flowexecutionservice test_cameramanager
+    test_agentphase0_repro test_samannotatordialog test_agent_plcwrite_execution_g5
+    test_agent_folder_execution_g5 test_agentactor)
+# COST = 实测串行秒数（冷缓存调度：ctest -j 优先跑慢测，最大化并行填充率）
+set(SLOW_COSTS
+    "test_sam_onnx_inference" 49
+    "test_mainwindow" 43
+    "test_flowexecutionservice" 42
+    "test_cameramanager" 23
+    "test_agentphase0_repro" 11
+    "test_samannotatordialog" 20
+    "test_agent_plcwrite_execution_g5" 13
+    "test_agent_folder_execution_g5" 11
+    "test_agentactor" 17)
+set(FAST_TESTS
+    test_agentretry
+    test_3d_batch3 test_agent_about_handoff test_agent_core_plugins_g8 test_agent_draft_restore
+    test_agent_plccommunicate_execution_g5 test_agent_plcread_execution_g5 test_agent_plugin_g5 test_agent_recent_projects
+    test_agent_tcpserver_execution_g5 test_agent_variable_plugins_g8 test_agent_visual_plugins_g8 test_agentaudit
+    test_agentbridge test_agentclosedloop test_agente2e test_agenteval test_agentmemory test_agentsession_history test_agent_visual_tuning
+    test_agentobserver test_agentpermissions test_agentstream test_agentstreamui
+    test_agenttoolcontract test_agentundo test_annotation_coordinate_mapping test_annotation_session
+    test_annotationmaskops test_ansiparser test_batch4 test_camera_discovery_shutdown
+    test_camera_shutdown test_clihandler test_cocoexporter test_communicationmanager
+    test_communicationplugins test_configmanager test_detection_batch2 test_distancepl
+    test_distancepp test_executionaffinity test_expressionengine test_finalplugins
+    test_findcircle test_fitcircle test_fitellipse test_fitellipse_flow
+    test_fitline test_flowgraphanalyzer test_flowidentitycontract test_flowlayoutcoordinator
+    test_freeformsurface test_glenvironment test_globalvarview test_grabimage
+    test_imagedata test_imageplugins test_imagerefreshcoalescer test_labelme_exporter
+    test_labelmeimporter test_linesdistance test_loadpointcloud test_logger
+    test_logicplugins test_mainviewmodel test_mcpbridge test_measuregap
+    test_measureline test_measurementdata test_measurementinput test_measurementoverlay
+    test_measurerect test_modulebase test_multiflow_automap test_panelcorneroverlay
+    test_pathtutils test_plugincontracts test_pluginmanager test_pluginparametercontracts
+    test_plyloader test_pointsurfacedistance test_processtreeorder test_project
+    test_projectmigration test_projecttreesync test_queueplugins test_remainingplugins
+    test_runenginefinalizer test_runenginejoblease test_runengineuserpause test_systemplugins
+    test_terminalscreen test_tiffloader test_timeslice test_toolschema
+    test_toparcdecoration test_v4l2discovery test_variable_system_plugins test_yoloseg_exporter)
+
+# GUI integration suites can emit many Qt warnings during plugin scans and theme changes.
+# Phase 4：定义移到主循环之前（环内链接判定与标签块都依赖它；同时消除每轮迭代重复 set）。
+set(GUI_TESTS
+    test_3d_interaction
+    test_annotationoverlaywidget
+    test_flowcanvas
+    test_himagewidget
+    test_hymson3d_plugins
+    test_knowledgebasedialog
+    test_mainwindow
+    test_moduleinspectorpanel
+    test_multiregion_viewport
+    test_propertypanel
+    test_runsnapshot
+    test_samannotatordialog
+)
 foreach(TEST_FILE ${TEST_SOURCES})
     get_filename_component(TEST_NAME ${TEST_FILE} NAME_WE)
 
@@ -501,6 +573,12 @@ foreach(TEST_FILE ${TEST_SOURCES})
                 endif()
             endforeach()
         endif()
+    endif()
+    if(TEST_NAME STREQUAL "test_multiregion_viewport" OR TEST_NAME STREQUAL "test_multiflow_automap")
+        target_link_libraries(${TEST_NAME} PRIVATE CropImagePlugin)
+    endif()
+    if(TEST_NAME STREQUAL "test_multiregion_viewport")
+        target_link_libraries(${TEST_NAME} PRIVATE ShowImagePlugin)
     endif()
     if(TEST_NAME STREQUAL "test_plugincontracts")
         foreach(_plugin_entry IN LISTS DEEPLUX_PLUGIN_TARGET_ENTRIES)
@@ -958,19 +1036,6 @@ foreach(TEST_FILE ${TEST_SOURCES})
         endif()
     endif()
 
-    # GUI integration suites can emit many Qt warnings during plugin scans and theme changes.
-    set(GUI_TESTS
-        test_3d_interaction
-        test_annotationoverlaywidget
-        test_flowcanvas
-        test_himagewidget
-        test_hymson3d_plugins
-        test_knowledgebasedialog
-        test_mainwindow
-        test_moduleinspectorpanel
-        test_propertypanel
-        test_samannotatordialog
-    )
     if((TEST_NAME STREQUAL "test_mainwindow" OR TEST_NAME STREQUAL "test_agent_viewport_snapshot_handoff") AND
        CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test(NAME ${TEST_NAME}
@@ -985,10 +1050,32 @@ foreach(TEST_FILE ${TEST_SOURCES})
     if(TEST_NAME STREQUAL "test_pluginmanager")
         set_tests_properties(${TEST_NAME} PROPERTIES RUN_SERIAL TRUE)
     endif()
-    # B10 Step3：test_agentbridge 与 test_mainwindow 会探测全局插件目录/窗口状态，
-    # 并行运行时与同进程组其他用例互相抢占会造成管道/全局状态隔离缺陷（历史 -j4 失败）。
-    # 对两者设 RUN_SERIAL，使 ctest -j4 全量可稳定通过（串行于其他测试执行）。
-    if(TEST_NAME STREQUAL "test_agentbridge" OR TEST_NAME STREQUAL "test_mainwindow")
+    # B10 Step3：test_agentbridge 会探测全局插件目录/窗口状态，并行运行时与同进程组
+    # 其他用例互相抢占会造成管道/全局状态隔离缺陷（历史 -j4 失败），保持 RUN_SERIAL。
+    # Phase 2：test_mainwindow 在 Linux 上解除 RUN_SERIAL——诱因（每用例插件全量重扫，
+    # B10 时代的"全局插件目录探测"主体）已消除（initTestCase 一次性加载），且 ctest 经
+    # run-mainwindow-test-isolated.sh 执行：独立临时 HOME + 独立插件目录副本 +
+    # DEEPLUX_APP_DATA_DIR 重定向 → agent.sock/配置/会话全部进程内隔离，与其他用例无共享面。
+    # 非 Linux（Windows）无 wrapper 隔离且 AgentBridge 管道名固定（\\.\pipe\deeplux_agent），
+    # 与其他 Agent IPC 测试冲突，保持 RUN_SERIAL。验证：ctest -j24 全量多轮稳定（Phase 6）。
+    if(TEST_NAME STREQUAL "test_agentbridge")
+        set_tests_properties(${TEST_NAME} PROPERTIES RUN_SERIAL TRUE)
+    endif()
+    # Phase 6 遏制：test_agent_serialport_execution_g5 的 PTY 轮询 peer 在特定并行构成下
+    # 时序敏感（-LE slow -j24 构成中 write-read timeout 用例 peer.received() 间歇为空；
+    # 隔离运行 3/3、全量并行 6+ 轮全绿、10 次复现尝试未中——构成相关而非负载相关）。
+    # RUN_SERIAL（二进制仅 2.05s，代价可忽略）确保确定性；PTY 并行时序根因 deferred。
+    # 同族遏制：test_agent_plccommunicate_execution_g5 在 -LE slow 子集构成中同样出现
+    # peer 响应计数时序失败（隔离 3/3、全量并行全绿；二进制 0.75s，代价可忽略）。
+    # 家族第三人：test_agent_plcwrite_execution_g5 在全量并行构成中观察到披露内容校验
+    # 失败（pendingConfirmationPayload 的 effect 文本依赖确认时刻的变量解析，高负载下
+    # 解析滞后；隔离 2/2 绿）。同策遏制；g5 仿真家族的并行时序根因统一 open。
+    if(TEST_NAME STREQUAL "test_agent_serialport_execution_g5" OR
+       TEST_NAME STREQUAL "test_agent_plccommunicate_execution_g5" OR
+       TEST_NAME STREQUAL "test_agent_plcwrite_execution_g5")
+        set_tests_properties(${TEST_NAME} PROPERTIES RUN_SERIAL TRUE)
+    endif()
+    if(TEST_NAME STREQUAL "test_mainwindow" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set_tests_properties(${TEST_NAME} PROPERTIES RUN_SERIAL TRUE)
     endif()
     # B3：该用例会安装并校验全部插件参数契约，插件库/全局插件目录不能与其它用例并行抢占。
@@ -1062,6 +1149,45 @@ foreach(TEST_FILE ${TEST_SOURCES})
     if(TEST_NAME STREQUAL "test_mcpbridge")
         set_tests_properties(${TEST_NAME} PROPERTIES TIMEOUT 120)
     endif()
+    # Phase 5：语义标签 + COST 冷启动调度（数据基线见上方列表定义；标签可共存，
+    # 如 test_samannotatordialog = sam+gui+slow）。日常快测：ctest -LE slow -j$(nproc)。
+    set(TEST_SEMANTIC_LABELS "")
+    if(TEST_NAME MATCHES "^test_agent|^test_toolschema$|^test_mcpbridge$|^test_openai_llm_client$")
+        list(APPEND TEST_SEMANTIC_LABELS agent)
+    endif()
+    if(TEST_NAME MATCHES "^test_runengine|^test_flow|^test_executionaffinity$|^test_workerpluginconsistency$")
+        list(APPEND TEST_SEMANTIC_LABELS engine)
+    endif()
+    if(TEST_NAME MATCHES "^test_sam|^test_agent_sam")
+        list(APPEND TEST_SEMANTIC_LABELS sam)
+    endif()
+    if(TEST_NAME IN_LIST GUI_TESTS OR TEST_NAME STREQUAL "ui_capture_mainwindow")
+        list(APPEND TEST_SEMANTIC_LABELS gui)
+    endif()
+    if(TEST_NAME IN_LIST PLUGIN_MECHANISM_TESTS)
+        list(APPEND TEST_SEMANTIC_LABELS plugins)
+    endif()
+    if(TEST_NAME IN_LIST FAST_TESTS)
+        list(APPEND TEST_SEMANTIC_LABELS fast)
+    endif()
+    if(TEST_NAME IN_LIST SLOW_TESTS)
+        list(APPEND TEST_SEMANTIC_LABELS slow)
+    endif()
+    if(TEST_SEMANTIC_LABELS)
+        # LABELS 必须是 CMake 分号列表（ctest 按单个标签解析）——空格拼接会把整串注册为
+        # 一个复合标签，导致精确匹配（-L "^agent$"）与 Label Time Summary 全部失效。
+        set_tests_properties(${TEST_NAME} PROPERTIES LABELS "${TEST_SEMANTIC_LABELS}")
+    endif()
+    list(LENGTH SLOW_COSTS _slow_cost_len)
+    math(EXPR _slow_cost_len "${_slow_cost_len} - 2")
+    foreach(_i RANGE 0 ${_slow_cost_len} 2)
+        list(GET SLOW_COSTS ${_i} _cost_name)
+        if(TEST_NAME STREQUAL _cost_name)
+            math(EXPR _cost_idx "${_i} + 1")
+            list(GET SLOW_COSTS ${_cost_idx} _cost_value)
+            set_tests_properties(${TEST_NAME} PROPERTIES COST ${_cost_value})
+        endif()
+    endforeach()
 endforeach()
 
 add_executable(ui_capture_mainwindow ui_capture_mainwindow.cpp)
@@ -1140,3 +1266,15 @@ foreach(_t IN LISTS _deeplux_all_tests)
         set_tests_properties(${_t} PROPERTIES TIMEOUT 600)
     endif()
 endforeach()
+
+# Phase 5（兜底）：主循环（TEST_SOURCES foreach）之外独立 add_test 注册的路径不走环内
+# 标签块——按同族规则补打（g5/g8 插件套件、SAM ONNX 套件、GUI 截图门）。
+set_tests_properties(test_agent_plugin_g5 PROPERTIES LABELS "agent;fast")
+set_tests_properties(test_agent_variable_plugins_g8 PROPERTIES LABELS "agent;fast")
+set_tests_properties(test_agent_visual_plugins_g8 PROPERTIES LABELS "agent;fast")
+set_tests_properties(test_agent_core_plugins_g8 PROPERTIES LABELS "agent;fast")
+set_tests_properties(ui_capture_mainwindow PROPERTIES LABELS "gui")
+if(TARGET test_sam_onnx_inference)
+    set_tests_properties(test_sam_onnx_inference PROPERTIES LABELS "sam;slow" COST 49)
+    set_tests_properties(test_sam_native_pool_exit PROPERTIES LABELS "sam")
+endif()

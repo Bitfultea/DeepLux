@@ -6,7 +6,9 @@
 #include "core/manager/PluginManager.h"
 
 #include <QAction>
+#include <QCoreApplication>
 #include <QDebug>
+#include <QEvent>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QFrame>
@@ -20,6 +22,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QSet>
+#include <QShowEvent>
 #include <QSizePolicy>
 #include <QStyle>
 #include <QTimer>
@@ -77,6 +80,8 @@ public:
           m_maximumRows(qMax(qMax(1, m_minimumRows), maximumRows)) {
         // 让 PropertyPanel 的错误标记（红色边框样式表）能画出来
         setAttribute(Qt::WA_StyledBackground, true);
+        // 禁止纵向压缩：滚动区未同步到内容高度前，不能把矩阵卡片压扁造成行重叠。
+        setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
         auto* layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(6);
@@ -117,7 +122,14 @@ signals:
 private:
     void rebuild() {
         m_rowLayout->removeWidget(m_addButton);
-        qDeleteAll(m_rowWidgets);
+        for (int i = 0; i < m_rowWidgets.size(); ++i) {
+            if (QWidget* rowWidget = m_rowWidgets.at(i)) {
+                rowWidget->setObjectName(QString());
+                rowWidget->hide();
+                rowWidget->setParent(nullptr);
+                rowWidget->deleteLater();
+            }
+        }
         m_rowWidgets.clear();
         m_cells.clear();
 
@@ -126,6 +138,7 @@ private:
             auto* card = new QFrame(this);
             card->setObjectName(QStringLiteral("NumberMatrixCard"));
             card->setProperty("row", r);
+            card->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
 
             auto* cardLayout = new QVBoxLayout(card);
             cardLayout->setContentsMargins(8, 6, 8, 7);
@@ -178,6 +191,7 @@ private:
                 const Column& column = m_columns.at(k);
                 const int slot = k / 2;
                 const int columnBase = (k % 2) * 2;
+                grid->setRowMinimumHeight(slot, 26);
 
                 auto* label = new QLabel(column.label, card);
                 label->setObjectName(QStringLiteral("NumberMatrixFieldLabel"));
@@ -192,7 +206,7 @@ private:
                 spin->setSingleStep(column.step > 0.0 ? column.step : 1.0);
                 spin->setButtonSymbols(QAbstractSpinBox::NoButtons);
                 spin->setKeyboardTracking(false); // 输入过程中不改值，回车/失焦才提交
-                spin->setMaximumHeight(26);
+                spin->setFixedHeight(26);
                 // 给两列输入框留出可读的最小宽度，其余由 stretch 分配。
                 spin->setMinimumWidth(64);
                 spin->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -202,7 +216,13 @@ private:
                 }
 
                 grid->addWidget(label, slot, columnBase, Qt::AlignRight | Qt::AlignVCenter);
-                grid->addWidget(spin, slot, columnBase + 1);
+                const bool spanRemaining = (m_columns.size() % 2 == 1) && (k == m_columns.size() - 1);
+                if (spanRemaining) {
+                    // 奇数个字段：最后一个直接跨剩余三列插入一次，避免重复 addWidget 造成列宽状态错乱。
+                    grid->addWidget(spin, slot, 1, 1, 3);
+                } else {
+                    grid->addWidget(spin, slot, columnBase + 1);
+                }
                 if ((k + 1) % 2 != 0 && k + 1 < m_columns.size()) {
                     grid->setColumnStretch(columnBase + 1, 1);
                 } else if ((k + 1) % 2 == 0) {
@@ -222,11 +242,6 @@ private:
                 });
                 cells.append(spin);
             }
-            if (m_columns.size() % 2 == 1) {
-                // 奇数个字段：最后一个跨两列，避免留下半行空白。
-                const int last = m_columns.size() - 1;
-                grid->addWidget(cells.last(), last / 2, 1, 1, 3);
-            }
             cardLayout->addLayout(grid);
 
             m_rowLayout->addWidget(card);
@@ -245,6 +260,11 @@ private:
         }
         m_rowLayout->addWidget(m_addButton);
         m_addButton->setVisible(m_modelRows.size() < m_maximumRows);
+        m_rowLayout->invalidate();
+        updateGeometry();
+        if (QWidget* parent = parentWidget()) {
+            parent->updateGeometry();
+        }
     }
 
     void onAddRow() {
@@ -354,7 +374,11 @@ void PropertyPanel::clear() {
     while (QLayoutItem* item = m_contentLayout->takeAt(0)) {
         QWidget* widget = item->widget();
         if (widget && widget != m_noSelectionLabel) {
-            delete widget;
+            // 延后销毁参数控件，避免在 QComboBox::currentIndexChanged / QPushButton::clicked 等调用栈内触发 UAF。
+            widget->setObjectName(QString());
+            widget->hide();
+            widget->setParent(nullptr);
+            widget->deleteLater();
         }
         delete item;
     }
@@ -418,8 +442,9 @@ void PropertyPanel::loadParams() {
     QJsonObject params = m_currentModule->currentParams();
 
     // 参数组
+    QGroupBox* paramsGroup = nullptr;
     if (!params.isEmpty()) {
-        QGroupBox* paramsGroup = new QGroupBox(tr("参数"));
+        paramsGroup = new QGroupBox(tr("参数"), m_contentWidget);
         QFormLayout* paramsLayout = new QFormLayout(paramsGroup);
         paramsLayout->setContentsMargins(8, 6, 8, 8);
         paramsLayout->setRowWrapPolicy(QFormLayout::DontWrapRows);
@@ -459,7 +484,7 @@ void PropertyPanel::loadParams() {
             } else if (value.isBool()) {
                 widget = createBoolWidget(key, meta);
             } else if (value.isArray() && meta.value("editor").toString() == QStringLiteral("numberMatrix")) {
-                widget = createMatrixWidget(key, meta);
+                widget = createMatrixWidget(key, meta, paramsGroup);
             }
 
             if (widget) {
@@ -494,7 +519,7 @@ void PropertyPanel::loadParams() {
         m_contentLayout->insertWidget(0, paramsGroup);
     }
 
-    auto* infoContainer = new QWidget();
+    auto* infoContainer = new QWidget(m_contentWidget);
     infoContainer->setObjectName("ModuleInfoContainer");
     auto* infoContainerLayout = new QVBoxLayout(infoContainer);
     infoContainerLayout->setContentsMargins(0, 0, 0, 0);
@@ -529,6 +554,49 @@ void PropertyPanel::loadParams() {
         infoContent->setVisible(expanded);
     });
     m_contentLayout->insertWidget(params.isEmpty() ? 0 : 1, infoContainer);
+    if (isVisible()) {
+        if (paramsGroup) {
+            paramsGroup->show();
+        }
+        infoContainer->show();
+        syncScrollContentGeometry();
+    }
+}
+
+void PropertyPanel::syncScrollContentGeometry() {
+    if (!isVisible() || !m_scrollArea || !m_contentWidget || !m_contentLayout) {
+        return;
+    }
+    m_contentWidget->ensurePolished();
+    for (QWidget* child : m_contentWidget->findChildren<QWidget*>()) {
+        child->ensurePolished();
+    }
+    m_contentLayout->invalidate();
+    if (QWidget* viewport = m_scrollArea->viewport(); viewport && viewport->width() > 0) {
+        const QSize minSize = m_contentLayout->totalMinimumSize();
+        const int targetW = qMax(viewport->width(), minSize.width());
+        int targetH = minSize.height();
+        if (m_contentLayout->hasHeightForWidth()) {
+            targetH = qMax(targetH, m_contentLayout->totalHeightForWidth(targetW));
+        }
+        m_contentWidget->resize(targetW, qMax(viewport->height(), targetH));
+    }
+    m_contentLayout->activate();
+    m_contentWidget->updateGeometry();
+    QEvent layoutReq(QEvent::LayoutRequest);
+    QCoreApplication::sendEvent(m_scrollArea, &layoutReq);
+}
+
+void PropertyPanel::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    if (m_currentModule) {
+        syncScrollContentGeometry();
+        QTimer::singleShot(0, this, [this]() {
+            if (m_currentModule && isVisible()) {
+                syncScrollContentGeometry();
+            }
+        });
+    }
 }
 
 bool PropertyPanel::commitParam(const QString& key, const QVariant& value) {
@@ -820,7 +888,7 @@ QWidget* PropertyPanel::createChoiceWidget(const QString& key, const QJsonObject
     return combo;
 }
 
-QWidget* PropertyPanel::createMatrixWidget(const QString& key, const QJsonObject& info) {
+QWidget* PropertyPanel::createMatrixWidget(const QString& key, const QJsonObject& info, QWidget* parent) {
     const QJsonObject params = m_currentModule ? m_currentModule->currentParams() : QJsonObject();
     const QJsonArray modelRows = params.value(key).toArray();
 
@@ -850,9 +918,17 @@ QWidget* PropertyPanel::createMatrixWidget(const QString& key, const QJsonObject
         }
     }
 
+    auto* container = new QWidget(parent);
+    container->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+    auto* layout = new QVBoxLayout(container);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(4);
+    // 错误标记（红色边框样式表）画在容器上，由 loadParams 统一登记为该参数的控件
+    container->setAttribute(Qt::WA_StyledBackground, true);
+
     const int minimumRows = info.value("minItems").toInt(1);
     const int maximumRows = info.value("maxItems").toInt(256);
-    auto* editor = new NumberMatrixEditor(columns, minimumRows, maximumRows);
+    auto* editor = new NumberMatrixEditor(columns, minimumRows, maximumRows, container);
     editor->setObjectName(QStringLiteral("NumberMatrixEdit"));
     editor->setRows(modelRows);
     connect(editor, &NumberMatrixEditor::commitRequested, this, [this, key, editor](const QJsonArray& rows) {
@@ -865,14 +941,7 @@ QWidget* PropertyPanel::createMatrixWidget(const QString& key, const QJsonObject
             editor->setRows(m_currentModule->currentParams().value(key).toArray());
         }
     });
-
-    auto* container = new QWidget();
-    auto* layout = new QVBoxLayout(container);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(4);
     layout->addWidget(editor);
-    // 错误标记（红色边框样式表）画在容器上，由 loadParams 统一登记为该参数的控件
-    container->setAttribute(Qt::WA_StyledBackground, true);
 
     const QJsonObject pick = info.value("viewportPick").toObject();
     const QString pickLabel = pick.value("label").toString();

@@ -162,6 +162,25 @@ void MainWindow::onViewportCreated(const QString& /*viewportId*/, ViewportWidget
     attachPanelCorner(viewport);
     refreshPanelCorners();
     const QString viewportId = viewport->viewportId();
+    // 来源绑定入口（Phase 2）：菜单由当前工程模块/区域清单动态提供；
+    // 选择后统一走 onViewportBindingRequested（更新绑定 + 持久化 + 立即重渲）。
+    viewport->setSourceEntriesProvider([this]() { return currentViewportSourceEntries(); });
+    connect(viewport, &ViewportWidget::bindingRequested, this, &MainWindow::onViewportBindingRequested);
+    if (m_displayManager) {
+        viewport->updateSourceBindingUi(m_displayManager->viewportBinding(viewportId));
+    }
+    // 临时单格放大（Phase 3）：按钮点击 → DisplayManager toggle；权威状态由 soloViewportChanged 回填。
+    connect(viewport, &ViewportWidget::soloRequested, this, [this](const QString& id) {
+        if (m_displayManager) {
+            m_displayManager->toggleSoloViewport(id);
+        }
+    });
+    if (m_displayManager) {
+        viewport->setSoloButtonChecked(m_displayManager->soloViewportId() == viewportId);
+    }
+    // 弹出独立窗口/归位（Phase 4）：reparent 与宿主窗口生命周期由 MainWindow 管理。
+    connect(viewport, &ViewportWidget::popOutToggled, this, &MainWindow::handleViewportPopOutToggled);
+    viewport->setPoppedOut(m_displayManager && m_displayManager->isViewportPoppedOut(viewportId));
     connect(viewport, &ViewportWidget::contentGenerationChanged, this, [this, viewportId](quint64 generation) {
         if (m_pendingMeasurementInputId.isEmpty() ||
             (!m_pendingMeasurementViewportId.isEmpty() && m_pendingMeasurementViewportId != viewportId))

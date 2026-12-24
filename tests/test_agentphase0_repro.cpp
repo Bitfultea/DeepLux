@@ -240,7 +240,30 @@ class TestAgentPhase0Repro : public QObject {
     QString m_nameGrabImage, m_nameDelay, m_nameMeasurementInput, m_nameFitCircle, m_nameNPointCalibration,
         m_nameFolder, m_namePlcWrite;
 
+    // Phase 6 去抖：agent 级 isRunning 翻闲与 run 级 status 终态化之间存在收尾窗口
+    // （隔离/高负载下观察到间歇性 "running"）。run 级终态断言一律条件驱动——断言语义
+    // 不变（终态必须到达），仅与轮询粒度解耦；超时返回末次值由调用方 QCOMPARE 报实际态。
+    static QJsonObject waitForRunResult(AgentActor& actor, const QString& runId, const QString& expectedStatus,
+                                        int timeoutMs = 5000) {
+        QJsonObject result;
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < timeoutMs) {
+            result = actor.executeTool("get_run_results", QJsonObject{{"runId", runId}});
+            if (result.value(QStringLiteral("status")).toString() == expectedStatus)
+                return result;
+            QCoreApplication::processEvents();
+            QThread::msleep(5);
+        }
+        return result;
+    }
+
     static QString waitForRunIdle(AgentActor& actor, int timeoutMs = 8000) {
+        // Phase 3 修正：信号驱动版（runFinished+QEventLoop）曾把判定源从 agent 级
+        // get_run_results/isRunning 换成引擎级 isBusy()——isBusy 还包含 external job 租约/
+        // 维护窗口/工程切换等附加状态（RunEngine.h），与原判定存在语义漂移，串行全量中
+        // 观察到间歇性 8s 超时误报。恢复原判定源；轮询粒度按计划允许降至 5ms
+        // （等待主体是流程真实执行时长，粒度只影响退出延迟）。
         QElapsedTimer t;
         t.start();
         while (t.elapsed() < timeoutMs) {
@@ -248,7 +271,7 @@ class TestAgentPhase0Repro : public QObject {
             if (!r.value("isRunning").toBool())
                 return QString();
             QCoreApplication::processEvents();
-            QThread::msleep(20);
+            QThread::msleep(5);
         }
         return QStringLiteral("run did not finish within %1 ms").arg(timeoutMs);
     }
@@ -361,7 +384,7 @@ private slots:
         QVERIFY2(waitForRunIdle(actor).isEmpty(), "flow should finish");
         QTRY_COMPARE(finishedSpy.count(), 1);
         QCOMPARE(finishedSpy.at(0).at(0).value<RunResult>().runId, runId);
-        const QJsonObject after = actor.executeTool("get_run_results", QJsonObject{{"runId", runId}});
+        const QJsonObject after = waitForRunResult(actor, runId, QStringLiteral("completed"));
         QCOMPARE(after.value("runId").toString(), runId);
         QCOMPARE(after.value("status").toString(), QStringLiteral("completed"));
         QCOMPARE(actor.executeTool("wait_for_run", QJsonObject{{"runId", runId}}).value("status").toString(),
@@ -388,7 +411,7 @@ private slots:
         QVERIFY2(waitForRunIdle(actor).isEmpty(), "second flow should finish");
         QTRY_COMPARE(finishedSpy.count(), 2);
         QCOMPARE(finishedSpy.at(1).at(0).value<RunResult>().runId, secondId);
-        QCOMPARE(actor.executeTool("get_run_results", QJsonObject{{"runId", secondId}}).value("status").toString(),
+        QCOMPARE(waitForRunResult(actor, secondId, QStringLiteral("completed")).value("status").toString(),
                  QStringLiteral("completed"));
         QCOMPARE(actor.executeTool("get_module_output", QJsonObject{{"runId", runId}, {"instanceId", "grab"}})
                      .value("errorCode")
@@ -414,7 +437,7 @@ private slots:
         const QString runId = started.value("runId").toString();
         QVERIFY(!runId.isEmpty());
         QVERIFY2(waitForRunIdle(actor).isEmpty(), "measurement flow should finish");
-        QCOMPARE(actor.executeTool("get_run_results", QJsonObject{{"runId", runId}}).value("status").toString(),
+        QCOMPARE(waitForRunResult(actor, runId, QStringLiteral("completed")).value("status").toString(),
                  QStringLiteral("completed"));
         const QJsonObject point1 = actor.executeTool(
             "get_module_output", QJsonObject{{"runId", runId}, {"instanceId", "measure"}, {"key", "point1"}});
@@ -529,7 +552,7 @@ private slots:
         const QString runId = started.value("runId").toString();
         QVERIFY(!runId.isEmpty());
         QVERIFY2(waitForRunIdle(actor).isEmpty(), "calibration flow should finish");
-        QCOMPARE(actor.executeTool("get_run_results", QJsonObject{{"runId", runId}}).value("status").toString(),
+        QCOMPARE(waitForRunResult(actor, runId, QStringLiteral("completed")).value("status").toString(),
                  QStringLiteral("completed"));
 
         const ImageData output = RunEngine::instance().moduleOutput(QStringLiteral("cal"));
@@ -609,8 +632,7 @@ private slots:
         const QString failedRunId = failedStart.value("runId").toString();
         QVERIFY(!failedRunId.isEmpty());
         QVERIFY2(waitForRunIdle(actor).isEmpty(), "invalid calibration flow should finish");
-        const QJsonObject failedResult = actor.executeTool("get_run_results", QJsonObject{{"runId", failedRunId}});
-        QCOMPARE(failedResult.value("status").toString(), QStringLiteral("failed"));
+        const QJsonObject failedResult = waitForRunResult(actor, failedRunId, QStringLiteral("failed"));
         const QJsonObject calibrationError = failedResult.value("lastError").toObject();
         QCOMPARE(calibrationError.value("moduleId").toString(), QStringLiteral("cal"));
         QVERIFY(!calibrationError.value("diagnostics").toString().trimmed().isEmpty());
@@ -726,7 +748,7 @@ private slots:
         QVERIFY(!actor.executeTool("add_module", QJsonObject{{"plugin", m_nameDelay}, {"instanceName", "delay"}})
                      .contains("error"));
         QVERIFY(
-            !actor.executeTool("set_param", QJsonObject{{"instanceId", "delay"}, {"key", "delayMs"}, {"value", "5000"}})
+            !actor.executeTool("set_param", QJsonObject{{"instanceId", "delay"}, {"key", "delayMs"}, {"value", "1200"}})
                  .contains("error"));
         auto& controller = AgentController::instance();
         controller.clearConversation();
@@ -763,7 +785,7 @@ private slots:
         QVERIFY(!actor.executeTool("add_module", QJsonObject{{"plugin", m_nameDelay}, {"instanceName", "delay"}})
                      .contains("error"));
         QVERIFY(
-            !actor.executeTool("set_param", QJsonObject{{"instanceId", "delay"}, {"key", "delayMs"}, {"value", "5000"}})
+            !actor.executeTool("set_param", QJsonObject{{"instanceId", "delay"}, {"key", "delayMs"}, {"value", "1200"}})
                  .contains("error"));
         auto& controller = AgentController::instance();
         controller.clearConversation();
@@ -813,7 +835,7 @@ private slots:
         QVERIFY(!actor.executeTool("add_module", QJsonObject{{"plugin", m_nameDelay}, {"instanceName", "delay"}})
                      .contains("error"));
         QVERIFY(
-            !actor.executeTool("set_param", QJsonObject{{"instanceId", "delay"}, {"key", "delayMs"}, {"value", "5000"}})
+            !actor.executeTool("set_param", QJsonObject{{"instanceId", "delay"}, {"key", "delayMs"}, {"value", "1200"}})
                  .contains("error"));
         auto& controller = AgentController::instance();
         controller.clearConversation();

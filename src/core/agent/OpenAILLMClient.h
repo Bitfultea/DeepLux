@@ -43,6 +43,19 @@ public:
     void setThinkingEnabled(bool enabled);
     void setImageDetail(const QString& detail);
 
+    // ---- Tool Calling 约束（P0-1）：显式开关，默认关闭 = 不改变既有请求形状 ----
+    /// parallel_tool_calls：允许服务端并行发起多个工具调用（仅支持该字段的厂商生效）。
+    void setParallelToolCalls(bool enabled);
+    bool parallelToolCalls() const {
+        return m_parallelToolCalls;
+    }
+    /// strict：工具 Schema 走 Structured Outputs 形状（strict 标志 + 全属性 required +
+    /// additionalProperties:false + 可选参数 null 联合），降低参数错误重传率。
+    void setStrictToolSchema(bool enabled);
+    bool strictToolSchema() const {
+        return m_strictToolSchema;
+    }
+
     // ---- 第二迭代：流式 / reasoning 回传 / 看门狗（设计 §3/§4/§6）----
     void setStreamIncludeUsage(bool include) {
         m_streamIncludeUsage = include;
@@ -125,8 +138,10 @@ DEEPLUX_TEST_VISIBILITY slots : void onReplyFinished();
     int m_maxTokens = 4096;
     bool m_toolsEnabled = true;
     bool m_visionEnabled = true;
-    bool m_visionDowngraded = false; // 服务端拒绝过图片输入（本客户端会话内不再附图）
-    QString m_reasoningEffort;       // "high" or "max" (DeepSeek thinking mode)
+    bool m_parallelToolCalls = false; // P0-1：parallel_tool_calls 显式开关（默认关）
+    bool m_strictToolSchema = false;  // P0-1：Structured Outputs strict Schema（默认关）
+    bool m_visionDowngraded = false;  // 服务端拒绝过图片输入（本客户端会话内不再附图）
+    QString m_reasoningEffort;        // "high" or "max" (DeepSeek thinking mode)
     bool m_thinkingEnabled = false;
     QString m_imageDetail = QStringLiteral("original");
 
@@ -163,6 +178,7 @@ DEEPLUX_TEST_VISIBILITY slots : void onReplyFinished();
     QString m_finishReason;
     int m_streamPromptTokens = 0;
     int m_streamCompletionTokens = 0;
+    int m_streamCachedTokens = 0;
     QMap<int, ToolCallAcc> m_toolCallAcc;
     int m_droppedToolCalls = 0;
     SseStreamParser m_sseParser;
@@ -174,6 +190,19 @@ DEEPLUX_TEST_VISIBILITY slots : void onReplyFinished();
 
     QTimer* m_streamIdleTimer = nullptr;
     QTimer* m_streamDeadlineTimer = nullptr;
+
+#ifdef DEEPLUX_BUILD_TESTS
+public:
+    /// Phase 3（测试注入）：缩放重试定时器的真实等待时长（<=0 按 1.0 = 真实退避处理）。
+    /// retryDelayMs() 策略值与 retryScheduled 信号值不受影响——单测仍严格断言真实的
+    /// 500/1000/2000/4000/3000ms；只有墙钟等待被压缩（重试状态机/信号顺序/取消语义不变）。
+    void setRetryDelayScaleForTest(double scale) {
+        m_retryDelayScale = scale > 0.0 ? scale : 1.0;
+    }
+
+private:
+    double m_retryDelayScale = 1.0;
+#endif
 };
 
 } // namespace DeepLux

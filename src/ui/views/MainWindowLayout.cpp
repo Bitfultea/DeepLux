@@ -11,9 +11,12 @@
 #include "../display/DisplayManager.h"
 #include "../display/ImageRefreshCoalescer.h"
 #include "../panels/DataSourcePanel.h"
+#include "../panels/MeasurementResultsPanel.h"
 #include "../widgets/AgentActionLogWidget.h"
 #include "../widgets/AgentChatPanel.h"
+#include "../widgets/AgentMemoryDialog.h"
 #include "../widgets/AppIconProvider.h"
+#include "../widgets/DetachableHostWindow.h"
 #include "../widgets/FlowCanvas.h"
 #include "../widgets/HImageWidget.h"
 #include "../widgets/LogCountBadge.h"
@@ -34,6 +37,8 @@
 #include "core/agent/AgentActor.h"
 #include "core/agent/AgentAuditLog.h"
 #include "core/agent/AgentController.h"
+#include "core/agent/AgentMemoryStore.h"
+#include "core/agent/AgentSessionStore.h"
 #include "core/agent/AnnotationSessionExport.h"
 #include "core/agent/AnnotationSessionOpen.h"
 #include "core/agent/OpenAILLMClient.h"
@@ -54,6 +59,7 @@
 #include "core/io/PlyLoader.h"
 #include "core/io/TiffLoader.h"
 #include "core/manager/ConfigManager.h"
+#include "core/manager/GlobalVarManager.h"
 #include "core/manager/PluginManager.h"
 #include "core/manager/ProjectManager.h"
 #include "core/model/Annotation.h"
@@ -311,6 +317,35 @@ void MainWindow::setupMainLayout() {
     processControlLayout->addStretch();
     flowLayout->addWidget(processControlBar);
 
+    // 多工位流程切换条：单流程工程默认隐藏，超过 1 个工位流程时自动显现
+    m_flowSelectorBar = new QWidget();
+    m_flowSelectorBar->setObjectName(QStringLiteral("FlowSelectorBar"));
+    auto* flowSelectorLayout = new QHBoxLayout(m_flowSelectorBar);
+    flowSelectorLayout->setContentsMargins(10, 2, 10, 4);
+    flowSelectorLayout->setSpacing(6);
+    m_flowSelectorCombo = new QComboBox(m_flowSelectorBar);
+    m_flowSelectorCombo->setObjectName(QStringLiteral("FlowSelectorCombo"));
+    auto* addFlowBtn = new QToolButton(m_flowSelectorBar);
+    addFlowBtn->setObjectName(QStringLiteral("AddFlowButton"));
+    addFlowBtn->setText(QStringLiteral("+"));
+    addFlowBtn->setToolTip(tr("新建工位流程"));
+    addFlowBtn->setAutoRaise(true);
+    flowSelectorLayout->addWidget(new QLabel(tr("流程"), m_flowSelectorBar));
+    flowSelectorLayout->addWidget(m_flowSelectorCombo, 1);
+    flowSelectorLayout->addWidget(addFlowBtn);
+    m_flowSelectorBar->setVisible(false);
+    flowLayout->addWidget(m_flowSelectorBar);
+    connect(m_flowSelectorCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+        if (index < 0 || !m_flowSelectorCombo) {
+            return;
+        }
+        const QString flowId = m_flowSelectorCombo->itemData(index).toString();
+        if (Project* project = ProjectManager::instance().currentProject(); project && !flowId.isEmpty()) {
+            project->setActiveFlowId(flowId);
+        }
+    });
+    connect(addFlowBtn, &QToolButton::clicked, this, &MainWindow::onAddProjectFlow);
+
     // 模块树
     m_processTree = new QTreeWidget();
     m_processTree->setHeaderHidden(true);
@@ -491,6 +526,28 @@ void MainWindow::setupMainLayout() {
     m_flowCanvas->setObjectName("FlowCanvas");
     m_flowCanvas->setStyleSheet(QString());
     m_processTabWidget->addTab(m_flowCanvas, tr("画布"));
+    connect(m_flowCanvas, &FlowCanvas::expandToggled, this, [this](bool expanded) {
+        if (m_detachHosts.contains(QStringLiteral("flowcanvas"))) {
+            m_flowCanvasExpanded = false;
+            if (m_flowCanvas) {
+                m_flowCanvas->setCanvasExpanded(false);
+            }
+            return;
+        }
+        m_flowCanvasExpanded = expanded;
+        syncFlowCanvasModeLayout();
+    });
+    // 弹出独立窗口（Phase 4）：宿主窗口与占位 Tab 页生命周期由处理器管理。
+    connect(m_flowCanvas, &FlowCanvas::popOutClicked, this, &MainWindow::handleFlowCanvasPopOutToggled);
+    connect(m_processTabWidget, &QTabWidget::currentChanged, this, [this](int) {
+        if (m_processTabWidget && m_processTabWidget->currentWidget() != m_flowCanvas && m_flowCanvasExpanded) {
+            m_flowCanvasExpanded = false;
+            if (m_flowCanvas) {
+                m_flowCanvas->setCanvasExpanded(false);
+            }
+        }
+        syncFlowCanvasModeLayout();
+    });
     connect(m_flowCanvas, &FlowCanvas::pluginDropRequested, this, [this](const QString& pluginId, const QPointF& pos) {
         const QString pluginName = PluginManager::instance().resolveModuleName(pluginId);
         if (pluginName.isEmpty()) {
@@ -582,18 +639,51 @@ void MainWindow::setupMainLayout() {
     // 连接检查器信号
     connect(m_inspectorPanel, &ModuleInspectorPanel::paramsChanged, this,
             [this](const QString& instanceId, const QString& key, const QVariant& value) {
-                if (rejectBusyFlowEdit(tr("修改模块参数"))) {
-                    m_inspectorPanel->refreshFromModule();
+                const bool allowPausedCropRectEdit =
+                    isAwaitingUserInputPause(instanceId) && key == QLatin1String("rectangles");
+                if (!allowPausedCropRectEdit && rejectBusyFlowEdit(tr("修改模块参数"))) {
+                    QPointer<ModuleInspectorPanel> inspectorPtr(m_inspectorPanel);
+                    QMetaObject::invokeMethod(
+                        this,
+                        [inspectorPtr]() {
+                            if (inspectorPtr)
+                                inspectorPtr->refreshFromModule();
+                        },
+                        Qt::QueuedConnection);
                     return;
+                }
+                // Phase 2（隐式学习）：在写入前捕获旧参数，随后上报用户参数改动（未验证不落盘）
+                QJsonObject oldParamsSnapshot;
+                QString observedPluginId;
+                if (Project* project = ProjectManager::instance().currentProject()) {
+                    if (const std::optional<ModuleInstance> beforeMod = project->moduleById(instanceId)) {
+                        oldParamsSnapshot = beforeMod->params;
+                        observedPluginId = beforeMod->moduleId;
+                    }
                 }
                 // 推入参数撤销栈（同时更新运行时模块和工程）
                 pushParamCommand(instanceId, key, value);
+                if (Project* project = ProjectManager::instance().currentProject()) {
+                    if (const std::optional<ModuleInstance> afterMod = project->moduleById(instanceId)) {
+                        AgentController::instance().observeUserParamEdit(
+                            instanceId, observedPluginId.isEmpty() ? afterMod->moduleId : observedPluginId,
+                            oldParamsSnapshot, afterMod->params);
+                    }
+                }
                 m_modulesNeedSync = true;
+                if (IModule* liveMod = m_flowModules.value(instanceId, nullptr); liveMod && m_flowCanvas) {
+                    m_flowCanvas->refreshNodePorts(instanceId, liveMod->inputPorts(), liveMod->outputPorts());
+                }
+                if (m_selectedModuleId == instanceId) {
+                    refreshInspectorInputSources(instanceId);
+                }
                 // 参数变化（含矩阵编辑器直接编辑/撤销重做）后立即刷新裁剪矩形叠加。
                 updateCropRegionOverlay();
             });
     connect(m_inspectorPanel, &ModuleInspectorPanel::viewportInputRequested, this,
             &MainWindow::onViewportInputRequested);
+    connect(m_inspectorPanel, &ModuleInspectorPanel::inputSourceChanged, this,
+            &MainWindow::onInspectorInputSourceChanged, Qt::QueuedConnection);
     // 阶段 B 复核: 检查器启用/断点/备注编辑写回 Project 并同步 RunEngine
     auto applyRuntimeField = [this](const QString& instanceId, const QString& action,
                                     std::function<void(ModuleInstance&)> mut,
@@ -1152,6 +1242,194 @@ void MainWindow::setupMainLayout() {
                 m_agentTokenLabel->setText(tr("tokens: %1+%2").arg(promptTokens).arg(completionTokens));
                 m_agentTokenLabel->show();
             });
+    connect(&AgentController::instance(), &AgentController::usageStatsUpdated, m_agentChatPanel,
+            &AgentChatPanel::setUsageStats);
+    connect(&AgentController::instance(), &AgentController::planUpdated, m_agentChatPanel,
+            &AgentChatPanel::setPlanSteps);
+    connect(&AgentController::instance(), &AgentController::sessionRestored, m_agentChatPanel,
+            &AgentChatPanel::restoreMessages);
+    connect(&AgentController::instance(), &AgentController::checkpointRestored, this, [this]() {
+        if (Project* project = ProjectManager::instance().currentProject()) {
+            // 检查点回滚自带对话状态：抑制 onProjectOpened 的会话自动恢复，
+            // 否则空对话检查点会被最新 session.json 回填覆盖。
+            m_suppressAgentAutoRestore = true;
+            onProjectOpened(project);
+            m_suppressAgentAutoRestore = false;
+        }
+    });
+    connect(m_agentChatPanel, &AgentChatPanel::compactRequested, this, [this]() {
+        // Phase 3：llm 模式优先异步 LLM 摘要（不阻塞 UI 线程）；拒发/失败回退本地 digest
+        if (AgentController::instance().isCompactionLlmMode() && AgentController::instance().startLlmCompaction()) {
+            m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                         tr("已开始 LLM 摘要压缩，失败时自动回退本地摘要。"));
+            return;
+        }
+        qint64 saved = 0;
+        const int collapsed = AgentController::instance().compactConversationNow(&saved);
+        if (collapsed > 0) {
+            m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                         tr("已压缩 %1 条较早历史，节省约 %2 tokens。").arg(collapsed).arg(saved));
+        } else {
+            m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System, tr("当前对话无需压缩。"));
+        }
+    });
+    connect(m_agentChatPanel, &AgentChatPanel::checkpointMenuRequested, this, [this](const QPoint& globalPos) {
+        QMenu menu(this);
+        QAction* saveCpAction = menu.addAction(tr("保存工程检查点…"));
+        connect(saveCpAction, &QAction::triggered, this, [this]() {
+            Project* project = ProjectManager::instance().currentProject();
+            if (!project) {
+                m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                             tr("当前未打开工程，无法保存检查点。"));
+                return;
+            }
+            bool ok = false;
+            const QString label = QInputDialog::getText(this, tr("保存检查点"), tr("检查点名称："), QLineEdit::Normal,
+                                                        tr("手动检查点"), &ok);
+            if (!ok)
+                return;
+            const QString id = AgentController::instance().createProjectCheckpoint(label);
+            m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                         id.isEmpty() ? tr("检查点保存失败。")
+                                                      : tr("已保存检查点：%1 (%2)").arg(label, id));
+        });
+
+        QAction* saveSessAction = menu.addAction(tr("保存当前会话"));
+        connect(saveSessAction, &QAction::triggered, this, [this]() {
+            const bool saved = AgentController::instance().saveSessionForCurrentProject(true);
+            Project* p = ProjectManager::instance().currentProject();
+            const bool hasSavedProject = p && !p->filePath().trimmed().isEmpty();
+            if (saved) {
+                m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                             hasSavedProject ? tr("已保存当前工程的 Agent 会话。")
+                                                             : tr("已保存当前工作区的 Agent 会话。"));
+            } else {
+                m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System, tr("保存 Agent 会话失败。"));
+            }
+        });
+
+        QAction* restoreSessAction = menu.addAction(tr("恢复上次会话"));
+        connect(restoreSessAction, &QAction::triggered, this, [this]() {
+            if (!AgentController::instance().restoreSessionForCurrentProject(true)) {
+                m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                             tr("未找到当前工程或工作区已保存的会话。"));
+            }
+        });
+
+        QAction* clearAction = menu.addAction(tr("新建/清空对话"));
+        connect(clearAction, &QAction::triggered, this, [this]() {
+            // 清空前先把当前对话归档进「历史会话」，避免开启新对话时丢失上下文。
+            if (AgentController::instance().hasConversationHistory() &&
+                ConfigManager::instance().groupBool("agent", "sessionPersistence", true)) {
+                AgentController::instance().saveSessionForCurrentProject(true);
+            }
+            AgentController::instance().clearConversation();
+            m_agentChatPanel->restoreMessages({});
+        });
+
+        // 历史会话管理：切换 / 删除已归档会话（当前会话前缀 ✓ 标记）。
+        QMenu* sessionsSub = menu.addMenu(tr("历史会话"));
+        const QList<AgentSessionStore::SessionSummary> sessions = AgentController::instance().listSavedSessions(true);
+        const QString activeId = AgentController::instance().currentSessionId();
+        if (sessions.isEmpty()) {
+            QAction* emptyAct = sessionsSub->addAction(tr("暂无历史会话"));
+            emptyAct->setEnabled(false);
+        } else {
+            for (const AgentSessionStore::SessionSummary& s : sessions) {
+                const QString stamp = tr("%1 (%2条 · %3)").arg(s.title).arg(s.messageCount).arg(s.updatedAt.left(19));
+                const QString label = (s.sessionId == activeId ? QStringLiteral("✓ ") : QString()) + stamp;
+                QAction* act = sessionsSub->addAction(label);
+                const QString targetId = s.sessionId;
+                connect(act, &QAction::triggered, this, [this, targetId]() {
+                    if (!AgentController::instance().switchToSavedSession(targetId, true)) {
+                        m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System, tr("切换历史会话失败。"));
+                    }
+                });
+            }
+            sessionsSub->addSeparator();
+            QMenu* deleteSub = sessionsSub->addMenu(tr("删除历史会话"));
+            for (const AgentSessionStore::SessionSummary& s : sessions) {
+                const QString title = s.title;
+                const QString targetId = s.sessionId;
+                const QString delLabel =
+                    tr("%1 (%2条 · %3)").arg(s.title).arg(s.messageCount).arg(s.updatedAt.left(19));
+                QAction* act = deleteSub->addAction(delLabel);
+                connect(act, &QAction::triggered, this, [this, targetId, title]() {
+                    // 仅删除归档副本；即使目标是当前激活会话也不影响内存中的对话状态。
+                    if (AgentController::instance().deleteSavedSession(targetId, true)) {
+                        m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                                     tr("已删除历史会话：%1").arg(title));
+                    }
+                });
+            }
+        }
+
+        menu.addSeparator();
+        QAction* memoryDialogAction = menu.addAction(tr("Agent 记忆管理…"));
+        connect(memoryDialogAction, &QAction::triggered, this, [this]() {
+            AgentMemoryDialog dlg(ProjectManager::instance().currentProject(), this);
+            dlg.exec();
+        });
+
+        QAction* distillWorkflowAction = menu.addAction(tr("记住当前流程配方"));
+        connect(distillWorkflowAction, &QAction::triggered, this, [this]() {
+            Project* project = ProjectManager::instance().currentProject();
+            if (!project) {
+                m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                             tr("当前未打开工程，无法提炼流程配方。"));
+                return;
+            }
+            const QString id = AgentMemoryStore::distillWorkflowRecipe(project, project->name(), MemoryScope::Project);
+            m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                         id.isEmpty() ? tr("流程配方提炼失败。")
+                                                      : tr("已记住当前工程流程配方（%1）。").arg(id));
+        });
+
+        if (Project* project = ProjectManager::instance().currentProject()) {
+            const QList<AgentSessionStore::CheckpointInfo> checkpoints = AgentSessionStore::listCheckpoints(project);
+            if (!checkpoints.isEmpty()) {
+                menu.addSeparator();
+                QMenu* cpSub = menu.addMenu(tr("回滚到检查点"));
+                const int count = qMin(10, checkpoints.size());
+                for (int i = 0; i < count; ++i) {
+                    const AgentSessionStore::CheckpointInfo& cp = checkpoints.at(i);
+                    QAction* act = cpSub->addAction(
+                        tr("%1 (%2模块 / %3)").arg(cp.label).arg(cp.moduleCount).arg(cp.timestamp.left(19)));
+                    const QString cpId = cp.id;
+                    connect(act, &QAction::triggered, this, [this, cpId]() {
+                        if (!AgentController::instance().restoreProjectCheckpoint(cpId)) {
+                            m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                                         tr("回滚检查点失败（请确认流程未在运行）。"));
+                        } else {
+                            m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                                         tr("已回滚工程和对话至检查点 %1。").arg(cpId));
+                        }
+                    });
+                }
+            }
+        }
+        menu.exec(globalPos);
+    });
+    m_agentChatPanel->setMentionProvider([](QChar trigger) -> QList<AgentChatPanel::MentionEntry> {
+        QList<AgentChatPanel::MentionEntry> items;
+        Project* project = ProjectManager::instance().currentProject();
+        if (trigger == QLatin1Char('@') && project) {
+            for (const ModuleInstance& m : project->modules()) {
+                const QString label = m.name.isEmpty() ? m.moduleId : m.name;
+                items.append({label, QStringLiteral("@%1(id=%2)").arg(label, m.id), m.moduleId});
+            }
+        } else if (trigger == QLatin1Char('#') && project) {
+            for (const ProjectFlow& flow : project->flows()) {
+                items.append(
+                    {flow.name.isEmpty() ? flow.id : flow.name, QStringLiteral("#flow:%1").arg(flow.id), flow.id});
+            }
+        } else if (trigger == QLatin1Char('$')) {
+            for (const GlobalVariableSnapshot& var : GlobalVarManager::instance().userVariableSnapshots()) {
+                items.append({var.name, QStringLiteral("$%1").arg(var.name), VarModel::dataTypeToString(var.type)});
+            }
+        }
+        return items;
+    });
 
     // ===== Tab 4: Agent 操作日志 =====
     m_agentActionLogWidget = new AgentActionLogWidget(m_logTerminalTabs);
@@ -1197,6 +1475,33 @@ void MainWindow::setupMainLayout() {
             });
     connect(&AgentController::instance(), &AgentController::agentStreamTruncated, this,
             [setAgentTabStatus]() { setAgentTabStatus(tr("输出达到 max_tokens 上限"), false); });
+
+    // ===== Tab 5: 全局测量结果 =====
+    m_measurementResultsPanel = new MeasurementResultsPanel(m_logTerminalTabs);
+    m_measurementResultsPanel->applyTheme(m_isDarkTheme);
+    m_measurementResultsTabIndex = m_logTerminalTabs->addTab(m_measurementResultsPanel, tr("测量结果"));
+    m_logTerminalTabs->setTabToolTip(m_measurementResultsTabIndex, tr("工程全局测量结果总表；点击行联动定位模块"));
+    connect(m_measurementResultsPanel, &MeasurementResultsPanel::measurementSelected, this,
+            [this](const QString& moduleId, const QString& regionId, const QString& itemId) {
+                Q_UNUSED(itemId);
+                if (moduleId.isEmpty()) {
+                    return;
+                }
+                if (m_selectedModuleId == moduleId) {
+                    m_selectedRegionId = regionId;
+                    if (m_hasDisplayFrame && m_latestDisplayFrame.hasSnapshot()) {
+                        updateFitResultOverlay3DFromSnapshot(resolvedLatestRunSnapshot());
+                    }
+                    return;
+                }
+                selectModule(moduleId, true, true);
+                if (!regionId.isEmpty()) {
+                    m_selectedRegionId = regionId;
+                    if (m_hasDisplayFrame && m_latestDisplayFrame.hasSnapshot()) {
+                        updateFitResultOverlay3DFromSnapshot(resolvedLatestRunSnapshot());
+                    }
+                }
+            });
 
     // 设计稿 .log-tabs{padding:0 8px}：用外层容器整体让位，而不是只挪 QTabBar。
     // ::tab-bar{left/top} 只移动页签条，QStackedWidget 页面区仍按原矩形起算 ——
@@ -1294,6 +1599,139 @@ void MainWindow::onToggleBottomPanel(bool checked) {
     if (m_logDock) {
         m_logDock->setVisible(checked);
     }
+}
+
+// ---------------------------------------------------------------------------
+// 弹出独立窗口 / 归位（Phase 4）：视口与流程画布 → DetachableHostWindow
+// ---------------------------------------------------------------------------
+
+namespace {
+// 画布宿主的固定 key（与视口 id 命名空间区分）。
+constexpr char kFlowCanvasHostKey[] = "flowcanvas";
+} // namespace
+
+void MainWindow::handleViewportPopOutToggled(const QString& viewportId) {
+    if (!m_displayManager) {
+        return;
+    }
+    if (m_detachHosts.contains(viewportId)) {
+        // 弹窗内「归位」按钮：走归位路径（宿主销毁 + 网格恢复）。
+        reattachPoppedViewport(viewportId);
+        return;
+    }
+    ViewportWidget* viewport = m_displayManager->viewport(viewportId);
+    if (!viewport) {
+        return;
+    }
+    auto* host = new DetachableHostWindow(this);
+    host->setHostTitle(QString("%1 · 独立窗口").arg(viewport->title()));
+    m_detachHosts.insert(viewportId, host);
+    connect(host, &DetachableHostWindow::reattachRequested, this,
+            [this, viewportId]() { reattachPoppedViewport(viewportId); });
+    // 占位卡片先接管原网格位置，再把视口 widget 移入宿主窗口
+    //（reparent 触发的 GL 上下文重建由 ViewportWidget::changeEvent 兜底重投递）。
+    m_displayManager->popOutViewport(viewportId);
+    host->adoptContent(viewport);
+    viewport->setPoppedOut(true);
+    host->show();
+}
+
+void MainWindow::reattachPoppedViewport(const QString& viewportId) {
+    DetachableHostWindow* host = m_detachHosts.take(viewportId);
+    if (m_displayManager) {
+        // relayout 的 addWidget 把视口 reparent 回中央区网格；占位卡片销毁。
+        m_displayManager->reattachViewport(viewportId);
+        if (ViewportWidget* viewport = m_displayManager->viewport(viewportId)) {
+            viewport->setPoppedOut(false);
+        }
+    }
+    if (host) {
+        host->deleteLater();
+    }
+}
+
+void MainWindow::handleFlowCanvasPopOutToggled() {
+    const QString hostKey = QString::fromLatin1(kFlowCanvasHostKey);
+    if (m_detachHosts.contains(hostKey)) {
+        // 归位：画布先回原 Tab 位置（reparent 离开宿主），占位页销毁，宿主随后销毁。
+        DetachableHostWindow* host = m_detachHosts.take(hostKey);
+        const int tabIndex = m_flowCanvasTabIndex;
+        m_flowCanvasTabIndex = -1;
+        if (m_processTabWidget && m_flowCanvas) {
+            if (m_flowCanvasPlaceholder) {
+                const int placeholderIndex = m_processTabWidget->indexOf(m_flowCanvasPlaceholder);
+                if (placeholderIndex >= 0) {
+                    m_processTabWidget->removeTab(placeholderIndex);
+                }
+                m_flowCanvasPlaceholder->deleteLater();
+                m_flowCanvasPlaceholder = nullptr;
+            }
+            const int insertIndex =
+                tabIndex >= 0 ? qMin(tabIndex, m_processTabWidget->count()) : m_processTabWidget->count();
+            m_processTabWidget->insertTab(insertIndex, m_flowCanvas, tr("画布"));
+        }
+        if (m_flowCanvas) {
+            m_flowCanvas->setPopOutActive(false);
+        }
+        if (host) {
+            host->deleteLater();
+        }
+        // 归位后同步步宽状态（展开/收起布局回归）。
+        syncFlowCanvasModeLayout();
+        return;
+    }
+    if (!m_processTabWidget || !m_flowCanvas) {
+        return;
+    }
+    const int tabIndex = m_processTabWidget->indexOf(m_flowCanvas);
+    if (tabIndex < 0) {
+        return;
+    }
+    m_processTabWidget->removeTab(tabIndex); // removeTab 不销毁页面 widget
+    m_flowCanvasTabIndex = tabIndex;
+    // 占位 Tab 页：原位置显示「点击归位」入口。
+    m_flowCanvasPlaceholder = new QWidget(m_processTabWidget);
+    m_flowCanvasPlaceholder->setObjectName(QStringLiteral("FlowCanvasPopOutPlaceholder"));
+    auto* placeholderLayout = new QVBoxLayout(m_flowCanvasPlaceholder);
+    placeholderLayout->setContentsMargins(12, 12, 12, 12);
+    placeholderLayout->setSpacing(10);
+    auto* placeholderLabel = new QLabel(tr("流程画布已弹出至独立窗口"), m_flowCanvasPlaceholder);
+    placeholderLabel->setObjectName(QStringLiteral("FlowCanvasPopOutPlaceholderLabel"));
+    placeholderLabel->setAlignment(Qt::AlignCenter);
+    placeholderLabel->setWordWrap(true);
+    auto* placeholderBtn = new QPushButton(tr("点击归位"), m_flowCanvasPlaceholder);
+    placeholderBtn->setObjectName(QStringLiteral("FlowCanvasPopOutPlaceholderBtn"));
+    connect(placeholderBtn, &QPushButton::clicked, this, &MainWindow::handleFlowCanvasPopOutToggled);
+    placeholderLayout->addStretch();
+    placeholderLayout->addWidget(placeholderLabel);
+    placeholderLayout->addWidget(placeholderBtn, 0, Qt::AlignHCenter);
+    placeholderLayout->addStretch();
+    m_processTabWidget->insertTab(tabIndex, m_flowCanvasPlaceholder, tr("画布"));
+    // 画布弹出前若处于「展开画布」状态，先收起主窗口侧栏，避免左侧继续占宽展示占位页。
+    m_flowCanvasExpanded = false;
+    m_flowCanvas->setCanvasExpanded(false);
+    syncFlowCanvasModeLayout();
+
+    auto* host = new DetachableHostWindow(this);
+    host->setHostTitle(tr("流程画布 · 独立窗口"));
+    m_detachHosts.insert(hostKey, host);
+    connect(host, &DetachableHostWindow::reattachRequested, this, &MainWindow::handleFlowCanvasPopOutToggled);
+    host->adoptContent(m_flowCanvas);
+    m_flowCanvas->setPopOutActive(true);
+    host->show();
+}
+
+void MainWindow::restoreAllDetachedContent() {
+    // 关闭/析构路径：所有弹出内容归位（宿主窗口随之销毁），防悬空引用与退出残留。
+    const QStringList keys = m_detachHosts.keys();
+    for (const QString& key : keys) {
+        if (key == QLatin1String(kFlowCanvasHostKey)) {
+            handleFlowCanvasPopOutToggled();
+        } else {
+            reattachPoppedViewport(key);
+        }
+    }
+    m_detachHosts.clear();
 }
 
 } // namespace DeepLux

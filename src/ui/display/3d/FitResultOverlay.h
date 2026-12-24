@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/engine/RunSnapshot.h"
 #include "display/3d/MeasurementOverlayPainter.h"
 
 #include <QRectF>
@@ -30,8 +31,12 @@ struct FitResultOverlay {
  * 半透明矩形面片显示，四个顶点 Z 由 Plane3D 三点确定的平面方程给出，范围
  * 随点云大小变化；未给定时退化为旧的 A/B/C 三点三角形，兼容既有调用方。
  */
-std::optional<FitResultOverlay> buildFitResultOverlay(
-    const QVariantMap& moduleData, const std::optional<QRectF>& cloudBounds = std::nullopt);
+std::optional<FitResultOverlay> buildFitResultOverlay(const QVariantMap& moduleData,
+                                                      const std::optional<QRectF>& cloudBounds = std::nullopt);
+
+/// 从 RunSnapshot 统一场景图元（PlanePatch3D）构造 3D 拟合叠加。
+std::optional<FitResultOverlay> buildFitResultOverlay(const SceneItem& sceneItem,
+                                                      const std::optional<QRectF>& cloudBounds = std::nullopt);
 
 /// 轻量有效性谓词：只解析 Plane3D 契约，不构造叠加内容。
 /// 与 buildFitResultOverlay 的 nullopt 判据完全一致（Plane3D 解析失败即无效），

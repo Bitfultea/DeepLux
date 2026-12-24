@@ -110,17 +110,41 @@ std::optional<FitResultOverlay> buildFitResultOverlay(const QVariantMap& moduleD
     }
     QStringList lines;
     lines.append(QStringLiteral("平面拟合"));
+    const QString displayName = moduleData.value(QStringLiteral("display_name")).toString();
+    if (!displayName.isEmpty() && displayName != QLatin1String("平面拟合")) {
+        lines.append(QStringLiteral("来源: %1").arg(displayName));
+    }
     appendScalar(lines, QStringLiteral("法向量 X"), moduleData, QStringLiteral("plane_nx"), 4);
     appendScalar(lines, QStringLiteral("法向量 Y"), moduleData, QStringLiteral("plane_ny"), 4);
     appendScalar(lines, QStringLiteral("法向量 Z"), moduleData, QStringLiteral("plane_nz"), 4);
     appendScalar(lines, QStringLiteral("平面距离"), moduleData, QStringLiteral("plane_d"), 3);
     appendScalar(lines, QStringLiteral("平面度"), moduleData, QStringLiteral("flatness"), 4);
+    appendScalar(lines, QStringLiteral("平面度 (PV)"), moduleData, QStringLiteral("planar_degree"), 4);
     appendScalar(lines, QStringLiteral("最大偏差"), moduleData, QStringLiteral("max_deviation"), 4);
     appendScalar(lines, QStringLiteral("最小偏差"), moduleData, QStringLiteral("min_deviation"), 4);
+    appendScalar(lines, QStringLiteral("最大正偏差"), moduleData, QStringLiteral("max_positive_dev"), 4);
+    appendScalar(lines, QStringLiteral("最大负偏差"), moduleData, QStringLiteral("max_negative_dev"), 4);
     appendScalar(lines, QStringLiteral("RMS"), moduleData, QStringLiteral("rms"), 4);
+    appendScalar(lines, QStringLiteral("RMS 偏差"), moduleData, QStringLiteral("rms_dev"), 4);
     appendScalar(lines, QStringLiteral("有效点数"), moduleData, QStringLiteral("valid_pixel_count"), 0);
+    if (!moduleData.contains(QStringLiteral("valid_pixel_count"))) {
+        appendScalar(lines, QStringLiteral("有效点数"), moduleData, QStringLiteral("point_count"), 0);
+    }
+    const QVariant passVal = moduleData.value(QStringLiteral("pass"));
+    if (passVal.isValid() && passVal.userType() == QMetaType::Bool) {
+        lines.append(
+            QStringLiteral("合格判定: %1").arg(passVal.toBool() ? QStringLiteral("OK") : QStringLiteral("NG")));
+    }
     overlay.infoLines = lines;
     return overlay;
+}
+
+std::optional<FitResultOverlay> buildFitResultOverlay(const SceneItem& sceneItem,
+                                                      const std::optional<QRectF>& cloudBounds) {
+    if (sceneItem.kind != SceneItemKind::PlanePatch3D) {
+        return std::nullopt;
+    }
+    return buildFitResultOverlay(sceneItem.payload, cloudBounds);
 }
 
 bool hasValidFitPlane(const QVariantMap& moduleData) {

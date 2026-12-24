@@ -209,7 +209,24 @@ private slots:
     void testNewToolsParams() {
         // 无参数工具
         QCOMPARE(ToolSchema::instance().findTool(QStringLiteral("validate_workflow")).params.size(), 0);
-        QCOMPARE(ToolSchema::instance().findTool(QStringLiteral("capture_viewport_image")).params.size(), 0);
+        // capture_viewport_image：多视口 + Phase 2 投影 + Phase A 坐标网格/局部裁剪（5 可选参数）
+        const ToolDefinition capture = ToolSchema::instance().findTool(QStringLiteral("capture_viewport_image"));
+        QCOMPARE(capture.params.size(), 5);
+        const ToolParam captureViewportId = paramOf(capture, QStringLiteral("viewportId"));
+        QCOMPARE(captureViewportId.type, QStringLiteral("string"));
+        QVERIFY(!captureViewportId.required);
+        const ToolParam captureRegionId = paramOf(capture, QStringLiteral("regionId"));
+        QCOMPARE(captureRegionId.type, QStringLiteral("string"));
+        QVERIFY(!captureRegionId.required);
+        const ToolParam captureProjection = paramOf(capture, QStringLiteral("projection"));
+        QCOMPARE(captureProjection.type, QStringLiteral("string"));
+        QVERIFY(!captureProjection.required);
+        const ToolParam captureGrid = paramOf(capture, QStringLiteral("annotateGrid"));
+        QCOMPARE(captureGrid.type, QStringLiteral("boolean"));
+        QVERIFY(!captureGrid.required);
+        const ToolParam captureCrop = paramOf(capture, QStringLiteral("cropRect"));
+        QCOMPARE(captureCrop.type, QStringLiteral("array"));
+        QVERIFY(!captureCrop.required);
 
         // get_node_runtime_outputs
         const ToolDefinition nodeOutputs = ToolSchema::instance().findTool(QStringLiteral("get_node_runtime_outputs"));

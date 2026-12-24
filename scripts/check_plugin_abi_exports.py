@@ -51,6 +51,18 @@ def plugin_binaries(build_dir):
     )
 
 
+def is_first_party_release(path: Path) -> bool:
+    """第一方产物判定：DeepLux 可执行、deeplux/libdeeplux 动态库、<X>Plugin 插件库。
+
+    构建树里的第三方部署 DLL（vcpkg 的 abseil_dll.dll 等）不属于发布检查范围——
+    其内部导出（如 absl 的 StackTraceWorksForTest）会被 test-hook 启发式误报
+    （CI windows-msvc 轮 3/4 实测：296/297，唯一失败即 abseil_dll.dll）。
+    Linux 构建树无第三方部署，收窄前后候选集等价。
+    """
+    name = path.name
+    return name.startswith(("DeepLux", "deeplux", "libdeeplux")) or "Plugin." in name
+
+
 def release_binaries(build_dir):
     suffixes = {".dll", ".exe"} if os.name == "nt" else {".so", ".dylib"}
     excluded = {"tests", "abi-fixtures"}
@@ -59,6 +71,7 @@ def release_binaries(build_dir):
         for path in build_dir.rglob("*")
         if path.is_file()
         and not path.name.lower().startswith("test_")
+        and is_first_party_release(path)
         and not excluded.intersection(part.lower() for part in path.relative_to(build_dir).parts)
         and (
             has_library_suffix(path, suffixes)

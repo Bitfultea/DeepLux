@@ -296,7 +296,7 @@ private slots:
 
         // 5) 视口截图（fake provider）→ imagePath 落盘
         bool providerCalled = false;
-        actor.setViewportImageProvider([&providerCalled](QString*) {
+        actor.setViewportImageProvider([&providerCalled](const QString&, QString*) {
             providerCalled = true;
             QImage image(100, 80, QImage::Format_RGB32);
             image.fill(Qt::darkGreen);
@@ -645,7 +645,7 @@ private slots:
         AgentActor* actor = controller.actor();
         QVERIFY(actor != nullptr);
         // 大图（3000x1500）：回灌副本必须长边 ≤1280，磁盘原件尺寸不受影响
-        actor->setViewportImageProvider([](QString*) {
+        actor->setViewportImageProvider([](const QString&, QString*) {
             QImage image(3000, 1500, QImage::Format_RGB32);
             image.fill(Qt::darkCyan);
             return image;
@@ -714,7 +714,7 @@ private slots:
 
         AgentActor* actor = controller.actor();
         QVERIFY(actor != nullptr);
-        actor->setViewportImageProvider([](QString*) {
+        actor->setViewportImageProvider([](const QString&, QString*) {
             QImage image(120, 90, QImage::Format_RGB32);
             image.fill(Qt::yellow);
             return image;
@@ -758,7 +758,7 @@ private slots:
 
         AgentActor* actor = controller.actor();
         QVERIFY(actor != nullptr);
-        actor->setViewportImageProvider([](QString*) {
+        actor->setViewportImageProvider([](const QString&, QString*) {
             QImage image(160, 120, QImage::Format_RGB32);
             image.fill(Qt::magenta);
             return image;

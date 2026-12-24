@@ -262,7 +262,7 @@ bool GlobalVarManager::beginUserMutationLease() {
     QMutexLocker locker(&m_activityMutex);
     while (m_userMutationLeaseHeld)
         m_activityChanged.wait(&m_activityMutex);
-    if (m_executionLeaseHeld || m_executionLeaseWaiting)
+    if (m_executionLeaseCount > 0 || m_executionLeaseWaiting)
         return false;
     m_userMutationLeaseHeld = true;
     return true;
@@ -280,17 +280,15 @@ bool GlobalVarManager::beginExecutionLease() {
     while (m_userMutationLeaseHeld)
         m_activityChanged.wait(&m_activityMutex);
     m_executionLeaseWaiting = false;
-    if (m_executionLeaseHeld) {
-        m_activityChanged.wakeAll();
-        return false;
-    }
-    m_executionLeaseHeld = true;
+    ++m_executionLeaseCount;
     return true;
 }
 
 void GlobalVarManager::endExecutionLease() {
     QMutexLocker locker(&m_activityMutex);
-    m_executionLeaseHeld = false;
+    if (m_executionLeaseCount > 0) {
+        --m_executionLeaseCount;
+    }
     m_activityChanged.wakeAll();
 }
 

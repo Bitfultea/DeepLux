@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../display/ViewportBinding.h"
+#include "../engine/TriggerGroup.h"
 #include "../platform/Platform.h"
 #include "DataSource.h"
 
@@ -247,6 +249,21 @@ public:
     }
     void setFlows(const QList<ProjectFlow>& flows);
     ProjectFlow flow(const QString& flowId) const;
+    QString activeFlowId() const {
+        return m_activeFlowId.isEmpty() ? QStringLiteral("main") : m_activeFlowId;
+    }
+    void setActiveFlowId(const QString& flowId);
+    bool addFlow(const QString& id, const QString& name);
+    bool removeFlow(const QString& id);
+    bool assignModuleToFlow(const QString& moduleId, const QString& flowId);
+    QList<ModuleInstance> modulesInFlow(const QString& flowId) const;
+    QList<ModuleConnection> connectionsInFlow(const QString& flowId) const;
+
+    // 多输入源同步组（TriggerGroup）
+    QList<TriggerGroupSpec> triggerGroups() const {
+        return m_triggerGroups;
+    }
+    void setTriggerGroups(const QList<TriggerGroupSpec>& groups);
 
     // 参数覆盖集合（3.0 recipes）
     QJsonObject recipes() const {
@@ -259,6 +276,16 @@ public:
         return m_dashboard;
     }
     void setDashboard(const QJsonObject& dashboard);
+
+    // 多视口分屏与声明式绑定配置
+    ViewportLayoutPreset viewportLayout() const {
+        return m_viewportLayout;
+    }
+    void setViewportLayout(ViewportLayoutPreset preset);
+    QList<ViewportBinding> viewportBindings() const {
+        return m_viewportBindings;
+    }
+    void setViewportBindings(const QList<ViewportBinding>& bindings);
 
     // 迁移记录（3.0）
     MigrationRecord migration() const {
@@ -308,6 +335,8 @@ signals:
     void modulesReordered();
     void structureChanged(StructureEditOrigin origin);
     void modifiedChanged(bool modified);
+    void flowsChanged();
+    void activeFlowChanged(const QString& flowId);
 
 private:
     void touch(); // 更新修改时间
@@ -336,6 +365,8 @@ private:
     // 3.0 新增
     QString m_formatVersion = QStringLiteral("3.0");
     QList<ProjectFlow> m_flows;
+    QString m_activeFlowId = QStringLiteral("main");
+    QList<TriggerGroupSpec> m_triggerGroups;
     QJsonObject m_recipes;
     QJsonObject m_dashboard;
     MigrationRecord m_migration;
@@ -343,6 +374,8 @@ private:
     // B2：布局初始化标记与会话标识（fromJson 重新生成会话标识）
     bool m_layoutInitialized = false;
     QUuid m_sessionToken;
+    ViewportLayoutPreset m_viewportLayout = ViewportLayoutPreset::Single;
+    QList<ViewportBinding> m_viewportBindings;
 };
 
 } // namespace DeepLux

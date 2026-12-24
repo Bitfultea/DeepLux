@@ -276,8 +276,19 @@ bool AgentController::echoesReasoning() const {
 
 qint64 AgentController::estimateTokensFor(const QList<AgentMessage>& messages, const QString& systemPrompt,
                                           bool countReasoning) const {
-    // 每字符 ≈0.3 token，每消息 +20；reasoning 仅在回传时计入；图片按字节估算
+    return estimateTokensFor(messages, systemPrompt, {}, countReasoning);
+}
+
+qint64 AgentController::estimateTokensFor(const QList<AgentMessage>& messages, const QString& systemPrompt,
+                                          const QList<ToolDefinition>& tools, bool countReasoning) const {
+    // 每字符 ≈0.3 token，每消息 +20；reasoning 仅在回传时计入；图片按字节估算；工具 schema 亦计入真实请求预算
     qint64 estimated = static_cast<qint64>(systemPrompt.length()) * 3 / 10;
+    if (!tools.isEmpty()) {
+        QJsonArray arr;
+        for (const ToolDefinition& tool : tools)
+            arr.append(tool.toOpenAIFunction());
+        estimated += static_cast<qint64>(QJsonDocument(arr).toJson(QJsonDocument::Compact).size()) * 3 / 10;
+    }
     for (const AgentMessage& message : messages) {
         estimated += static_cast<qint64>(message.content.length()) * 3 / 10 + 20;
         if (!message.toolCalls.isEmpty()) {
@@ -294,8 +305,10 @@ qint64 AgentController::estimateTokensFor(const QList<AgentMessage>& messages, c
 }
 
 qint64 AgentController::estimateHistoryTokens() {
-    // 真实发送的系统提示是 buildContext()（包含 m_systemPrompt 与当前工程摘要）
-    return estimateTokensFor(m_conversationHistory, buildContext(), echoesReasoning());
+    // 与 sendPreparedContext() 使用同一预算口径（包含静态+动态上下文与激活工具 schema）
+    const bool countTools = m_llmClient && m_llmClient->supportsToolCalling();
+    const QList<ToolDefinition> tools = countTools ? activeToolsForRequest() : QList<ToolDefinition>{};
+    return estimateTokensFor(m_conversationHistory, buildContext(), tools, echoesReasoning());
 }
 
 void AgentController::repairOrphanToolGroups() {
@@ -573,7 +586,296 @@ void AgentController::failContextSend(const QString& code, const QString& detail
     emit llmErrorOccurred(message);
 }
 
+bool AgentController::isCompactionEnabled() const {
+    if (!ConfigManager::instance().isInitialized())
+        return true;
+    return ConfigManager::instance().groupBool("agent", "contextCompactionEnabled", true);
+}
+
+int AgentController::compactConversationNow(qint64* savedTokens) {
+    repairOrphanToolGroups();
+    if (m_conversationHistory.size() <= 4)
+        return 0;
+
+    const QSet<int> protectedIndices = protectedHistoryIndices();
+    int firstProtected = m_conversationHistory.size();
+    for (int idx : protectedIndices)
+        firstProtected = qMin(firstProtected, idx);
+    if (firstProtected <= 1)
+        return 0;
+
+    const qint64 beforeTokens = estimateHistoryTokens();
+
+    QHash<QString, QString> toolNameByCallId;
+    for (int i = 0; i < firstProtected; ++i) {
+        const AgentMessage& msg = m_conversationHistory.at(i);
+        if (msg.role == QLatin1String("assistant")) {
+            for (const QJsonValue& v : msg.toolCalls) {
+                const QJsonObject call = v.toObject();
+                const QString id = call.value(QStringLiteral("id")).toString();
+                QString name = call.value(QStringLiteral("name")).toString();
+                if (name.isEmpty())
+                    name = call.value(QStringLiteral("function")).toObject().value(QStringLiteral("name")).toString();
+                if (!id.isEmpty() && !name.isEmpty())
+                    toolNameByCallId.insert(id, name);
+            }
+        }
+    }
+
+    QStringList userGoals;
+    QStringList toolOutcomes;
+    QStringList assistantNotes;
+    QString priorDigest;
+
+    for (int i = 0; i < firstProtected; ++i) {
+        const AgentMessage& msg = m_conversationHistory.at(i);
+        if (msg.role == QLatin1String("user")) {
+            if (msg.internalAutoInjected)
+                continue;
+            if (msg.content.startsWith(QLatin1String("[Context Compaction Summary]"))) {
+                priorDigest = msg.content.mid(QStringLiteral("[Context Compaction Summary]").size()).trimmed();
+                continue;
+            }
+            const QString snippet = msg.content.simplified().left(180);
+            if (!snippet.isEmpty())
+                userGoals.append(QStringLiteral("- ") + snippet);
+        } else if (msg.role == QLatin1String("tool")) {
+            const QString toolName = toolNameByCallId.value(msg.toolCallId, QStringLiteral("tool"));
+            const QJsonDocument doc = QJsonDocument::fromJson(msg.content.toUtf8());
+            if (doc.isObject()) {
+                const QJsonObject obj = doc.object();
+                if (obj.contains(QStringLiteral("error")) || obj.value(QStringLiteral("success")) == false) {
+                    const QString err = obj.value(QStringLiteral("error")).toString().simplified().left(120);
+                    const QString code = obj.value(QStringLiteral("errorCode")).toString();
+                    toolOutcomes.append(QStringLiteral("- %1 FAILED (%2): %3")
+                                            .arg(toolName, code.isEmpty() ? obj.value("code").toString() : code, err));
+                } else {
+                    const QString status = obj.value(QStringLiteral("status")).toString(QStringLiteral("ok"));
+                    const QString id = obj.value(QStringLiteral("instanceId")).toString();
+                    toolOutcomes.append(id.isEmpty() ? QStringLiteral("- %1: %2").arg(toolName, status)
+                                                     : QStringLiteral("- %1 (%2): %3").arg(toolName, id, status));
+                }
+            } else {
+                toolOutcomes.append(QStringLiteral("- %1: %2").arg(toolName, msg.content.simplified().left(100)));
+            }
+        } else if (msg.role == QLatin1String("assistant") && !msg.content.trimmed().isEmpty()) {
+            assistantNotes.append(QStringLiteral("- ") + msg.content.simplified().left(160));
+        }
+    }
+
+    QStringList digestSections;
+    digestSections.append(QStringLiteral("[Context Compaction Summary]"));
+    if (!priorDigest.isEmpty())
+        digestSections.append(priorDigest.left(1200));
+    if (!userGoals.isEmpty()) {
+        while (userGoals.size() > 6)
+            userGoals.removeFirst();
+        digestSections.append(QStringLiteral("Earlier user requests:\n") + userGoals.join(QLatin1Char('\n')));
+    }
+    if (!toolOutcomes.isEmpty()) {
+        while (toolOutcomes.size() > 14)
+            toolOutcomes.removeFirst();
+        digestSections.append(QStringLiteral("Key tool outcomes:\n") + toolOutcomes.join(QLatin1Char('\n')));
+    }
+    if (!assistantNotes.isEmpty()) {
+        while (assistantNotes.size() > 6)
+            assistantNotes.removeFirst();
+        digestSections.append(QStringLiteral("Prior conclusions:\n") + assistantNotes.join(QLatin1Char('\n')));
+    }
+
+    AgentMessage summaryMsg;
+    summaryMsg.role = QStringLiteral("user");
+    summaryMsg.content = digestSections.join(QStringLiteral("\n\n"));
+    if (summaryMsg.content.size() > 4000)
+        summaryMsg.content = summaryMsg.content.left(3980) + QStringLiteral("\n…[compacted]");
+
+    for (int i = firstProtected - 1; i >= 0; --i)
+        m_conversationHistory.removeAt(i);
+    m_conversationHistory.prepend(summaryMsg);
+    repairOrphanToolGroups();
+
+    const qint64 afterTokens = estimateHistoryTokens();
+    if (savedTokens)
+        *savedTokens = qMax<qint64>(0, beforeTokens - afterTokens);
+    emit contextCompacted(firstProtected, afterTokens);
+    return firstProtected;
+}
+
+// ---------------- Phase 3：LLM 摘要压缩（agent/compactionMode = digest|llm） ----------------
+//
+// 设计约束：
+// - llm 模式的压缩请求走独立身份（m_compactionRequestId），不占 m_activeLLMRequestId、
+//   不写入 m_conversationHistory、不触碰客户端配置（无对话轮串扰）；
+// - 异步发送不阻塞 GUI；成功回调替换早期历史（保留 [Context Compaction Summary] 前缀）；
+// - 超时/取消/网络错误/空输出 → 静默回退本地 digest（compactConversationNow 重扫当前历史，
+//   消息永不丢失；替换/回退后都跑 repairOrphanToolGroups 保持工具配对完整）；
+// - 工程关闭/检查点回滚/会话清空发生在压缩期间 → m_waitGeneration 失配 → 丢弃迟到回调。
+
+bool AgentController::isCompactionLlmMode() const {
+    if (!m_llmClient)
+        return false;
+    if (!m_compactionModeOverride.isEmpty())
+        return m_compactionModeOverride.compare(QLatin1String("llm"), Qt::CaseInsensitive) == 0;
+    if (!ConfigManager::instance().isInitialized())
+        return false;
+    const QString mode = ConfigManager::instance().groupString("agent", "compactionMode", QStringLiteral("digest"));
+    return mode.compare(QLatin1String("llm"), Qt::CaseInsensitive) == 0;
+}
+
+bool AgentController::isCompactionInFlight() const {
+    return !m_compactionRequestId.isEmpty();
+}
+
+void AgentController::discardLlmCompactionState() {
+    m_compactionRequestId.clear();
+    m_compactionSnapshot.clear();
+    m_compactionFirstProtected = 0;
+}
+
+bool AgentController::startLlmCompaction() {
+    // 单槽客户端守卫：对话请求在途时拒发（否则压缩请求会 abort 对话请求——本末倒置）。
+    // 手动按钮路径拒发后回退本地 digest；自动路径只在轮次收尾（客户端空闲）触发。
+    if (!isCompactionLlmMode() || !m_compactionRequestId.isEmpty() || !m_activeLLMRequestId.isEmpty())
+        return false;
+    repairOrphanToolGroups();
+    if (m_conversationHistory.size() <= 4)
+        return false;
+    const QSet<int> protectedIndices = protectedHistoryIndices();
+    int firstProtected = m_conversationHistory.size();
+    for (int idx : protectedIndices)
+        firstProtected = qMin(firstProtected, idx);
+    if (firstProtected <= 1)
+        return false;
+
+    m_compactionSnapshot = m_conversationHistory.mid(0, firstProtected);
+    m_compactionFirstProtected = firstProtected;
+    m_compactionWaitGeneration = m_waitGeneration;
+
+    // 摘要请求载荷：system 指令（必须保留的语义要点）+ 早期历史渲染文本
+    AgentConversation ctx;
+    ctx.requestId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    ctx.systemPrompt = QStringLiteral(
+        "You are the context-compaction assistant of the DeepLux Agent. Summarize the conversation excerpt "
+        "below into dense plain text (no markdown headers, no tool calls). You MUST preserve: the project "
+        "path/name if mentioned; module node ids and their key parameter changes; unresolved errors (failed "
+        "tool calls, failed runs); the user's constraints and pending goals. Be factual and concise; never "
+        "invent information. Output only the summary text.");
+    QStringList lines;
+    for (const AgentMessage& msg : m_compactionSnapshot) {
+        QString line;
+        if (msg.role == QLatin1String("user")) {
+            line = QStringLiteral("user: ") + msg.content.simplified();
+        } else if (msg.role == QLatin1String("assistant")) {
+            line = QStringLiteral("assistant: ") + msg.content.simplified();
+        } else if (msg.role == QLatin1String("tool")) {
+            line = QStringLiteral("tool result: %1").arg(msg.content.simplified().left(400));
+        } else {
+            continue;
+        }
+        if (line.size() > 600)
+            line = line.left(597) + QStringLiteral("...");
+        lines.append(line);
+    }
+    QString excerpt = lines.join(QLatin1Char('\n'));
+    if (excerpt.size() > 16000)
+        excerpt = QStringLiteral("…[earlier excerpt truncated]…\n") + excerpt.right(15600);
+    AgentMessage excerptMsg;
+    excerptMsg.role = QStringLiteral("user");
+    excerptMsg.content = QStringLiteral("Conversation excerpt to summarize:\n") + excerpt;
+    ctx.messages.append(excerptMsg);
+
+    m_compactionRequestId = ctx.requestId;
+    m_llmClient->sendRequest(ctx, {});
+    return true;
+}
+
+void AgentController::handleLlmCompactionResponse(const AgentResponse& resp) {
+    const int waitGeneration = m_compactionWaitGeneration;
+    const int firstProtected = m_compactionFirstProtected;
+    const QList<AgentMessage> snapshot = m_compactionSnapshot;
+    // 代际校验先行：压缩期间发生工程关闭/检查点回滚/会话清空 → 丢弃迟到回调
+    if (m_waitGeneration != waitGeneration) {
+        qInfo() << "[AgentController] Dropping late LLM compaction callback (wait generation changed)";
+        discardLlmCompactionState();
+        return;
+    }
+    discardLlmCompactionState(); // 身份已消费——后续错误信号幂等空转
+
+    if (resp.promptTokens > 0 || resp.completionTokens > 0 || resp.cachedTokens > 0) {
+        m_sessionPromptTokens += resp.promptTokens;
+        m_sessionCompletionTokens += resp.completionTokens;
+        m_sessionCachedTokens += resp.cachedTokens;
+        emit usageStatsUpdated(resp.promptTokens, resp.completionTokens, resp.cachedTokens, m_sessionPromptTokens,
+                               m_sessionCachedTokens);
+    }
+
+    const bool usable = resp.success && !resp.content.trimmed().isEmpty();
+    // 前缀校验：在途期间早期历史被修剪/改写 → 快照失效 → 本地 digest 兜底（消息不丢）
+    bool prefixIntact = usable && m_conversationHistory.size() >= firstProtected;
+    if (prefixIntact) {
+        for (int i = 0; i < firstProtected; ++i) {
+            const AgentMessage& current = m_conversationHistory.at(i);
+            const AgentMessage& expected = snapshot.at(i);
+            if (current.role != expected.role || current.content != expected.content ||
+                current.toolCallId != expected.toolCallId || current.toolCalls != expected.toolCalls ||
+                current.internalAutoInjected != expected.internalAutoInjected) {
+                prefixIntact = false;
+                break;
+            }
+        }
+    }
+    if (!prefixIntact) {
+        // 错误/空输出/前缀失配 → 静默回退本地 digest（重扫当前历史）
+        compactConversationNow();
+        return;
+    }
+
+    AgentMessage summaryMsg;
+    summaryMsg.role = QStringLiteral("user");
+    summaryMsg.content = QStringLiteral("[Context Compaction Summary]\n") + resp.content.trimmed().left(3900);
+    for (int i = firstProtected - 1; i >= 0; --i)
+        m_conversationHistory.removeAt(i);
+    m_conversationHistory.prepend(summaryMsg);
+    repairOrphanToolGroups();
+
+    if (Project* proj = ProjectManager::instance().currentProject(); proj && !proj->filePath().trimmed().isEmpty()) {
+        saveSessionForCurrentProject();
+    }
+
+    const qint64 afterTokens = estimateHistoryTokens();
+    emit contextCompacted(firstProtected, afterTokens);
+}
+
+void AgentController::handleLlmCompactionFailure() {
+    if (m_compactionRequestId.isEmpty())
+        return; // 幂等：响应回调或首个错误信号已处理
+    discardLlmCompactionState();
+    compactConversationNow(); // 本地 digest 兜底：重扫当前历史，消息永不丢失
+}
+
+void AgentController::maybeStartBackgroundCompaction() {
+    // 轮次收尾（客户端空闲）时的 llm 模式异步压缩触发点：溢出判定与 sendPreparedContext 同源。
+    if (!isCompactionEnabled() || !isCompactionLlmMode() || isCompactionInFlight())
+        return;
+    if (!m_activeLLMRequestId.isEmpty())
+        return;
+    const qint64 softBudget = contextBudgetTokens() * 3 / 4;
+    if (m_conversationHistory.size() <= 42 && estimateHistoryTokens() <= softBudget)
+        return;
+    startLlmCompaction();
+}
+
 bool AgentController::sendPreparedContext() {
+    if (isCompactionEnabled()) {
+        const qint64 softBudget = contextBudgetTokens() * 3 / 4;
+        if (m_conversationHistory.size() > 42 || estimateHistoryTokens() > softBudget) {
+            // Phase 3：llm 模式不在此同步压缩——本函数尾部 sendLLMRequest 会经单槽客户端
+            // abort 刚发起的压缩请求（静默、无失败回调 → 在途状态卡死）。异步压缩由轮次
+            // 收尾空闲点的 maybeStartBackgroundCompaction() 触发；此处放行（预算检查硬 guard）。
+            if (!isCompactionLlmMode())
+                compactConversationNow();
+        }
+    }
     trimHistoryIfNeeded();
 
     QString pairError;
@@ -584,12 +886,18 @@ bool AgentController::sendPreparedContext() {
 
     AgentConversation ctx;
     ctx.messages = m_conversationHistory;
-    ctx.systemPrompt = buildContext();
+    // 动静分离以保 Provider 前缀缓存命中：静态指令放 systemPrompt，动态状态放 ephemeralContext（尾部注入）
+    ctx.systemPrompt = staticSystemPrompt();
+    const int remainingForDynamic = qMax(0, 16384 - ctx.systemPrompt.size());
+    ctx.ephemeralContext = dynamicStateContext(remainingForDynamic).trimmed();
+    ctx.promptCacheKey = m_conversationSessionId;
 
-    // buildContext 会把超长系统提示截断到 16KB；预算校验仍以"用户配置的完整系统提示"
-    // 为准，避免截断掩盖系统提示本身超限（B0/B3 契约）。
-    const QString budgetPrompt = m_systemPrompt.size() > ctx.systemPrompt.size() ? m_systemPrompt : ctx.systemPrompt;
-    const qint64 estimated = estimateTokensFor(ctx.messages, budgetPrompt, echoesReasoning());
+    const QList<ToolDefinition> tools = activeToolsForRequest();
+    const QString fullContext = ctx.systemPrompt + QLatin1Char('\n') + ctx.ephemeralContext;
+    const QString budgetPrompt = m_systemPrompt.size() > fullContext.size() ? m_systemPrompt : fullContext;
+    const bool countToolsInBudget = m_llmClient && m_llmClient->supportsToolCalling();
+    const qint64 estimated = estimateTokensFor(ctx.messages, budgetPrompt,
+                                               countToolsInBudget ? tools : QList<ToolDefinition>{}, echoesReasoning());
     constexpr int kMaxHistoryMessages = 64;
     if (estimated > contextBudgetTokens() || ctx.messages.size() > kMaxHistoryMessages) {
         failContextSend(QStringLiteral("context_budget_exceeded"),

@@ -2,6 +2,7 @@
 #include "AgentAuditLog.h"
 #include "AgentBridge.h"
 #include "AgentController.h"
+#include "AgentMemoryStore.h"
 #include "AgentObserver.h"
 #include "AgentToolImage.h"
 #include "AnnotationSessionExport.h"
@@ -61,6 +62,11 @@ namespace DeepLux {
 using namespace AgentControllerDetail;
 
 void AgentController::onLLMResponse(const AgentResponse& resp) {
+    // Phase 3：压缩请求回调优先于对话关联判定（独立身份；不得被对话关联/状态检查拒绝）
+    if (!m_compactionRequestId.isEmpty() && resp.requestId == m_compactionRequestId) {
+        handleLlmCompactionResponse(resp);
+        return;
+    }
     const bool correlationRequired = m_llmClient && m_llmClient->supportsRequestCorrelation();
     if ((correlationRequired && resp.requestId.isEmpty()) ||
         (!resp.requestId.isEmpty() && resp.requestId != m_activeLLMRequestId)) {
@@ -79,6 +85,14 @@ void AgentController::onLLMResponse(const AgentResponse& resp) {
     const QJsonArray toolCalls = uniqueToolCallIds(resp.toolCalls);
 
     m_lastResponseReasoning = resp.reasoningContent;
+    if (resp.promptTokens > 0 || resp.completionTokens > 0 || resp.cachedTokens > 0) {
+        m_sessionPromptTokens += resp.promptTokens;
+        m_sessionCompletionTokens += resp.completionTokens;
+        m_sessionCachedTokens += resp.cachedTokens;
+        emit llmUsageReported(resp.promptTokens, resp.completionTokens);
+        emit usageStatsUpdated(resp.promptTokens, resp.completionTokens, resp.cachedTokens, m_sessionPromptTokens,
+                               m_sessionCachedTokens);
+    }
 
     AgentMessage am;
     am.role = "assistant";
@@ -290,7 +304,15 @@ void AgentController::onLLMResponse(const AgentResponse& resp) {
     if (!m_conversationHistory.isEmpty() && m_conversationHistory.last().role == QLatin1String("assistant"))
         m_conversationHistory.last().content = finalContent;
     transitionTo(AgentState::Idle);
+    // 会话自动持久化（重启上下文恢复的前提）：轮次收尾即绑定 .dproj 保存会话；
+    // 工程未落盘（无 filePath）时静默跳过。手动「保存当前会话」菜单不受影响。
+    if (ConfigManager::instance().groupBool("agent", "sessionPersistence", true)) {
+        saveSessionForCurrentProject();
+    }
     emit llmResponseReceived(finalContent, {});
+    // Phase 3：轮次收尾（客户端已空闲）——llm 模式异步压缩的安全触发点。
+    // 不能在 sendPreparedContext 内触发：其尾部 sendLLMRequest 会经单槽客户端 abort 刚发起的压缩请求。
+    maybeStartBackgroundCompaction();
 }
 
 QString AgentController::finalizeTextReply(const QString& content) const {
@@ -623,6 +645,7 @@ bool AgentController::rejectPendingTools(const QString& confirmationId) {
     }
     // 阶段1 §4：拒绝零副作用且可追踪——每个待确认 call 记一条 rejected 审计
     const QJsonArray calls = m_pendingToolCalls;
+    Project* currentProject = ProjectManager::instance().currentProject();
     for (const QJsonValue& v : calls) {
         const QJsonObject tc = v.toObject();
         AgentActionLogEntry e;
@@ -633,6 +656,21 @@ bool AgentController::rejectPendingTools(const QString& confirmationId) {
         e.result = QStringLiteral("rejected");
         e.undoable = false;
         emit actionLogEntryAdded(e);
+
+        // Phase 1（负向约束自动沉淀）：用户拒绝待确认工具调用 → 记录 Candidate 纠正记忆
+        if (currentProject && !e.action.isEmpty()) {
+            AgentMemoryEntry neg;
+            neg.scope = MemoryScope::Project;
+            neg.kind = MemoryKind::Correction;
+            neg.status = MemoryStatus::Candidate;
+            neg.source = QStringLiteral("confirm_reject");
+            neg.conflictKey = QStringLiteral("reject:") + e.action.toLower();
+            neg.tools = QStringList{e.action};
+            neg.rule = QStringLiteral("执行 %1 前需谨慎核对并尊重用户拒绝偏好（上次被拒参数：%2）")
+                           .arg(e.action, e.params.left(180));
+            neg.rationale = QStringLiteral("User rejected pending confirmation for tool '%1'").arg(e.action);
+            AgentMemoryStore::upsertEntry(currentProject, neg);
+        }
     }
     // assistant 的 tool_calls 已在聊天历史中；拒绝也必须逐 call 回一条 tool 结果，
     // 否则下一次请求会触发 OpenAI 协议错误（insufficient tool messages）。
@@ -1084,9 +1122,13 @@ void AgentController::continueAgentLoop() {
 void AgentController::sendLLMRequest(AgentConversation ctx) {
     if (!m_llmClient)
         return;
+    // Phase 3：单槽客户端 sendRequest 会 abort 一切在途请求——压缩在途时被静默杀死
+    // （无失败回调）。立即清理压缩状态防在途标志卡死；迟到回调由 requestId 失配拒绝。
+    if (!m_compactionRequestId.isEmpty())
+        discardLlmCompactionState();
     ctx.requestId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     m_activeLLMRequestId = ctx.requestId;
-    m_llmClient->sendRequest(ctx, ToolSchema::instance().allTools());
+    m_llmClient->sendRequest(ctx, activeToolsForRequest());
 }
 
 // ========== Helpers ==========

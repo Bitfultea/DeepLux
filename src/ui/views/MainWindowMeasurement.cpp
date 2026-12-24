@@ -448,6 +448,31 @@ QJsonObject MainWindow::executeAgentQuickMeasurementAction(const QString& toolNa
     if (toolName == QLatin1String("list_viewports")) {
         if (!m_displayManager)
             return error(QStringLiteral("Viewport manager is unavailable"), QStringLiteral("GUI_UNAVAILABLE"));
+        auto presetToString = [](ViewportLayoutPreset preset) {
+            switch (preset) {
+            case ViewportLayoutPreset::Single:
+                return QStringLiteral("single");
+            case ViewportLayoutPreset::Split2:
+                return QStringLiteral("split2");
+            case ViewportLayoutPreset::Split3:
+                return QStringLiteral("split3");
+            case ViewportLayoutPreset::Grid4:
+                return QStringLiteral("grid4");
+            }
+            return QStringLiteral("single");
+        };
+        auto sourceModeToString = [](ViewportSourceMode mode) {
+            switch (mode) {
+            case ViewportSourceMode::FollowSelection:
+                return QStringLiteral("follow_selection");
+            case ViewportSourceMode::PinnedNode:
+                return QStringLiteral("pinned_node");
+            case ViewportSourceMode::FlowOverview:
+                return QStringLiteral("flow_overview");
+            }
+            return QStringLiteral("follow_selection");
+        };
+        const QString soloId = m_displayManager->soloViewportId();
         QJsonArray viewports;
         for (ViewportWidget* viewport : m_displayManager->allViewports()) {
             if (!viewport)
@@ -457,14 +482,25 @@ QJsonObject MainWindow::executeAgentQuickMeasurementAction(const QString& toolNa
             const bool hasPointCloud = viewport->hasCachedPointCloud();
             const QString mode = viewport->displayMode() == ViewportWidget::DisplayMode::Auto2D ? QStringLiteral("2d")
                                                                                                 : QStringLiteral("3d");
-            viewports.append(QJsonObject{{QStringLiteral("viewportId"), viewport->viewportId()},
-                                         {QStringLiteral("title"), viewport->title()},
-                                         {QStringLiteral("visible"), viewport->isVisible()},
-                                         {QStringLiteral("mode"), mode},
-                                         {QStringLiteral("hasImage"), hasImage},
-                                         {QStringLiteral("hasPointCloud"), hasPointCloud}});
+            const ViewportBinding binding = m_displayManager->viewportBinding(viewport->viewportId());
+            const QJsonObject bindingJson{{QStringLiteral("mode"), sourceModeToString(binding.sourceMode)},
+                                          {QStringLiteral("pinnedNodeId"), binding.pinnedNodeId},
+                                          {QStringLiteral("pinnedRegionId"), binding.pinnedRegionId},
+                                          {QStringLiteral("flowId"), binding.flowId}};
+            viewports.append(QJsonObject{
+                {QStringLiteral("viewportId"), viewport->viewportId()},
+                {QStringLiteral("title"), viewport->title()},
+                {QStringLiteral("visible"), viewport->isVisible()},
+                {QStringLiteral("mode"), mode},
+                {QStringLiteral("hasImage"), hasImage},
+                {QStringLiteral("hasPointCloud"), hasPointCloud},
+                {QStringLiteral("poppedOut"), m_displayManager->isViewportPoppedOut(viewport->viewportId())},
+                {QStringLiteral("isSolo"), !soloId.isEmpty() && soloId == viewport->viewportId()},
+                {QStringLiteral("binding"), bindingJson}});
         }
         return {{QStringLiteral("status"), QStringLiteral("ok")},
+                {QStringLiteral("layoutPreset"), presetToString(m_displayManager->layoutPreset())},
+                {QStringLiteral("soloViewportId"), soloId},
                 {QStringLiteral("viewports"), viewports},
                 {QStringLiteral("total"), viewports.size()}};
     }
@@ -1746,9 +1782,10 @@ void MainWindow::updateMeasurementResultOnOverlay() {
         return;
     }
 
-    // 拟合模块（Plane3D 输出）的 3D 叠加不依赖测量输入：与测量结果取自同一帧快照；
+    // 拟合模块（Plane3D 输出）的 3D 叠加不依赖测量输入：与测量结果取自同一帧 RunSnapshot；
     // 清除分支内先清除再调用一次 applyFitResult()，非清除分支只调用一次，避免每帧重复两次。
-    auto applyFitResult = [this, &snapshot]() { updateFitResultOverlay3D(snapshot); };
+    const RunSnapshot resolvedSnapshot = resolvedLatestRunSnapshot();
+    auto applyFitResult = [this, &resolvedSnapshot]() { updateFitResultOverlay3DFromSnapshot(resolvedSnapshot); };
     auto clearOverlays = [this, &applyFitResult]() {
         clearMeasurementOverlays();
         applyFitResult();
@@ -2045,113 +2082,215 @@ void MainWindow::updateMeasurementResultOnOverlay() {
         imageWidgets.first()->setMeasurementOverlay(points, lines);
 }
 
+RunSnapshot MainWindow::buildFallbackRunSnapshot(const Project* project,
+                                                 const QMap<QString, QVariantMap>& rawSnapshot) const {
+    QList<RunSnapshotBuilder::ModuleSnapshotInput> inputs;
+    QSet<QString> seen;
+    if (project) {
+        for (const ModuleInstance& instance : project->modules()) {
+            seen.insert(instance.id);
+            RunSnapshotBuilder::ModuleSnapshotInput item;
+            item.instanceId = instance.id;
+            item.displayName = instance.name.isEmpty() ? instance.moduleId : instance.name;
+            item.pluginId = instance.moduleId;
+            const PluginInfo info = PluginManager::instance().pluginInfo(instance.moduleId);
+            item.uiResultsMeta = info.ui.value(QStringLiteral("results")).toObject();
+            item.outputPorts = info.outputPorts;
+            item.data = rawSnapshot.value(instance.id);
+            inputs.append(std::move(item));
+        }
+    }
+    for (auto it = rawSnapshot.constBegin(); it != rawSnapshot.constEnd(); ++it) {
+        if (seen.contains(it.key())) {
+            continue;
+        }
+        RunSnapshotBuilder::ModuleSnapshotInput item;
+        item.instanceId = it.key();
+        item.displayName = it.key();
+        item.data = it.value();
+        inputs.append(std::move(item));
+    }
+    const QString runId = m_hasDisplayFrame ? m_latestDisplayFrame.runId : QString();
+    const quint64 jobId = m_hasDisplayFrame ? m_latestDisplayFrame.jobId : 0;
+    return RunSnapshotBuilder::build(QStringLiteral("main"), jobId, runId, inputs);
+}
+
+RunSnapshot MainWindow::resolvedLatestRunSnapshot() const {
+    if (!m_hasDisplayFrame) {
+        return RunSnapshot{};
+    }
+    if (!m_latestDisplayFrame.runSnapshot.isEmpty()) {
+        return m_latestDisplayFrame.runSnapshot;
+    }
+    return buildFallbackRunSnapshot(ProjectManager::instance().currentProject(),
+                                    m_latestDisplayFrame.moduleDataSnapshot);
+}
+
 void MainWindow::updateFitResultOverlay3D(const QMap<QString, QVariantMap>& snapshot) {
-    Project* currentProject = ProjectManager::instance().currentProject();
-    if (!currentProject || !m_displayManager) {
+    if (m_hasDisplayFrame && !m_latestDisplayFrame.runSnapshot.isEmpty() &&
+        snapshot == m_latestDisplayFrame.moduleDataSnapshot) {
+        updateFitResultOverlay3DFromSnapshot(m_latestDisplayFrame.runSnapshot);
+        return;
+    }
+    updateFitResultOverlay3DFromSnapshot(
+        buildFallbackRunSnapshot(ProjectManager::instance().currentProject(), snapshot));
+}
+
+void MainWindow::updateFitResultOverlay3DFromSnapshot(const RunSnapshot& snapshot) {
+    if (!m_displayManager) {
         return;
     }
 
-    // 实例身份以项目模型为权威；选中了某个拟合模块时只显示它的结果，
-    // 否则按流程顺序显示第一个输出了有效平面的拟合模块。
-    auto isFitPlane = [](const ModuleInstance& instance) {
-        const PluginInfo info = PluginManager::instance().pluginInfo(instance.moduleId);
-        return instance.moduleId.compare(QStringLiteral("FitPlane"), Qt::CaseInsensitive) == 0 ||
-               info.id.compare(QStringLiteral("com.deeplux.plugin.fitplane"), Qt::CaseInsensitive) == 0;
+    // 通过 RunSnapshot::sceneItemsOfKind(PlanePatch3D) 统一发现所有平面拟合图元，
+    // 不再按插件 ID/名称硬编码：选中了某模块时优先显示它，否则显示按流程序首个有效图元。
+    const QList<SceneItem> allPlaneItems = snapshot.sceneItemsOfKind(SceneItemKind::PlanePatch3D);
+    QList<const SceneItem*> validPlaneItems;
+    QList<const SceneItem*> uniquePlaneItems;
+    QSet<QString> seenPlaneSignatures;
+    auto planeSignature = [](const SceneItem& item) -> QString {
+        QStringList parts;
+        const QVariantList planeList = item.payload.value(QString::fromLatin1(MeasurementKeys::Plane)).toList();
+        for (const QVariant& v : planeList) {
+            parts.append(QString::number(v.toDouble(), 'g', 12));
+        }
+        parts.append(QStringLiteral("|"));
+        const QVariantList boundsList = item.payload.value(QStringLiteral("plane_bounds")).toList();
+        for (const QVariant& v : boundsList) {
+            parts.append(QString::number(v.toDouble(), 'g', 12));
+        }
+        parts.append(QStringLiteral("|"));
+        parts.append(item.regionId);
+        return parts.join(QLatin1Char(','));
     };
-
-    // 先按原优先级选中输出了有效平面的拟合模块；面片要等目标视口确定后，
-    // 才能按该视口的点云范围生成，因此这里只用轻量谓词筛选身份
-    // （只解析 Plane3D 契约，不构造叠加内容），选中后才完整构造一次。
-    QString sourceModuleId;
-    for (const ModuleInstance& instance : currentProject->modules()) {
-        if (!isFitPlane(instance)) {
+    const SceneItem* chosenItem = nullptr;
+    int selectedModulePlaneCount = 0;
+    for (const SceneItem& item : allPlaneItems) {
+        if (!hasValidFitPlane(item.payload)) {
             continue;
         }
-        if (!hasValidFitPlane(snapshot.value(instance.id))) {
-            continue;
+        validPlaneItems.append(&item);
+        const QString sig = planeSignature(item);
+        if (!seenPlaneSignatures.contains(sig)) {
+            seenPlaneSignatures.insert(sig);
+            uniquePlaneItems.append(&item);
         }
-        if (instance.id == m_selectedModuleId) {
-            sourceModuleId = instance.id;
-            break;
-        }
-        if (sourceModuleId.isEmpty()) {
-            sourceModuleId = instance.id;
+        if (item.moduleId == m_selectedModuleId) {
+            ++selectedModulePlaneCount;
+            if (!m_selectedRegionId.isEmpty() && item.regionId == m_selectedRegionId) {
+                chosenItem = &item;
+            } else if (!chosenItem || chosenItem->moduleId != m_selectedModuleId) {
+                chosenItem = &item;
+            }
+        } else if (!chosenItem) {
+            chosenItem = &item;
         }
     }
-
+    // 每视口绑定解析（Phase 1 多视口路由）：每个视口独立决定自己的 3D 叠加内容——
+    // FlowOverview 同屏彩色叠加所有有效面片；PinnedNode 只叠加固定节点/区域自身面片，
+    // 切换主选择时不被抢占；FollowSelection 保持单区域聚焦/多区域概览的既有判定。
     const QVector<ViewportWidget*> viewports = m_displayManager->allViewports();
-    Viewport3DContent* content = nullptr;
-    QString contentViewportId;
-    if (!sourceModuleId.isEmpty()) {
-        // 拟合面片要覆盖点云，必须落到真正持有 3D 点云的视口上。
-        // m_moduleViewportIds 只记录 2D 图像显示的归属（点云不参与绑定），
-        // 若照它直接选，FitPlane 输出被「显示图像」当 2D 图显示时，面片会贴到那个
-        // 2D 视口，而用户正在看的点云视口反而收不到面片。
-        // 选择优先级：模块绑定视口 → 最近显示帧视口 → 唯一的点云视口。
-        // 无法消歧时不画，避免把 A 支路的拟合结果覆盖到 B 支路。
-        const auto hasCloudBounds = [](ViewportWidget* viewport) {
-            Viewport3DContent* candidate = viewport ? viewport->viewport3D() : nullptr;
-            return candidate && candidate->hasCloudBounds();
-        };
-        const auto cloudViewportFor = [this, &hasCloudBounds](const QString& viewportId) -> ViewportWidget* {
-            if (viewportId.isEmpty()) {
-                return nullptr;
-            }
-            ViewportWidget* viewport = m_displayManager->viewport(viewportId);
-            return hasCloudBounds(viewport) ? viewport : nullptr;
-        };
-        ViewportWidget* target = cloudViewportFor(m_moduleViewportIds.value(sourceModuleId));
-        if (!target) {
-            target = cloudViewportFor(m_latestDisplayFrame.viewportId);
-        }
-        if (!target) {
-            ViewportWidget* onlyCloudViewport = nullptr;
-            int cloudViewportCount = 0;
-            for (ViewportWidget* viewport : viewports) {
-                if (hasCloudBounds(viewport)) {
-                    onlyCloudViewport = viewport;
-                    ++cloudViewportCount;
-                }
-            }
-            if (cloudViewportCount == 1)
-                target = onlyCloudViewport;
-        }
-        if (!target) {
-            ViewportWidget* only3DViewport = nullptr;
-            int threeDViewportCount = 0;
-            for (ViewportWidget* viewport : viewports) {
-                if (viewport && viewport->viewport3D()) {
-                    only3DViewport = viewport;
-                    ++threeDViewportCount;
-                }
-            }
-            if (threeDViewportCount == 1)
-                target = only3DViewport;
-        }
-        content = target ? target->viewport3D() : nullptr;
-        contentViewportId = target ? target->viewportId() : QString();
-    }
-
-    // 拟合平面以覆盖当前点云 XY 范围的半透明矩形面片显示，范围随点云大小变化。
-    std::optional<FitResultOverlay> overlay;
-    if (!sourceModuleId.isEmpty()) {
-        overlay =
-            buildFitResultOverlay(snapshot.value(sourceModuleId), content ? content->cloudBounds() : std::nullopt);
-    }
-
-    const QString previousViewportId = m_fitOverlayAppliedViewportId;
-    m_fitOverlayAppliedViewportId = content ? contentViewportId : QString();
-    m_fitOverlayAppliedCloudBounds = content ? content->cloudBounds() : std::nullopt;
+    // 唯一云视口计数：承接遗留「无法消歧不画」不变量——来源模块无视口归属且多云视口并存时
+    // 不绘制叠加，避免把 A 支路的拟合面片错配到 B 支路的点云坐标系上。
+    int cloudViewportCount = 0;
     for (ViewportWidget* viewport : viewports) {
         Viewport3DContent* candidate = viewport ? viewport->viewport3D() : nullptr;
-        if (!candidate) {
+        if (candidate && candidate->hasCloudBounds()) {
+            ++cloudViewportCount;
+        }
+    }
+    for (ViewportWidget* viewport : viewports) {
+        if (!viewport) {
             continue;
         }
-        if (candidate == content && overlay) {
-            candidate->setMeasurementOverlay(overlay->points, overlay->lines, overlay->faces);
-            candidate->setMeasurementInfoPanel(overlay->infoLines);
-        } else if (viewport->viewportId() == previousViewportId) {
-            candidate->clearMeasurementOverlay();
+        const QString viewportId = viewport->viewportId();
+        Viewport3DContent* content = viewport->viewport3D();
+        std::optional<FitResultOverlay> overlay;
+        // 叠加来源模块与「绑定自声明来源」标志（FlowOverview/PinnedNode 免归属判定）。
+        QString overlaySourceModule = chosenItem ? chosenItem->moduleId : QString();
+        bool overlaySourceDeclared = false;
+        if (content && chosenItem) {
+            const ViewportBinding binding = m_displayManager->viewportBinding(viewportId);
+            const std::optional<QRectF> bounds = content->cloudBounds();
+            const bool selectedIsFocusedSingleRegion = !m_selectedModuleId.isEmpty() &&
+                                                       chosenItem->moduleId == m_selectedModuleId &&
+                                                       (!m_selectedRegionId.isEmpty() || selectedModulePlaneCount == 1);
+            const bool showMultiPatchOverview =
+                uniquePlaneItems.size() > 1 &&
+                (binding.sourceMode == ViewportSourceMode::FlowOverview ||
+                 (binding.sourceMode == ViewportSourceMode::FollowSelection && !selectedIsFocusedSingleRegion));
+            if (showMultiPatchOverview) {
+                static const QColor kRegionPalette[] = {
+                    QColor(6, 182, 212, 96),  // 青色
+                    QColor(34, 197, 94, 96),  // 绿色
+                    QColor(245, 158, 11, 96), // 琥珀
+                    QColor(168, 85, 247, 96), // 紫色
+                    QColor(239, 68, 68, 96),  // 红色
+                    QColor(59, 130, 246, 96), // 蓝色
+                };
+                FitResultOverlay combined;
+                combined.infoLines.append(QStringLiteral("概览: %1 个拟合面").arg(uniquePlaneItems.size()));
+                for (int i = 0; i < uniquePlaneItems.size(); ++i) {
+                    const SceneItem* item = uniquePlaneItems.at(i);
+                    const auto single = buildFitResultOverlay(*item, bounds);
+                    if (!single) {
+                        continue;
+                    }
+                    const QColor regionColor = kRegionPalette[i % (sizeof(kRegionPalette) / sizeof(kRegionPalette[0]))];
+                    for (MeasurementOverlayFace3D face : single->faces) {
+                        face.fillColor = regionColor;
+                        combined.faces.append(std::move(face));
+                    }
+                    combined.points.append(single->points);
+                    combined.lines.append(single->lines);
+                    const QString tag = !item->regionId.isEmpty() ? item->regionId : item->moduleId;
+                    const QString detail =
+                        single->infoLines.size() > 1 ? single->infoLines.at(1) : single->infoLines.first();
+                    combined.infoLines.append(QStringLiteral("[%1] %2").arg(tag, detail));
+                }
+                if (!combined.faces.isEmpty() || !combined.points.isEmpty() || !combined.lines.isEmpty()) {
+                    overlay = std::move(combined);
+                    // 概览共享底云叠加所有面片：FlowOverview 绑定即来源声明。
+                    overlaySourceDeclared = binding.sourceMode == ViewportSourceMode::FlowOverview;
+                }
+            } else if (binding.sourceMode == ViewportSourceMode::PinnedNode && !binding.pinnedNodeId.isEmpty()) {
+                const SceneItem* pinned = nullptr;
+                for (const SceneItem* item : validPlaneItems) {
+                    if (item->moduleId == binding.pinnedNodeId &&
+                        (binding.pinnedRegionId.isEmpty() || item->regionId == binding.pinnedRegionId)) {
+                        pinned = item;
+                        break;
+                    }
+                }
+                if (pinned) {
+                    overlay = buildFitResultOverlay(*pinned, bounds);
+                    // 固定绑定自身就是来源声明：只画固定节点/区域的面片。
+                    overlaySourceDeclared = true;
+                }
+            } else {
+                overlay = buildFitResultOverlay(*chosenItem, bounds);
+            }
+        }
+        // 绘制资格：FollowSelection 叠加须与该视口内容坐标空间对齐——
+        // 1) 该视口被路由显示过来源模块的内容（反向归属命中）；或
+        // 2) 遗留消歧回退：来源模块无视口归属，且全局唯一云视口。
+        bool eligible = overlay.has_value();
+        if (eligible && !overlaySourceDeclared) {
+            eligible =
+                (!overlaySourceModule.isEmpty() && m_viewportSourceModules.value(viewportId) == overlaySourceModule) ||
+                (!overlaySourceModule.isEmpty() && !m_moduleViewportIds.contains(overlaySourceModule) &&
+                 cloudViewportCount == 1 && content->hasCloudBounds());
+        }
+        // 应用或清除该视口叠加，并记录应用时的云范围（dataDisplayed 门控据此去重）。
+        if (eligible && overlay &&
+            (!overlay->faces.isEmpty() || !overlay->points.isEmpty() || !overlay->lines.isEmpty())) {
+            content->setMeasurementOverlay(overlay->points, overlay->lines, overlay->faces);
+            content->setMeasurementInfoPanel(overlay->infoLines);
+            m_fitOverlayAppliedByViewport.insert(viewportId, content->cloudBounds());
+        } else if (m_fitOverlayAppliedByViewport.contains(viewportId)) {
+            if (content) {
+                content->clearMeasurementOverlay();
+            }
+            m_fitOverlayAppliedByViewport.remove(viewportId);
         }
     }
 }
@@ -2243,6 +2382,8 @@ void MainWindow::clearMeasurementOverlays() {
     if (!m_displayManager) {
         return;
     }
+    // 叠加已被整体清除：每视口应用状态同步失效（Phase 1 多视口路由）。
+    m_fitOverlayAppliedByViewport.clear();
 
     for (ViewportWidget* viewport : m_displayManager->allViewports()) {
         if (!viewport) {

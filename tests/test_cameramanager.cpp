@@ -2547,6 +2547,12 @@ void TestCameraManager::testAsyncCameraDetailsQueryIsQueuedAndLifecycleSafe() {
         1000);
     QCOMPARE(cachedStatus().state, CameraState::Disconnected);
     view.close();
+    // Phase 6 去抖：高负载下插件的 pending-discovery 租约释放可能晚于上述可见状态
+    // （观察到间歇性 CAMERA_PLUGIN_IN_USE）。改为对租约本身的精确条件等待（纯查询表达式，
+    // 无副作用），随后单次注销——断言终态语义不变；真实租约泄漏仍会在 8s 后失败。
+    // 注：注销调用本身不可包进 QTRY_VERIFY_WITH_TIMEOUT——其尾部会再求值一次表达式，
+    // 注销成功后重评得 CAMERA_PLUGIN_NOT_FOUND，必然误报失败（曾实测 3/3）。
+    QTRY_VERIFY_WITH_TIMEOUT(!manager.pluginHasPendingDiscovery(plugin.pluginId()), 8000);
     QString unregisterError;
     QVERIFY2(manager.tryUnregisterCameraPlugin(plugin.pluginId(), &unregisterError), qPrintable(unregisterError));
     m_registeredIds.removeAll(plugin.pluginId());
@@ -3632,7 +3638,11 @@ void TestCameraManager::testAsyncCameraSessionLifecycleAndWindowShutdown() {
     QTRY_COMPARE_WITH_TIMEOUT(detailsCounters.disconnectEntered.load(), 1, 1000);
     QCOMPARE(detailsCounters.disconnectBeforeStartedSignal.load(), 0);
     shutdownLateDisconnectGate.release();
-    QTRY_COMPARE_WITH_TIMEOUT(manager.cameraSessionCount(), 2, 2000);
+    // Phase 6 去抖（全量并行实测捕获）：第二个异步会话建立在 -j24 负载下可超 2s。
+    // 放宽等待上限（2s→10s→30s：CI ubuntu-qt6 轮 4 实测事件链在满核负载下可饿超 10s，
+    // 已提交状态 Qt5 本地复跑通过 → 非跨平台回归，属 runner 极端饥饿）——断言语义不变：
+    // 两会话必须最终并存；若为真死锁，加宽上限只会更慢地红，不掩盖问题。
+    QTRY_COMPARE_WITH_TIMEOUT(manager.cameraSessionCount(), 2, 30000);
     QCOMPARE(lateDisconnectCounters.disconnectEntered.load(), 2);
     shutdownDisconnectGate.release();
     QTRY_COMPARE_WITH_TIMEOUT(shutdownSpy.count(), 1, 2000);

@@ -1,6 +1,7 @@
 #ifndef DEEPLUX_AGENT_CONTROLLER_H
 #define DEEPLUX_AGENT_CONTROLLER_H
 
+#include "AgentSessionStore.h"
 #include "ILLMClient.h"
 
 #include <QDateTime>
@@ -48,6 +49,11 @@ public:
     }
     void setPermissionLevel(PermissionLevel level);
 
+    /// 对话历史非空？（工程打开时自动恢复会话的守卫：不覆盖进行中的对话。）
+    bool hasConversationHistory() const {
+        return !m_conversationHistory.isEmpty();
+    }
+
     enum class AgentState { Idle, Thinking, Confirming, Executing };
     AgentState state() const {
         QMutexLocker locker(&m_stateMutex);
@@ -90,8 +96,34 @@ public:
     void resumeAfterLogin();
     void sendUserMessageWithImages(const QString& message, const QList<QPixmap>& images);
     bool cancelCurrentRequest();
-    void clearConversation();
+    /// 清空对话状态。preservePendingTransaction=true（工程关闭/切换隔离）时，
+    /// 若在途确认批次（pendingToolCalls + confirmationId 非空）则保留该批次与
+    /// Confirming 状态——确认时由工程指纹过期机制（confirmationContextStillValid）
+    /// 优雅拒绝（"确认已失效"），整体清空会短路该路径。默认 false = 完整清空。
+    void clearConversation(bool preservePendingTransaction = false);
     bool undoLastAgentAction();
+    int compactConversationNow(qint64* savedTokens = nullptr);
+    bool isCompactionEnabled() const;
+    /// Phase 3：LLM 摘要压缩模式（agent/compactionMode = digest|llm）。llm 模式下压缩请求
+    /// 走独立身份异步发送（不占 m_activeLLMRequestId、不阻塞 GUI），失败静默回退本地 digest。
+    bool isCompactionLlmMode() const;
+    bool isCompactionInFlight() const;
+    bool startLlmCompaction();
+    /// 会话持久化：allowGlobalFallback=true 时未落盘工程回退到工作区级作用域（手动保存/
+    /// 恢复菜单）；默认 false 仅作用于已保存 .dproj（自动路径，保持零副作用与工程隔离）。
+    bool saveSessionForCurrentProject(bool allowGlobalFallback = false) const;
+    bool restoreSessionForCurrentProject(bool allowGlobalFallback = false);
+    QString currentSessionId() const {
+        return m_conversationSessionId;
+    }
+    QList<AgentSessionStore::SessionSummary> listSavedSessions(bool allowGlobalFallback = false) const;
+    bool switchToSavedSession(const QString& sessionId, bool allowGlobalFallback = false);
+    bool deleteSavedSession(const QString& sessionId, bool allowGlobalFallback = false);
+    QString createProjectCheckpoint(const QString& label = QString());
+    bool restoreProjectCheckpoint(const QString& checkpointId);
+    /// Phase 2（隐式学习）：由检查器/GUI 上报用户参数编辑；仅在流程运行成功或保存工程时落盘记忆。
+    void observeUserParamEdit(const QString& instanceId, const QString& pluginId, const QJsonObject& oldParams,
+                              const QJsonObject& newParams);
     void abortCurrentTurn();
     quint64 turnGeneration() const {
         return m_turnGeneration;
@@ -147,6 +179,12 @@ signals:
     void toolsPendingConfirmation(const QJsonArray& toolCalls);
     void agentLoopIterating();
     void llmUsageReported(int promptTokens, int completionTokens);
+    void usageStatsUpdated(int promptTokens, int completionTokens, int cachedTokens, qint64 sessionPromptTokens,
+                           qint64 sessionCachedTokens);
+    void planUpdated(const QJsonArray& steps);
+    void contextCompacted(int collapsedMessages, qint64 estimatedTokensAfter);
+    void sessionRestored(const QList<AgentMessage>& history);
+    void checkpointRestored();
     void agentStateChanged(AgentState state);
     void agentTurnAborted();
     void agentStreamStarted();
@@ -174,7 +212,16 @@ DEEPLUX_TEST_VISIBILITY slots : void onLLMResponse(const struct AgentResponse& r
     DEEPLUX_TEST_VISIBILITY : explicit AgentController(QObject* parent = nullptr);
     ~AgentController() override;
 
+    QString staticSystemPrompt() const;
+    QString dynamicStateContext(int maxChars = 16384) const;
     QString buildContext();
+    bool isLayeredToolsEnabled() const;
+    QList<ToolDefinition> activeToolsForRequest() const;
+    void activateDiscoveredToolsFromResult(const QJsonObject& searchResult);
+    void applyPlanUpdate(const QJsonArray& steps);
+    QJsonArray currentPlanSteps() const {
+        return m_currentPlanSteps;
+    }
     void extendAgentLoop(const QJsonArray& toolCalls, const QString& confirmationId = QString());
     void pollPendingQueries(int generation);
     void cancelPendingQueries(const QString& reason);
@@ -205,6 +252,13 @@ DEEPLUX_TEST_VISIBILITY slots : void onLLMResponse(const struct AgentResponse& r
 #ifdef DEEPLUX_BUILD_TESTS
     DEEPLUX_TEST_VISIBILITY : void setContextLimitsForTest(int budgetTokens, int toolResultMaxChars,
                                                            int summaryThreshold, int summaryPreviewCount);
+    DEEPLUX_TEST_VISIBILITY : void seedConversationForTest(const QList<AgentMessage>& messages) {
+        m_conversationHistory = messages;
+    }
+    /// 测试注入压缩模式（"digest"/"llm"；空 = 沿用 ConfigManager 配置）
+    DEEPLUX_TEST_VISIBILITY : void setCompactionModeForTest(QString mode) {
+        m_compactionModeOverride = mode;
+    }
 #endif
 
     bool sendPreparedContext();
@@ -215,13 +269,20 @@ DEEPLUX_TEST_VISIBILITY slots : void onLLMResponse(const struct AgentResponse& r
     bool confirmationExpired() const;
     void expirePendingConfirmation(const QString& reason);
     QSet<int> protectedHistoryIndices() const;
-    bool historyPairsValid(QString* error) const;
+    // Phase 3：LLM 摘要压缩回调处理（成功替换 / 失败回退 digest / 代际不符丢弃）
+    void handleLlmCompactionResponse(const struct AgentResponse& resp);
+    void handleLlmCompactionFailure();
+    void discardLlmCompactionState();
+    void maybeStartBackgroundCompaction();
+    DEEPLUX_TEST_VISIBILITY : bool historyPairsValid(QString* error) const;
     void repairOrphanToolGroups();
     bool dropOldestUserTurn();
     bool dropOldestToolGroup();
     qint64 estimateHistoryTokens();
     qint64 estimateTokensFor(const QList<AgentMessage>& messages, const QString& systemPrompt,
                              bool countReasoning) const;
+    qint64 estimateTokensFor(const QList<AgentMessage>& messages, const QString& systemPrompt,
+                             const QList<ToolDefinition>& tools, bool countReasoning) const;
     bool echoesReasoning() const;
 
 public:
@@ -323,6 +384,19 @@ public:
     int m_waitGeneration = 0;
     bool m_resumeAfterLoginPending = false;
     QString m_activeLLMRequestId;
+    // Phase 3：LLM 摘要压缩在途状态（独立请求身份，不占 m_activeLLMRequestId）
+    QString m_compactionRequestId;
+    QList<AgentMessage> m_compactionSnapshot; // 发起时早期历史快照——应用时前缀校验，防在途被修剪/改写
+    int m_compactionFirstProtected = 0;
+    int m_compactionWaitGeneration = 0; // m_waitGeneration 快照——工程关闭/检查点回滚后丢弃迟到回调
+    QString m_compactionModeOverride;   // 测试注入的压缩模式（空 = 沿用 ConfigManager）
+    QString m_conversationSessionId;
+    qint64 m_sessionPromptTokens = 0;
+    qint64 m_sessionCompletionTokens = 0;
+    qint64 m_sessionCachedTokens = 0;
+    QSet<QString> m_activatedToolCategories;
+    QSet<QString> m_activatedToolNames;
+    QJsonArray m_currentPlanSteps;
     AgentState m_state = AgentState::Idle;
     mutable QMutex m_stateMutex;
 

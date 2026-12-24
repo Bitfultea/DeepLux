@@ -162,8 +162,12 @@ private:
             const QJsonObject result =
                 actor.executeTool(QStringLiteral("get_run_results"), QJsonObject{{QStringLiteral("runId"), runId}});
             const QString status = result.value(QStringLiteral("status")).toString();
-            if (status == QLatin1String("completed") || status == QLatin1String("failed") ||
-                status == QLatin1String("cancelled") || status == QLatin1String("uncertain"))
+            // 竞态修复（d26a8a9 镜像）：终态 status 出现时引擎释放（isBusy）可能滞后，
+            // 高并发下调用方紧接着的 set_module_params 会撞 engine_busy 级联失败。
+            // 终态 && 非 isRunning && 引擎空闲三者齐备才返回。
+            if ((status == QLatin1String("completed") || status == QLatin1String("failed") ||
+                 status == QLatin1String("cancelled") || status == QLatin1String("uncertain")) &&
+                !result.value(QStringLiteral("isRunning")).toBool() && !RunEngine::instance().isBusy())
                 return result;
             QTest::qWait(5);
         }

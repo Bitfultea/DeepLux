@@ -71,6 +71,16 @@ RunEngine& RunEngine::instance() {
     return instance;
 }
 
+std::unique_ptr<RunEngine> RunEngine::createInstance(const QString& flowId) {
+    std::unique_ptr<RunEngine> engine(new RunEngine());
+    engine->setFlowId(flowId);
+    return engine;
+}
+
+void RunEngine::setFlowId(const QString& flowId) {
+    m_flowId = flowId.isEmpty() ? QStringLiteral("main") : flowId;
+}
+
 bool RunEngine::loadedProjectMatches(const Project* project) const {
     if (!project)
         return false;
@@ -96,7 +106,7 @@ RunEngine::RunEngine() : QObject(nullptr), m_cancellationToken(new CancellationT
                 QMutexLocker locker(&m_runObservationMutex);
                 m_runPortOutputs.remove(moduleId);
             }
-            invalidateModuleOutput(moduleId);
+            invalidateModuleOutput(moduleId, /*markDirtyInStep=*/false);
         },
         Qt::DirectConnection);
     connect(
@@ -1105,6 +1115,7 @@ bool RunEngine::tryBeginForRun(RunIntent intent, bool& resuming, QString& resume
         m_cancellationToken->reset();
     }
     if (fresh) {
+        m_invalidatedInStep.clear();
         m_runStartTime = QDateTime::currentDateTime();
         m_runAllSuccess = true;
         m_runFirstError.clear();

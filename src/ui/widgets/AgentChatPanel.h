@@ -1,15 +1,19 @@
 #ifndef DEEPLUX_AGENT_CHAT_PANEL_H
 #define DEEPLUX_AGENT_CHAT_PANEL_H
 
+#include <QJsonArray>
 #include <QList>
 #include <QPixmap>
 #include <QPointer>
+#include <QStringList>
 #include <QWidget>
+#include <functional>
 
 class QPlainTextEdit;
 class QScrollArea;
 class QVBoxLayout;
 class QLabel;
+class QListWidget;
 class QTimer;
 class QToolButton;
 
@@ -17,6 +21,8 @@ class QToolButton;
 #include "AgentToolPreviewCard.h"
 
 namespace DeepLux {
+
+struct AgentMessage;
 
 /**
  * @brief Agent 对话面板
@@ -81,11 +87,35 @@ public:
     void setLastAgentReasoning(const QString& reasoning);
 
     void applyTheme(bool isDark);
+    void setPlanSteps(const QJsonArray& steps);
+    void setUsageStats(int promptTokens, int completionTokens, int cachedTokens, qint64 sessionPromptTokens,
+                       qint64 sessionCachedTokens);
+    void restoreMessages(const QList<AgentMessage>& history);
+
+    // 输入历史（↑/↓ 翻阅）：内存 + 磁盘持久化（AgentSessionStore input_history.json）
+    static constexpr int kMaxInputHistory = 100;
+    QStringList inputHistory() const {
+        return m_inputHistory;
+    }
+    void setInputHistory(const QStringList& history);
+    void setInputHistoryPersistenceEnabled(bool enabled) {
+        m_persistInputHistory = enabled;
+    }
+
+    struct MentionEntry {
+        QString display;
+        QString insertText;
+        QString detail;
+    };
+    using MentionProvider = std::function<QList<MentionEntry>(QChar trigger)>;
+    void setMentionProvider(MentionProvider provider);
 
 signals:
     void userMessageSent(const QString& message);
     void userMessageWithImagesSent(const QString& message, const QList<QPixmap>& images);
     void cancelRequested();
+    void compactRequested();
+    void checkpointMenuRequested(const QPoint& globalPos);
     // 阶段1 审核整改 R2：批准/拒绝携带展示时的 confirmationId——
     // 控制器校验其与当前待确认批次一致,旧批次迟到事件被拒绝（零副作用）
     void toolPreviewConfirmed(const QString& confirmationId);
@@ -106,19 +136,34 @@ private:
     void insertMessage(AgentMessageBubble* bubble);
     void rebuildAttachments();
     void updateSendButton();
+    void updateMentionPopup();
+    bool applySelectedMention();
+
+    // 输入历史（↑/↓ 翻阅）
+    void appendInputHistoryEntry(const QString& text, bool persist);
+    void applyInputHistoryText(const QString& text);
+    bool isCursorOnFirstVisualLine() const;
+    bool isCursorOnLastVisualLine() const;
 
     bool eventFilter(QObject* obj, QEvent* event) override;
 
     QWidget* m_statusStrip = nullptr;
+    QWidget* m_planCard = nullptr;
+    QLabel* m_planHeaderLabel = nullptr;
+    QVBoxLayout* m_planStepsLayout = nullptr;
     QPointer<QScrollArea> m_scrollArea;
     QPointer<QWidget> m_messagesContainer;
     QPointer<QVBoxLayout> m_messagesLayout;
     QPlainTextEdit* m_inputEdit = nullptr;
+    QListWidget* m_mentionPopup = nullptr;
+    MentionProvider m_mentionProvider;
+    int m_mentionStartPos = -1;
     QPointer<AgentToolPreviewCard> m_previewCard;
     QList<QPixmap> m_imageAttachments;
     QString m_attachmentNotice; // 批3 复核六轮（P2）：附件超限提示（空=无提示）
     QWidget* m_attachmentBar = nullptr;
     QLabel* m_statusLabel = nullptr;
+    QLabel* m_usageLabel = nullptr;
     QLabel* m_messageCountLabel = nullptr;
     QLabel* m_toolCountLabel = nullptr;
     QLabel* m_attachmentCountLabel = nullptr;
@@ -126,11 +171,22 @@ private:
     QToolButton* m_sendButton = nullptr;
     QToolButton* m_stopButton = nullptr;
     QToolButton* m_attachButton = nullptr;
+    QToolButton* m_compactButton = nullptr;
+    QToolButton* m_checkpointButton = nullptr;
     QPointer<QToolButton> m_latestButton;
     QPointer<QLabel> m_emptyLabel;
+    qint64 m_sessionPromptTokens = 0;
+    qint64 m_sessionCachedTokens = 0;
+    QJsonArray m_planSteps;
     bool m_followTail = true;
     bool m_composing = false;
     QString m_error;
+
+    QStringList m_inputHistory;
+    int m_historyIndex = -1;
+    QString m_pendingDraft;
+    bool m_applyingHistory = false;
+    bool m_persistInputHistory = true;
 
     QPointer<AgentMessageBubble> m_lastAgentBubble;
     QPointer<AgentMessageBubble> m_streamBubble;

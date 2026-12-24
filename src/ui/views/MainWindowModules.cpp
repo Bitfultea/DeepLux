@@ -11,6 +11,7 @@
 #include "../display/DisplayManager.h"
 #include "../display/ImageRefreshCoalescer.h"
 #include "../panels/DataSourcePanel.h"
+#include "../panels/MeasurementResultsPanel.h"
 #include "../widgets/AgentActionLogWidget.h"
 #include "../widgets/AgentChatPanel.h"
 #include "../widgets/AppIconProvider.h"
@@ -682,8 +683,22 @@ void MainWindow::registerFlowModule(const QString& instanceId, IModule* module) 
     }
     m_flowModules.insert(instanceId, module);
     m_borrowedFlowModulesForTest.remove(module);
-    if (QObject* object = dynamic_cast<QObject*>(module))
+    if (QObject* object = dynamic_cast<QObject*>(module)) {
+        const bool alreadyTracked = m_flowModuleGuardsForTest.contains(module);
         m_flowModuleGuardsForTest.insert(module, object);
+        if (!alreadyTracked) {
+            connect(object, &QObject::destroyed, this, [this, module]() {
+                for (auto it = m_flowModules.begin(); it != m_flowModules.end();) {
+                    if (it.value() == module)
+                        it = m_flowModules.erase(it);
+                    else
+                        ++it;
+                }
+                m_borrowedFlowModulesForTest.remove(module);
+                m_flowModuleGuardsForTest.remove(module);
+            });
+        }
+    }
     if (m_selectedModuleId == instanceId)
         selectModule(instanceId, false, true);
     if (replaced) {
@@ -775,6 +790,7 @@ void MainWindow::selectModule(const QString& instanceId, bool revealInspector, b
     // 如果检查器已关闭，不自动展开
     if (m_inspectorClosed && !revealInspector) {
         m_selectedModuleId = instanceId;
+        m_selectedRegionId.clear();
         if (m_flowCanvas) {
             m_flowCanvas->scene()->clearSelection();
             FlowNodeItem* nodeItem = m_flowCanvas->nodeItem(instanceId);
@@ -783,10 +799,14 @@ void MainWindow::selectModule(const QString& instanceId, bool revealInspector, b
                 nodeItem->setSelected(true);
             }
         }
+        if (m_measurementResultsPanel) {
+            m_measurementResultsPanel->highlightModule(instanceId);
+        }
         return;
     }
 
     m_selectedModuleId = instanceId;
+    m_selectedRegionId.clear();
 
     if (IModule* module = m_flowModules.value(instanceId, nullptr);
         module && module->moduleId() == QStringLiteral("com.deeplux.plugin.measurementinput")) {
@@ -800,6 +820,9 @@ void MainWindow::selectModule(const QString& instanceId, bool revealInspector, b
         }
         if (m_flowCanvas) {
             m_flowCanvas->scene()->clearSelection();
+        }
+        if (m_measurementResultsPanel) {
+            m_measurementResultsPanel->highlightModule(QString());
         }
         clearMeasurementOverlays();
         return;
@@ -835,6 +858,7 @@ void MainWindow::selectModule(const QString& instanceId, bool revealInspector, b
             PluginInfo info = PluginManager::instance().pluginInfo(moduleId);
             if (m_inspectorPanel->currentInstanceId() != instanceId || (refreshInspector && force))
                 m_inspectorPanel->setModule(module, instanceId, info);
+            refreshInspectorInputSources(instanceId);
             const bool dirty = m_dirtyModuleIds.contains(instanceId);
             m_inspectorPanel->setDirty(dirty);
 
@@ -873,9 +897,205 @@ void MainWindow::selectModule(const QString& instanceId, bool revealInspector, b
         dynamic_cast<IDisplayPort*>(m_flowModules.value(instanceId, nullptr))) {
         displayImage(output, QString(), instanceId);
     }
+    // 多视口绑定路由（Phase 1）：切换选择后仅重渲 FollowSelection 视口（媒体表身份校验），
+    // PinnedNode/FlowOverview 视口不被选择抢占；单视口/无同轮帧时内部直接返回。
+    refreshSelectionBoundViewports(instanceId);
+    // 同步测量结果总表高亮
+    if (m_measurementResultsPanel) {
+        m_measurementResultsPanel->highlightModule(instanceId);
+    }
+
     // 切换模块后按当前选中支路刷新测量叠加，避免旧支路叠加残留
     // （选中节点不属于任何测量支路时会清除叠加）。
     updateMeasurementResultOnOverlay();
+}
+
+void MainWindow::refreshInspectorInputSources(const QString& instanceId) {
+    if (!m_inspectorPanel || instanceId.isEmpty()) {
+        return;
+    }
+    IModule* targetModule = m_flowModules.value(instanceId, nullptr);
+    Project* project = ProjectManager::instance().currentProject();
+    if (!targetModule || !project || m_inspectorPanel->currentInstanceId() != instanceId) {
+        m_inspectorPanel->setInputPortBindings({});
+        return;
+    }
+
+    QList<PortSpec> inputSpecs = targetModule->inputPorts();
+    if (inputSpecs.isEmpty()) {
+        const PluginInfo targetInfo = PluginManager::instance().pluginInfo(targetModule->moduleId());
+        inputSpecs = targetInfo.inputPorts;
+    }
+
+    QList<PortSpec> dataInputs;
+    for (const PortSpec& inSpec : inputSpecs) {
+        if (!inSpec.control) {
+            dataInputs.append(inSpec);
+        }
+    }
+    if (dataInputs.isEmpty()) {
+        m_inspectorPanel->setInputPortBindings({});
+        return;
+    }
+
+    const QList<ModuleInstance> allModules = project->modules();
+    const QList<ModuleConnection> allConnections = project->connections();
+    QHash<QString, QString> displayNames;
+    for (const ModuleInstance& inst : allModules) {
+        const QString name =
+            inst.name.trimmed().isEmpty() ? toolDisplayName(inst.moduleId, inst.name) : inst.name.trimmed();
+        displayNames.insert(inst.id, name);
+    }
+
+    auto normalizePort = [](const QString& port) { return port.isEmpty() ? QStringLiteral("image") : port; };
+
+    QList<ModuleInspectorPanel::InputPortBindingInfo> bindings;
+    bindings.reserve(dataInputs.size());
+    for (const PortSpec& inSpec : dataInputs) {
+        ModuleInspectorPanel::InputPortBindingInfo binding;
+        binding.portId = inSpec.id;
+        binding.portLabel = inSpec.displayName.isEmpty() ? inSpec.id : inSpec.displayName;
+        binding.multiple = inSpec.multiple;
+
+        for (const ModuleConnection& conn : allConnections) {
+            if (conn.edgeType == QLatin1String("control") || conn.toModuleId != instanceId) {
+                continue;
+            }
+            if (normalizePort(conn.toPort) != normalizePort(inSpec.id)) {
+                continue;
+            }
+            const QString fromPort = normalizePort(conn.fromPort);
+            if (binding.currentFromModuleId.isEmpty()) {
+                binding.currentFromModuleId = conn.fromModuleId;
+                binding.currentFromPortId = fromPort;
+            }
+            const QString srcName = displayNames.value(conn.fromModuleId, conn.fromModuleId);
+            binding.currentSummary.append(QStringLiteral("%1.%2").arg(srcName, fromPort));
+        }
+
+        for (const ModuleInstance& cand : allModules) {
+            if (cand.id == instanceId) {
+                continue;
+            }
+            if (FlowCanvas::dataEdgeWouldCreateCycle(allConnections, cand.id, instanceId)) {
+                continue;
+            }
+            QList<PortSpec> candOutputs;
+            if (IModule* liveCand = m_flowModules.value(cand.id, nullptr)) {
+                candOutputs = liveCand->outputPorts();
+            }
+            if (candOutputs.isEmpty()) {
+                candOutputs = PluginManager::instance().pluginInfo(cand.moduleId).outputPorts;
+            }
+            if (candOutputs.isEmpty()) {
+                PortSpec fallbackOut;
+                fallbackOut.id = QStringLiteral("image");
+                fallbackOut.displayName = tr("输出");
+                fallbackOut.type = DataType::Image2D;
+                candOutputs.append(fallbackOut);
+            }
+
+            QList<PortSpec> compatibleOutputs;
+            for (const PortSpec& outSpec : candOutputs) {
+                if (!outSpec.control && FlowCanvas::portsCompatible(outSpec, inSpec)) {
+                    compatibleOutputs.append(outSpec);
+                }
+            }
+            if (compatibleOutputs.isEmpty()) {
+                continue;
+            }
+            const QString modTitle = displayNames.value(cand.id, cand.id);
+            for (const PortSpec& outSpec : compatibleOutputs) {
+                ModuleInspectorPanel::InputSourceOption opt;
+                opt.fromModuleId = cand.id;
+                opt.fromPortId = outSpec.id;
+                if (outSpec.id == QLatin1String("regions") && outSpec.multiple) {
+                    opt.label = tr("%1 → 全部区域 (自动批处理)").arg(modTitle);
+                } else if (outSpec.id.startsWith(QLatin1String("region:"))) {
+                    const QString regionName = outSpec.displayName.isEmpty() ? outSpec.id : outSpec.displayName;
+                    opt.label = tr("%1 → %2").arg(modTitle, regionName);
+                } else if (compatibleOutputs.size() == 1 && outSpec.id == QLatin1String("image")) {
+                    opt.label = modTitle;
+                } else {
+                    const QString outTitle = outSpec.displayName.isEmpty() ? outSpec.id : outSpec.displayName;
+                    opt.label = tr("%1 → %2").arg(modTitle, outTitle);
+                }
+                binding.options.append(std::move(opt));
+            }
+        }
+
+        if (!binding.options.isEmpty() || !binding.currentFromModuleId.isEmpty()) {
+            bindings.append(std::move(binding));
+        }
+    }
+
+    m_inspectorPanel->setInputPortBindings(bindings);
+}
+
+void MainWindow::onInspectorInputSourceChanged(const QString& instanceId, const QString& toPortId,
+                                               const QString& fromModuleId, const QString& fromPortId) {
+    if (rejectBusyFlowEdit(tr("设置模块输入来源"))) {
+        refreshInspectorInputSources(instanceId);
+        return;
+    }
+    Project* project = ProjectManager::instance().currentProject();
+    if (!project || !project->findModule(instanceId)) {
+        return;
+    }
+
+    const auto normalizePort = [](const QString& port) { return port.isEmpty() ? QStringLiteral("image") : port; };
+    const QString targetPort = normalizePort(toPortId);
+    const QString sourcePort = normalizePort(fromPortId);
+    const QList<ModuleConnection> allConnections = project->connections();
+
+    if (fromModuleId.isEmpty()) {
+        for (const ModuleConnection& c : allConnections) {
+            if (c.edgeType != QLatin1String("control") && c.toModuleId == instanceId &&
+                normalizePort(c.toPort) == targetPort) {
+                project->removeConnectionWithPorts(c.fromModuleId, c.fromPort, c.toModuleId, c.toPort);
+            }
+        }
+        refreshInspectorInputSources(instanceId);
+        return;
+    }
+
+    if (!project->findModule(fromModuleId)) {
+        refreshInspectorInputSources(instanceId);
+        return;
+    }
+    if (FlowCanvas::dataEdgeWouldCreateCycle(allConnections, fromModuleId, instanceId)) {
+        statusBar()->showMessage(tr("该数据来源会形成循环依赖，已取消切换"), 5000);
+        refreshInspectorInputSources(instanceId);
+        return;
+    }
+
+    QList<ModuleConnection> existing;
+    bool alreadyExact = false;
+    for (const ModuleConnection& c : allConnections) {
+        if (c.edgeType != QLatin1String("control") && c.toModuleId == instanceId &&
+            normalizePort(c.toPort) == targetPort) {
+            existing.append(c);
+            if (c.fromModuleId == fromModuleId && normalizePort(c.fromPort) == sourcePort) {
+                alreadyExact = true;
+            }
+        }
+    }
+    if (alreadyExact && existing.size() == 1) {
+        return;
+    }
+
+    for (const ModuleConnection& c : existing) {
+        project->removeConnectionWithPorts(c.fromModuleId, c.fromPort, c.toModuleId, c.toPort);
+    }
+
+    ModuleConnection nextConn;
+    nextConn.fromModuleId = fromModuleId;
+    nextConn.fromPort = sourcePort;
+    nextConn.toModuleId = instanceId;
+    nextConn.toPort = targetPort;
+    nextConn.edgeType = QStringLiteral("data");
+    project->addConnection(nextConn);
+    refreshInspectorInputSources(instanceId);
 }
 
 } // namespace DeepLux

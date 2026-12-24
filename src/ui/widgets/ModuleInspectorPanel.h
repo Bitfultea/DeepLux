@@ -5,6 +5,7 @@
 #include "core/model/ImageData.h"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPointer>
@@ -16,6 +17,7 @@
 
 class QHBoxLayout;
 class QVBoxLayout;
+class QFormLayout;
 class QFrame;
 class QScrollArea;
 
@@ -32,6 +34,22 @@ class ModuleInspectorPanel : public QWidget {
     Q_OBJECT
 
 public:
+    struct InputSourceOption {
+        QString label;
+        QString fromModuleId;
+        QString fromPortId;
+    };
+
+    struct InputPortBindingInfo {
+        QString portId;
+        QString portLabel;
+        bool multiple = false;
+        QString currentFromModuleId;
+        QString currentFromPortId;
+        QStringList currentSummary;
+        QList<InputSourceOption> options;
+    };
+
     /// 检查器布局模式
     enum class LayoutMode {
         Docked,    ///< 宽屏：停靠在 RightTopSplitter
@@ -50,6 +68,11 @@ public:
      * @param info 插件信息
      */
     void setModule(IModule* module, const QString& instanceId, const PluginInfo& info);
+
+    /**
+     * 更新“输入数据来源”选择区（类似变量链接，无需切换画布即可绑定上游模块或区域端口）。
+     */
+    void setInputPortBindings(const QList<InputPortBindingInfo>& bindings);
 
     /**
      * 设置模块输出结果。
@@ -160,6 +183,9 @@ signals:
     void noteChanged(const QString& instanceId, const QString& note);
     // 参数区请求在主视窗中交互输入某个参数（如裁剪矩形框选）
     void viewportInputRequested(const QString& instanceId, const QString& key);
+    // 参数页顶部“输入数据来源”下拉切换通知（fromModuleId 为空表示解除显式连线、恢复默认顺序）
+    void inputSourceChanged(const QString& instanceId, const QString& toPortId, const QString& fromModuleId,
+                            const QString& fromPortId);
 
 private slots:
     void onPinToggled(bool checked);
@@ -204,7 +230,15 @@ private:
     // Tab 容器
     QTabWidget* m_tabWidget = nullptr;
 
-    // 参数页（复用 PropertyPanel 的渲染逻辑）
+    // 参数页（输入来源选择区 + PropertyPanel）
+    struct InputSourceRowWidgets {
+        QString portId;
+        QPointer<QComboBox> combo;
+        QPointer<QLabel> summaryLabel;
+    };
+    QFrame* m_inputSourceFrame = nullptr;
+    QFormLayout* m_inputSourceLayout = nullptr;
+    QList<InputSourceRowWidgets> m_inputSourceRows;
     class PropertyPanel* m_propertyPanel = nullptr;
     QWidget* m_paramsTab = nullptr;
 

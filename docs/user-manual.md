@@ -315,7 +315,7 @@ Blob 先将输入转灰度并二值化，再用外轮廓计算面积、周长、
 - `LoadPointCloud` 读取 `.ply`、`.tif`、`.tiff`；默认 TIFF 步长 1，XYZ 缩放均为 1.0。
 - `FreeformSurface` 使用输入的全部点云点进行 SVD 平面拟合，计算点到拟合平面的 RMS 距离和投影凸包面积。点数少于 3 时面积与粗糙度为 0；算法不会降采样，也没有采样间隔参数。旧工程中的 `samplingInterval` 字段会被运行模块忽略。
 - `PointSurfaceDistance`、`MeasureGap` 等强类型几何模块要求上游提供合法点、线或平面数据，不能仅凭同名字符串完成连接。
-- `DefectDetection` 的 HymsonVision3D 算法当前未启用：`ENABLE_HYMSON3D=OFF` 时只构建不可用的框架插件；即使找到 SDK，插件 CMake 当前仍以 `AND FALSE` 禁用算法代码。Agent 或 GUI 运行会明确失败 `HymsonVision3D SDK 未启用，缺陷检测不可用`，不会产生检测结果。metadata 虽声明 `defect_point_cloud`、`has_defects`、`defect_count`，但当前不可读取为成功结果；接入 SDK、恢复算法构建并通过有效业务验收前，不得用于产品判定。启用后的参数仍需用现场点云和标注缺陷标定。
+- `DefectDetection` 与 `HymsonPlanarDegree` 在默认构建（`ENABLE_HYMSON3D=ON`）下均已接入 HymsonVision3D SDK 算法；仅当显式以 `-DENABLE_HYMSON3D=OFF` 构建或未找到 SDK 时才会回退为不可用/演示模式（运行提示 SDK 未启用）。参数需结合现场点云与标注基准标定。
 
 ## 7. 典型流程配方
 

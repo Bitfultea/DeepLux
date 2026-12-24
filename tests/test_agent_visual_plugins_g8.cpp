@@ -73,8 +73,11 @@ private:
             QJsonObject result =
                 actor.executeTool(QStringLiteral("get_run_results"), QJsonObject{{QStringLiteral("runId"), runId}});
             const QString status = result.value(QStringLiteral("status")).toString();
-            if (status == QLatin1String("completed") || status == QLatin1String("failed") ||
-                status == QLatin1String("cancelled") || status == QLatin1String("uncertain")) {
+            // 竞态修复（core_plugins_g8 同型）：终态 && 非 isRunning && 引擎空闲才返回，
+            // 防止调用方后续操作撞 engine_busy。
+            if ((status == QLatin1String("completed") || status == QLatin1String("failed") ||
+                 status == QLatin1String("cancelled") || status == QLatin1String("uncertain")) &&
+                !result.value(QStringLiteral("isRunning")).toBool() && !RunEngine::instance().isBusy()) {
                 result.insert(QStringLiteral("runId"), runId);
                 return result;
             }

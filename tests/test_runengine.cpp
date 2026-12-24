@@ -1048,6 +1048,11 @@ private slots:
     void testExplicitDataFanInWaitsForAllInputs();
     void testExplicitFailureDoesNotActivateSuccessor();
     void testExplicitLoopClearsInactiveBranchOutputs();
+    // Phase 0 回归（ff3e945 边角修复）：循环迭代误标脏 / 前端插入流水线数据 / 失效帧残留
+    void testLoopIterationThenDownstreamInsertionPreservesStepCursor();
+    void testFrontInsertionClearsStepPipelineData();
+    void testInvalidatedModuleDisplayFrameNotRestoredAfterSync();
+    void testUpstreamDeletionDoesNotReuseStalePipelineData();
     void testExplicitWhileStopsAtMaxIterations();
     void testExplicitLoopStepOnceTraversesIterations();
     void testExplicitLoopCancellationStopsRun();
@@ -1114,6 +1119,10 @@ private slots:
 
 private:
     void resetEngine();
+    // synchronizeProjectModules 借用（不接管）模块列表——生产契约：GUI 创建实例、引擎不拥有。
+    // 测试在此登记借用的模块，cleanup() 于 resetEngine() 清除引擎引用后统一释放，
+    // 既无悬空指针窗口，也不留 LSan 泄漏（ASan 实测：4 个 sync 调用点共 ~9KB/127 分配）。
+    QList<ModuleBase*> m_syncBorrowedModules;
 };
 
 void TestRunEngine::resetEngine() {
@@ -1137,6 +1146,9 @@ void TestRunEngine::init() {
 
 void TestRunEngine::cleanup() {
     resetEngine();
+    // 引擎引用已清（clearModules 只删 owned，借用指针随 map 清空丢弃）——现在释放安全。
+    qDeleteAll(m_syncBorrowedModules);
+    m_syncBorrowedModules.clear();
 }
 
 void TestRunEngine::testSingleton() {
@@ -5098,6 +5110,340 @@ void TestRunEngine::testExplicitLoopClearsInactiveBranchOutputs() {
     engine.runOnce();
 
     QCOMPARE(observations, QStringList({"10", "01"}));
+    engine.clearModules();
+}
+
+// 同步路径回归专用控制流模块：sync 对控制边做端口声明校验（loadProject 不校验），
+// 故显式声明控制输入/输出端口；独立建类，不影响共享测试模块的既有行为。
+class SyncLoopControlModule : public ModuleBase {
+    Q_OBJECT
+public:
+    QStringList* execLog = nullptr;
+    explicit SyncLoopControlModule(const QString& name) {
+        m_moduleId = QStringLiteral("com.deeplux.test.syncloop.") + name;
+        m_name = name;
+        m_category = QStringLiteral("test");
+    }
+    QList<PortSpec> inputPorts() const override {
+        PortSpec img;
+        img.id = QStringLiteral("image");
+        img.displayName = QStringLiteral("image");
+        img.type = DataType::Image2D;
+        PortSpec ctrl;
+        ctrl.id = QStringLiteral("control");
+        ctrl.displayName = QStringLiteral("control");
+        ctrl.type = DataType::Boolean;
+        ctrl.control = true;
+        return {img, ctrl};
+    }
+    QList<PortSpec> outputPorts() const override {
+        PortSpec img;
+        img.id = QStringLiteral("image");
+        img.displayName = QStringLiteral("image");
+        img.type = DataType::Image2D;
+        PortSpec body;
+        body.id = QStringLiteral("body");
+        body.displayName = QStringLiteral("body");
+        body.type = DataType::Boolean;
+        body.control = true;
+        PortSpec done;
+        done.id = QStringLiteral("done");
+        done.displayName = QStringLiteral("done");
+        done.type = DataType::Boolean;
+        done.control = true;
+        return {img, body, done};
+    }
+    ControlFlowType flowControlType() const override {
+        return ControlFlowType::Loop;
+    }
+
+protected:
+    bool process(const ImageData& input, ImageData& output) override {
+        output = input;
+        if (execLog)
+            execLog->append(name());
+        return true;
+    }
+    QWidget* createConfigWidget() override {
+        return nullptr;
+    }
+};
+
+class SyncBranchModule : public TestExecutionModule {
+public:
+    explicit SyncBranchModule(const QString& name) : TestExecutionModule(name) {}
+    QList<PortSpec> inputPorts() const override {
+        PortSpec img;
+        img.id = QStringLiteral("image");
+        img.displayName = QStringLiteral("image");
+        img.type = DataType::Image2D;
+        PortSpec ctrl;
+        ctrl.id = QStringLiteral("control");
+        ctrl.displayName = QStringLiteral("control");
+        ctrl.type = DataType::Boolean;
+        ctrl.control = true;
+        return {img, ctrl};
+    }
+    QList<PortSpec> outputPorts() const override {
+        PortSpec img;
+        img.id = QStringLiteral("image");
+        img.displayName = QStringLiteral("image");
+        img.type = DataType::Image2D;
+        PortSpec next;
+        next.id = QStringLiteral("next");
+        next.displayName = QStringLiteral("next");
+        next.type = DataType::Boolean;
+        next.control = true;
+        return {img, next};
+    }
+};
+
+void TestRunEngine::testLoopIterationThenDownstreamInsertionPreservesStepCursor() {
+    RunEngine& engine = RunEngine::instance();
+    engine.clearModules();
+
+    Project project;
+    for (const QString& id : {QStringLiteral("Loop"), QStringLiteral("Body"), QStringLiteral("After")}) {
+        ModuleInstance instance;
+        instance.id = id;
+        instance.moduleId = id;
+        if (id == QLatin1String("Loop"))
+            instance.params[QStringLiteral("loopCount")] = 2;
+        project.addModule(instance);
+    }
+    project.addConnection(controlConnection("Loop", "body", "Body"));
+    project.addConnection(controlConnection("Body", "next", "Loop"));
+    project.addConnection(controlConnection("Loop", "done", "After"));
+
+    QStringList executionLog;
+    QVERIFY(engine.loadProject(&project, [&executionLog](const ModuleInstance& instance) -> ModuleBase* {
+        if (instance.id == QLatin1String("Loop")) {
+            auto* module = new SyncLoopControlModule(instance.id);
+            module->execLog = &executionLog;
+            return module;
+        }
+        auto* module = new SyncBranchModule(instance.id);
+        module->executionLog = &executionLog;
+        return module;
+    }));
+
+    // 单步推进：停在第二次 Loop 执行后——此时循环体刚被迭代标记且尚未重跑，
+    // 失效标记处于悬挂态（executeModule 会在模块执行时清除标记，错过此时机便观察不到差异）
+    int steps = 0;
+    while (!(executionLog.count(QStringLiteral("Loop")) >= 2 &&
+             executionLog.value(executionLog.size() - 1) == QLatin1String("Loop")) &&
+           steps < 12) {
+        QVERIFY(engine.stepOnce());
+        ++steps;
+    }
+    QVERIFY2(executionLog.count(QStringLiteral("Loop")) >= 2 &&
+                 executionLog.value(executionLog.size() - 1) == QLatin1String("Loop"),
+             qPrintable(executionLog.join(QLatin1Char(','))));
+
+    RunEngineTestAccess access(engine);
+    // 循环正常迭代不是用户编辑：不得把循环模块标记为单步失效
+    const QSet<QString> invalidatedAfterIteration = access.invalidatedInStepForTest();
+    QStringList invalidList;
+    for (const QString& name : invalidatedAfterIteration)
+        invalidList.append(name);
+    QVERIFY2(invalidatedAfterIteration.isEmpty(),
+             qPrintable(QStringLiteral("loop iteration must not mark modules invalidated: ") +
+                        invalidList.join(QLatin1Char(','))));
+    const QString cursorBefore = access.stepCurrentModuleNameForTest();
+    QVERIFY(!cursorBefore.isEmpty());
+
+    // 中途插入下游节点（数据边 After→Tail；控制边集合保持不变）并增量同步
+    ModuleInstance tail;
+    tail.id = QStringLiteral("Tail");
+    tail.moduleId = QStringLiteral("Tail");
+    project.addModule(tail);
+    project.addConnection(dataConnection("After", "image", "Tail", "image"));
+    QList<ModuleBase*> modules;
+    for (const ModuleInstance& instance : project.modules()) {
+        ModuleBase* module = nullptr;
+        if (instance.id == QLatin1String("Loop")) {
+            auto* loopModule = new SyncLoopControlModule(instance.id);
+            module = loopModule;
+        } else {
+            auto* branch = new SyncBranchModule(instance.id);
+            module = branch;
+        }
+        module->setInstanceName(instance.id);
+        module->setProperty("deeplux.pluginId", instance.moduleId);
+        QVERIFY(module->initialize());
+        modules.append(module);
+    }
+    QString syncError;
+    m_syncBorrowedModules += modules; // 先登记：无论 sync 成败，模块都由 cleanup() 统一释放
+    QVERIFY2(engine.synchronizeProjectModules(&project, modules, syncError), qPrintable(syncError));
+
+    // 游标与控制状态必须保留（旧行为：循环误标脏 → processedClean=false → 控制态连同游标丢失）
+    QVERIFY(!access.stepCurrentModuleNameForTest().isEmpty());
+    QCOMPARE(access.stepCurrentModuleNameForTest(), cursorBefore);
+    QVERIFY(access.invalidatedInStepForTest().isEmpty());
+
+    engine.clearModules();
+}
+
+void TestRunEngine::testFrontInsertionClearsStepPipelineData() {
+    RunEngine& engine = RunEngine::instance();
+    engine.clearModules();
+
+    Project project;
+    for (const QString& id : {QStringLiteral("A"), QStringLiteral("B"), QStringLiteral("C")}) {
+        ModuleInstance instance;
+        instance.id = id;
+        instance.moduleId = id;
+        project.addModule(instance);
+    }
+    project.addConnection(dataConnection("A", "image", "B", "image"));
+    project.addConnection(dataConnection("B", "image", "C", "image"));
+    QVERIFY(engine.loadProject(&project, [](const ModuleInstance& instance) -> ModuleBase* {
+        auto* module = new TestExecutionModule(instance.id);
+        if (instance.id == QLatin1String("A"))
+            module->outputTag = QStringLiteral("img"); // 产出真实图像，保证流水线数据非空
+        return module;
+    }));
+
+    RunEngineTestAccess access(engine);
+    QVERIFY(engine.stepOnce()); // A 产出图像
+    QVERIFY(engine.stepOnce()); // B 透传
+    QVERIFY2(access.stepPipelineDataForTest().isValid(),
+             qPrintable(QStringLiteral("pipeline data should be valid before sync")));
+    // 游标语义为「下一个待执行模块」，此处只断言已进入单步状态，不锁定具体值
+    QVERIFY(!access.stepCurrentModuleNameForTest().isEmpty());
+
+    // 流程最前端插入新节点 X（X→A）
+    ModuleInstance front;
+    front.id = QStringLiteral("X");
+    front.moduleId = QStringLiteral("X");
+    project.addModule(front);
+    project.addConnection(dataConnection("X", "image", "A", "image"));
+    QList<ModuleBase*> modules;
+    for (const ModuleInstance& instance : project.modules()) { // 插入序 [A,B,C,X]
+        auto* module = new TestExecutionModule(instance.id);
+        module->setInstanceName(instance.id);
+        module->setProperty("deeplux.pluginId", instance.moduleId);
+        QVERIFY(module->initialize());
+        modules.append(module);
+    }
+    QString syncError;
+    m_syncBorrowedModules += modules; // 先登记：无论 sync 成败，模块都由 cleanup() 统一释放
+    QVERIFY2(engine.synchronizeProjectModules(&project, modules, syncError), qPrintable(syncError));
+
+    // 前端新节点：游标回退到 X，流水线数据清空（旧行为：保留陈旧流水线数据）
+    QCOMPARE(access.stepCurrentModuleNameForTest(), QStringLiteral("X"));
+    QVERIFY2(!access.stepPipelineDataForTest().isValid(),
+             qPrintable(QStringLiteral("front insertion must clear step pipeline data")));
+
+    engine.clearModules();
+}
+
+void TestRunEngine::testInvalidatedModuleDisplayFrameNotRestoredAfterSync() {
+    RunEngine& engine = RunEngine::instance();
+    engine.clearModules();
+
+    Project project;
+    for (const QString& id : {QStringLiteral("A"), QStringLiteral("B")}) {
+        ModuleInstance instance;
+        instance.id = id;
+        instance.moduleId = id;
+        project.addModule(instance);
+    }
+    project.addConnection(dataConnection("A", "image", "B", "image"));
+    QMutex frameMutex;
+    QStringList runSink;
+    QVERIFY(engine.loadProject(&project, [&frameMutex, &runSink](const ModuleInstance& instance) -> ModuleBase* {
+        // publishDisplayFrame 仅由 IDisplayPort 显示节点驱动；enableSyntheticImage 让 process 产出真实图像
+        auto* module = new RunIdRecordingModule(instance.id, &frameMutex, &runSink);
+        if (instance.id == QLatin1String("A"))
+            module->enableSyntheticImage(true);
+        return module;
+    }));
+
+    engine.setDisplayCaptureEnabled(true);
+    QVERIFY(engine.stepOnce()); // A 产出图像并发布显示帧
+    const DisplayFrame frame = engine.latestDisplayFrame(QStringLiteral("main"));
+    QVERIFY2(!frame.image.isNull(),
+             qPrintable(QStringLiteral("stepping should publish a display frame when capture is enabled")));
+    QCOMPARE(frame.moduleId, QStringLiteral("A"));
+
+    // 单步中失效 A（模拟中途改参），随后以未变更的工程增量同步
+    engine.invalidateModuleOutput(QStringLiteral("A"));
+    QList<ModuleBase*> modules;
+    for (const ModuleInstance& instance : project.modules()) {
+        ModuleBase* module = nullptr;
+        if (instance.id == QLatin1String("A")) {
+            auto* displayModule = new RunIdRecordingModule(instance.id, &frameMutex, &runSink);
+            module = displayModule;
+        } else {
+            auto* plain = new TestExecutionModule(instance.id);
+            module = plain;
+        }
+        module->setInstanceName(instance.id);
+        module->setProperty("deeplux.pluginId", instance.moduleId);
+        QVERIFY(module->initialize());
+        modules.append(module);
+    }
+    QString syncError;
+    m_syncBorrowedModules += modules; // 先登记：无论 sync 成败，模块都由 cleanup() 统一释放
+    QVERIFY2(engine.synchronizeProjectModules(&project, modules, syncError), qPrintable(syncError));
+
+    // A 的旧帧不得残留（来源失效过滤；同步重建后过滤结果即最终状态）
+    const DisplayFrame afterSync = engine.latestDisplayFrame(QStringLiteral("main"));
+    QVERIFY2(afterSync.image.isNull(),
+             qPrintable(QStringLiteral("invalidated module's display frame must not survive incremental sync")));
+
+    engine.setDisplayCaptureEnabled(false);
+    engine.clearModules();
+}
+
+void TestRunEngine::testUpstreamDeletionDoesNotReuseStalePipelineData() {
+    RunEngine& engine = RunEngine::instance();
+    engine.clearModules();
+
+    Project project;
+    for (const QString& id : {QStringLiteral("A"), QStringLiteral("B"), QStringLiteral("C")}) {
+        ModuleInstance instance;
+        instance.id = id;
+        instance.moduleId = id;
+        project.addModule(instance);
+    }
+    project.addConnection(dataConnection("A", "image", "B", "image"));
+    project.addConnection(dataConnection("B", "image", "C", "image"));
+    QVERIFY(engine.loadProject(&project, [](const ModuleInstance& instance) -> ModuleBase* {
+        auto* module = new TestExecutionModule(instance.id);
+        if (instance.id == QLatin1String("A"))
+            module->outputTag = QStringLiteral("img");
+        return module;
+    }));
+
+    RunEngineTestAccess access(engine);
+    QVERIFY(engine.stepOnce()); // A 产出图像
+    QCOMPARE(access.stepCurrentModuleNameForTest(), QStringLiteral("B"));
+    QVERIFY2(access.stepPipelineDataForTest().isValid(), "pipeline should hold A's output before deletion");
+
+    // 删除游标 B 的唯一上游（A 及边 A→B），保留 B→C——新执行顺序 [B,C] 非空
+    project.removeConnection("A", "B");
+    project.removeModule("A");
+    QList<ModuleBase*> modules;
+    for (const ModuleInstance& instance : project.modules()) {
+        auto* module = new TestExecutionModule(instance.id);
+        module->setInstanceName(instance.id);
+        module->setProperty("deeplux.pluginId", instance.moduleId);
+        QVERIFY(module->initialize());
+        modules.append(module);
+    }
+    QString syncError;
+    m_syncBorrowedModules += modules; // 先登记：无论 sync 成败，模块都由 cleanup() 统一释放
+    QVERIFY2(engine.synchronizeProjectModules(&project, modules, syncError), qPrintable(syncError));
+
+    // 旧行为：复用删除前保存的陈旧流水线数据（A 的输出——A 已不存在）；
+    // 修复后：游标无可靠上游，流水线数据置空
+    QCOMPARE(access.stepCurrentModuleNameForTest(), QStringLiteral("B"));
+    QVERIFY2(!access.stepPipelineDataForTest().isValid(),
+             qPrintable(QStringLiteral("upstream deletion must not reuse stale step pipeline data")));
+
     engine.clearModules();
 }
 

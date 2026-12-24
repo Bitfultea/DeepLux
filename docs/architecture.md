@@ -185,6 +185,37 @@ ABI 稳定，但 `metadata.json` 声明未落地类型会在 `PluginManager::loa
 阶段被明确拒绝（错误信息指明端口与类型），避免"连接合法、运行期永远拒绝"的
 悬空端口；待对应载荷与插件落地后再放开。
 
+## HymsonVision3D 集成边界
+
+外部 C++ 3D 算法库 `HymsonVision3D` 以 `git submodule` 挂载于 `external/HymsonVision3D`（默认 `-DENABLE_HYMSON3D=ON`，未配置或指定 `-DENABLE_HYMSON3D=OFF` 时插件回退为降级提示模式，不阻断主工程构建）。为防止 Qt 元对象宏（`signals`/`slots`/`emit`）与第三方依赖发生冲突，并保持算法层宿主无关性，集成遵循四层单向依赖：
+
+- `UI` ↔ `src/plugins/hymson3d/*`（Qt 插件层，不直接 `#include` HymsonVision3D 头文件）→ `hymson3d_bridge`（纯 C++ 防腐桥接层 `Hymson3DAdapter`，不引入 Qt）→ `HymsonVision3D SDK`。
+- 跨层优先以零拷贝只读视图与显式栅格元数据传递点云，统一收口大坐标质心平移与异常防火墙。详见 [HymsonVision3D 集成与插件开发指南](hymson3d-integration.md)。
+
+## 多区域、多输入源与多视口架构（Phase 1–3 已落地）
+
+为统一承接单源多区域、单流多输入源与多工位并行，架构已围绕四个正交原语完成 Phase 1–3 落地（完整设计与验证细节见 [多区域处理、统一结果显示与多输入源/多流程架构设计](design/unified-multi-region-and-multi-source-architecture.md)）：
+
+- **契约与单一事实源（Phase 1）**：
+  - `RunSnapshot`、`CoordinateFrame`、`SceneItem` 与 `MeasurementItem`（[RunSnapshot.h](../src/core/engine/RunSnapshot.h)）随 `DisplayFrame` 不可变发布；
+  - `MainWindowMeasurement` 通过 [FitResultOverlay.h](../src/ui/display/3d/FitResultOverlay.h) 直接消费 `SceneItem::PlanePatch3D`（兼容 `FitPlane` 与 `HymsonPlanarDegree`），消除了主窗口插件 ID 硬编码；底部新增“测量结果”面板（[MeasurementResultsPanel.h](../src/ui/panels/MeasurementResultsPanel.h)），支持表格、流程画布与主视窗三向联动。
+- **多区域扇出与声明式多视口（Phase 2）**：
+  - `CropImage` 支持 `regionSpecs`（稳定 `id`/`label`）、动态命名端口 `region:<id>`、多区域集合端口 `regions`（`Image2D`, `multiple: true`）及 `region_id`/`region_label` 元数据沿 `ModuleBase` 自动透传；旧工程由 `ProjectMigrator::ensureCropRegionSpecs` 确定性迁移；
+  - `DisplayManager` 接入 `ViewportBinding`（`Single` / `Split2` / `Grid4` 持久化分屏与 `FollowSelection` / `PinnedNode` / `FlowOverview` 模式），配合 `ImageRefreshCoalescer` 的 `(flowId, viewportId)` 合并键与 `FlowOverview` 多区彩色 3D 面片叠加，实现多区域同屏展示与分屏互不抢占。
+- **多流隔离、Auto-Map 与多源帧组（Phase 3）**：
+  - 新增可实例化 `FlowRunner` / `FlowScheduler`（[FlowRunner.h](../src/core/engine/FlowRunner.h)）与 `RunEngine::createInstance(flowId)`，配合引用计数的 `GlobalVarManager` 执行租约与 `Project` 按流过滤连接，`FlowSelectorBar` 在多流程工程下提供工位切换与新建入口；
+  - `RunEngineExecution` 实现 `List[T]` 引擎级 Auto-Map Lift（按元素顺序调用单一模块并向 `multiple: true` 下游端口展平输出，同时在 `RunSnapshot` 展开 `auto_map_results`）；`TriggerGroupCoordinator`（[TriggerGroup.h](../src/core/engine/TriggerGroup.h)）提供 `HardwareTriggerSync`、`DatasetPairedOrder` 与 `LatestEach` 多源配对协调。
+
+## 多视口绑定路由、分屏扩展与可分离窗口（已落地）
+
+在上述声明式绑定原语之上，打通「后台帧生产 → 视口绑定路由 → 分屏/非对称布局 → 视口与画布独立成窗（多屏）」全链路：
+
+- **按模块帧路由**：`RunEngine` 新增按模块显示媒体表 `latestDisplayMedia()`（键为 `moduleId` / `moduleId::regionId`，携带 `(jobId, runId, frameId)` 身份戳；`ImageData` 共享缓冲引用，随新 job/清帧一并失效）。展示型模块经 `IDisplayPort::preferredViewport()` 直投对应 `(flowId, viewportId)` 合并器槽位。轮末快照帧由 `MainWindow::renderDisplayFrameToBoundViewports` 遍历可见视口，按 `ViewportBinding` 解析来源并投递底图/底云——`FollowSelection` 跟随选中（含区域）、`PinnedNode` 不被选择切换或其它模块的中间帧抢占、`FlowOverview` 共享底图/底云；3D 拟合叠加同样按视口解析，并保留「来源无法消歧时不绘制」的资格判定（`m_viewportSourceModules` 反向归属 + 唯一云视口回退）。
+- **视口来源绑定 UI**：视口浮动工具条的来源按钮（`ViewportSourceButton_<id>`：跟随选中 / 全流概览 / 固定模块·区域，动态菜单由当前工程 `regionSpecs` 生成）发出 `bindingRequested`，统一完成绑定更新、工程持久化与立即重渲；与「主视口多区域概览」菜单勾选态双向同步，工程重开时经 `applyViewportBindings` 自动恢复。
+- **分屏布局扩展**：`ViewportLayoutPreset::Split3`（1+2 非对称：左列大图跨两行 + 右列上下两小图，列宽 3:2）；旧版工程（`viewportLayout` 为 1/2/4 或缺失/未知值）零警告向上兼容回退 Single。`DisplayManager::toggleSoloViewport` 提供临时单格放大（按钮 / 再次点击 / Esc 恢复，不改动持久化预设与绑定）。
+- **可分离独立窗口**：[DetachableHostWindow.h](../src/ui/widgets/DetachableHostWindow.h) 承载弹出的视口与流程画布（多显示器场景）。弹出时视口原位显示占位卡片、画布原 Tab 位置显示占位页，`m_viewports`/绑定引用保持不变，刷新、ROI 框选、渲染模式与主题切换无缝继续；跨顶层窗口 reparent 由 `ViewportWidget::changeEvent(ParentChange)` 触发 GL 兜底重投递（渲染器 CPU 侧缓冲在新上下文惰性重上传 VBO/Shader）。主窗口 `closeEvent` 与析构函数先执行 `restoreAllDetachedContent()`：宿主窗口始终以主窗口为 parent，不遗留悬空顶层窗口、不阻塞退出。
+- **展示插件直投**：`ShowImage` 增加可选参数 `targetViewport`（空 = 自动 / `viewport_1`..`viewport_4`），由 `preferredViewport()` 返回；业务算法插件（CropImage、FitPlane 等）不耦合视口号，展示继续走视口端 `PinnedNode` 绑定或选中聚焦，避免与显示来源强耦合。
+
 ## Agent 边界
 
 Agent 的 UI 入口是底部“Agent 对话”页，审计入口是“Agent 日志”页。其调用路径为：

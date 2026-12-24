@@ -169,6 +169,14 @@ void OpenAILLMClient::setImageDetail(const QString& detail) {
     m_imageDetail = supported.contains(detail) ? detail : QStringLiteral("original");
 }
 
+void OpenAILLMClient::setParallelToolCalls(bool enabled) {
+    m_parallelToolCalls = enabled;
+}
+
+void OpenAILLMClient::setStrictToolSchema(bool enabled) {
+    m_strictToolSchema = enabled;
+}
+
 // ========== 错误分类与重试策略（唯一实现，§7.2/§7.3） ==========
 
 LLMErrorInfo OpenAILLMClient::classifyError(int httpStatus, QNetworkReply::NetworkError networkError,
@@ -311,10 +319,14 @@ QJsonObject OpenAILLMClient::buildRequestBody(const AgentConversation& ctx, cons
     if (m_toolsEnabled && !tools.isEmpty()) {
         QJsonArray toolsArray;
         for (const ToolDefinition& t : tools) {
-            toolsArray.append(t.toOpenAIFunction());
+            toolsArray.append(t.toOpenAIFunction(m_strictToolSchema));
         }
         body["tools"] = toolsArray;
         body["tool_choice"] = "auto";
+        // P0-1：显式开关——关闭时绝不携带该键（保持既有请求形状）。
+        if (m_parallelToolCalls) {
+            body["parallel_tool_calls"] = true;
+        }
     }
 
     // 流式请求形状（设计 §3.1）：回退过或关闭流式时绝不带 stream 键
@@ -334,6 +346,9 @@ QJsonObject OpenAILLMClient::buildRequestBody(const AgentConversation& ctx, cons
     } else if (m_thinkingEnabled) {
         body["thinking"] = QJsonObject{{"type", "enabled"}};
     }
+
+    if (!ctx.promptCacheKey.isEmpty())
+        body["prompt_cache_key"] = ctx.promptCacheKey;
 
     return body;
 }
@@ -590,8 +605,13 @@ void OpenAILLMClient::handleFailure(const LLMErrorInfo& info) {
         const int delayMs = retryDelayMs(info.category, m_retryAttempt);
         qWarning() << "[OpenAILLMClient] transient failure" << llmErrorCategoryName(info.category) << "retry"
                    << m_retryAttempt << "/" << maxRetries << "in" << delayMs << "ms";
-        emit retryScheduled(failure, m_retryAttempt, delayMs);
+        emit retryScheduled(failure, m_retryAttempt, delayMs); // 信号始终上报真实策略值
+#ifdef DEEPLUX_BUILD_TESTS
+        // Phase 3：测试构建缩放真实等待（状态机/信号顺序/取消语义不变）
+        m_retryTimer->start(qMax(1, static_cast<int>(delayMs * m_retryDelayScale)));
+#else
         m_retryTimer->start(delayMs);
+#endif
         return;
     }
 
@@ -640,6 +660,7 @@ void OpenAILLMClient::resetStreamAccumulators() {
     m_finishReason.clear();
     m_streamPromptTokens = 0;
     m_streamCompletionTokens = 0;
+    m_streamCachedTokens = 0;
     m_toolCallAcc.clear();
     m_droppedToolCalls = 0;
     m_sseParser.reset();
@@ -747,6 +768,12 @@ void OpenAILLMClient::handleStreamJson(const QJsonObject& obj) {
     if (!usage.isEmpty()) {
         m_streamPromptTokens = usage.value(QStringLiteral("prompt_tokens")).toInt();
         m_streamCompletionTokens = usage.value(QStringLiteral("completion_tokens")).toInt();
+        const int openAiCached = usage.value(QStringLiteral("prompt_tokens_details"))
+                                     .toObject()
+                                     .value(QStringLiteral("cached_tokens"))
+                                     .toInt();
+        const int deepSeekCached = usage.value(QStringLiteral("prompt_cache_hit_tokens")).toInt();
+        m_streamCachedTokens = qMax(openAiCached, deepSeekCached);
     }
 
     const QJsonArray choices = obj.value(QStringLiteral("choices")).toArray();
@@ -890,6 +917,7 @@ void OpenAILLMClient::finalizeStream() {
     resp.toolCalls = buildStreamedToolCalls();
     resp.promptTokens = m_streamPromptTokens;
     resp.completionTokens = m_streamCompletionTokens;
+    resp.cachedTokens = m_streamCachedTokens;
     resp.truncatedByMaxTokens = m_finishReason == QStringLiteral("length");
 
     emit streamFinished();
@@ -1059,6 +1087,10 @@ void OpenAILLMClient::parseResponse(const QByteArray& data) {
     QJsonObject usage = obj["usage"].toObject();
     resp.promptTokens = usage["prompt_tokens"].toInt();
     resp.completionTokens = usage["completion_tokens"].toInt();
+    const int openAiCached =
+        usage.value(QStringLiteral("prompt_tokens_details")).toObject().value(QStringLiteral("cached_tokens")).toInt();
+    const int deepSeekCached = usage.value(QStringLiteral("prompt_cache_hit_tokens")).toInt();
+    resp.cachedTokens = qMax(openAiCached, deepSeekCached);
 
     emit responseReceived(resp);
     m_activeRequestId.clear();

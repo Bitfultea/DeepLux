@@ -1,5 +1,6 @@
 #pragma once
 
+#include "RunSnapshot.h"
 #include "model/ImageData.h"
 #include "platform/Platform.h"
 
@@ -23,6 +24,7 @@ namespace DeepLux {
  * - `viewportId`：目标视口（当前实现仅主视口 "main"）。
  */
 struct DEEPLUX_API DisplayFrame {
+    QString flowId = QStringLiteral("main");
     quint64 jobId = 0;
     QString runId;
     quint64 frameId = 0;
@@ -32,15 +34,43 @@ struct DEEPLUX_API DisplayFrame {
     QImage image;
     ImageCoordinateProvenance coordinateProvenance;
     QMap<QString, QVariantMap> moduleDataSnapshot;
+    RunSnapshot runSnapshot;
 
     bool hasImage() const {
         return !image.isNull();
     }
     // 中间帧只带图像；带快照的帧（run 结束帧）才允许绘制测量叠加（设计 §7.3）。
     bool hasSnapshot() const {
-        return !moduleDataSnapshot.isEmpty();
+        return !moduleDataSnapshot.isEmpty() || !runSnapshot.isEmpty();
     }
     // 帧身份是否匹配给定 (jobId, runId)：旧 job/旧轮的迟到帧必须丢弃（设计 §7.3）。
+    bool matchesIdentity(quint64 expectedJobId, const QString& expectedRunId) const {
+        return jobId == expectedJobId && runId == expectedRunId;
+    }
+};
+
+/**
+ * @brief 按模块（或模块::区域）索引的可展示媒体记录（多视口绑定路由）
+ *
+ * 执行线程在模块成功结束时写入：media 为引用计数共享缓冲的 ImageData 拷贝
+ * （与 m_moduleOutputs 同一保证级别——模块输出后缓冲不再被原地修改），
+ * 并携带 (jobId, runId, frameId) 身份戳。UI 线程在轮末按视口绑定
+ * （FollowSelection / PinnedNode / FlowOverview）取用并渲染时转 QImage；
+ * 身份失配的旧轮条目一律丢弃，避免"旧图配新叠加"。
+ *
+ * 键格式见 RunEngine::displayMediaKey()：主输出为 moduleId，
+ * CropImage 等多区域模块的 region:* 端口输出为 "moduleId::regionId"。
+ */
+struct DEEPLUX_API DisplayMediaEntry {
+    ImageData media;
+    ImageCoordinateProvenance coordinateProvenance;
+    quint64 jobId = 0;
+    QString runId;
+    quint64 frameId = 0;
+
+    bool hasImage() const {
+        return media.isValid();
+    }
     bool matchesIdentity(quint64 expectedJobId, const QString& expectedRunId) const {
         return jobId == expectedJobId && runId == expectedRunId;
     }
@@ -49,3 +79,4 @@ struct DEEPLUX_API DisplayFrame {
 } // namespace DeepLux
 
 Q_DECLARE_METATYPE(DeepLux::DisplayFrame)
+Q_DECLARE_METATYPE(DeepLux::DisplayMediaEntry)

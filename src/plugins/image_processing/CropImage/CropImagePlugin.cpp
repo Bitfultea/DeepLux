@@ -13,6 +13,7 @@
 #include <QMetaType>
 #include <QPoint>
 #include <QPointer>
+#include <QSet>
 #include <QSize>
 #include <QVBoxLayout>
 #include <QVariant>
@@ -37,6 +38,18 @@ constexpr char kMode3D[] = "3d";     // 要求输入携带栅格点云
 
 bool isCropModeValue(const QString& value) {
     return value == QLatin1String(kModeAuto) || value == QLatin1String(kMode2D) || value == QLatin1String(kMode3D);
+}
+
+QList<PortSpec> defaultCropBaseOutputs() {
+    PortSpec imageOut{QStringLiteral("image"), QStringLiteral("输出"), DataType::Image2D, false, false, false};
+    PortSpec countOut{
+        QStringLiteral("crop_count"), QStringLiteral("有效裁剪数"), DataType::Number, false, false, false};
+    countOut.role = PortRole::Secondary;
+    PortSpec tableOut{QStringLiteral("crop_images"), QStringLiteral("裁剪图组"), DataType::Table, false, false, false};
+    tableOut.role = PortRole::Secondary;
+    PortSpec regionsOut{QStringLiteral("regions"), QStringLiteral("区域集合"), DataType::Image2D, false, true, false};
+    regionsOut.role = PortRole::Secondary;
+    return {imageOut, countOut, tableOut, regionsOut};
 }
 
 struct CropRectSpec {
@@ -71,6 +84,64 @@ bool CropImagePlugin::initialize() {
 
 void CropImagePlugin::shutdown() {
     ModuleBase::shutdown();
+}
+
+QList<CropImagePlugin::CropRegionSpec> CropImagePlugin::resolvedRegionSpecs(const QJsonObject& params) {
+    const QJsonArray rects = params.value(QLatin1String("rectangles")).toArray();
+    const QJsonArray explicitSpecs = params.value(QLatin1String("regionSpecs")).toArray();
+    QList<CropRegionSpec> result;
+    result.reserve(rects.size());
+    QSet<QString> usedIds;
+    for (int i = 0; i < rects.size(); ++i) {
+        CropRegionSpec spec;
+        if (i < explicitSpecs.size() && explicitSpecs.at(i).isObject()) {
+            const QJsonObject obj = explicitSpecs.at(i).toObject();
+            spec.id = obj.value(QLatin1String("id")).toString().trimmed();
+            spec.label = obj.value(QLatin1String("label")).toString().trimmed();
+        }
+        if (spec.id.isEmpty() || usedIds.contains(spec.id)) {
+            int suffix = i;
+            do {
+                spec.id = QStringLiteral("rect_%1").arg(suffix++);
+            } while (usedIds.contains(spec.id));
+        }
+        usedIds.insert(spec.id);
+        if (spec.label.isEmpty()) {
+            spec.label = QStringLiteral("区域 %1").arg(i + 1);
+        }
+        result.append(std::move(spec));
+    }
+    return result;
+}
+
+QList<PortSpec> CropImagePlugin::outputPorts() const {
+    QList<PortSpec> ports = ModuleBase::outputPorts();
+    if (ports.isEmpty()) {
+        ports = defaultCropBaseOutputs();
+    }
+    const QList<CropRegionSpec> specs = resolvedRegionSpecs(currentParams());
+    for (const CropRegionSpec& region : specs) {
+        const QString portId = QStringLiteral("region:%1").arg(region.id);
+        bool exists = false;
+        for (const PortSpec& existing : ports) {
+            if (existing.id == portId) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) {
+            PortSpec regionPort;
+            regionPort.id = portId;
+            regionPort.displayName = region.label;
+            regionPort.type = DataType::Image2D;
+            regionPort.required = false;
+            regionPort.multiple = false;
+            regionPort.control = false;
+            regionPort.role = PortRole::Primary;
+            ports.append(regionPort);
+        }
+    }
+    return ports;
 }
 
 bool CropImagePlugin::doValidateParams(const QJsonObject& params, QString& error) const {
@@ -130,6 +201,35 @@ bool CropImagePlugin::doValidateParams(const QJsonObject& params, QString& error
         if (deg < -360.0 || deg > 360.0) {
             error = tr("rectangles[%1] 角度必须为[-360,360]").arg(i);
             return false;
+        }
+    }
+    if (params.contains(QLatin1String("regionSpecs"))) {
+        const QJsonValue specsVal = params.value(QLatin1String("regionSpecs"));
+        if (!specsVal.isArray()) {
+            error = tr("regionSpecs 必须为数组");
+            return false;
+        }
+        const QJsonArray specArr = specsVal.toArray();
+        if (specArr.size() > kMaxRects) {
+            error = tr("regionSpecs 数量不能超过 %1").arg(kMaxRects);
+            return false;
+        }
+        QSet<QString> seenIds;
+        for (int i = 0; i < specArr.size(); ++i) {
+            if (!specArr[i].isObject()) {
+                error = tr("regionSpecs[%1] 必须为对象").arg(i);
+                return false;
+            }
+            const QString id = specArr[i].toObject().value(QLatin1String("id")).toString().trimmed();
+            if (id.isEmpty()) {
+                error = tr("regionSpecs[%1].id 不能为空").arg(i);
+                return false;
+            }
+            if (seenIds.contains(id)) {
+                error = tr("regionSpecs 存在重复 id: %1").arg(id);
+                return false;
+            }
+            seenIds.insert(id);
         }
     }
     return true;
@@ -302,6 +402,10 @@ bool CropImagePlugin::process(const ImageData& input, ImageData& output) {
 
     QVariantList cropRows;
     cropRows.reserve(static_cast<int>(specs.size()));
+    QVariantList regionImages;
+    const QList<CropRegionSpec> regionSpecs = resolvedRegionSpecs(params);
+    QList<QPair<QString, ImageData>> namedRegionOutputs;
+    namedRegionOutputs.reserve(static_cast<int>(specs.size()));
     cv::Mat firstCrop;
     QPoint firstCropOrigin;
     QVariant firstCropCloudVariant;
@@ -312,8 +416,11 @@ bool CropImagePlugin::process(const ImageData& input, ImageData& output) {
     int cropCount = 0;
     for (size_t i = 0; i < specs.size(); ++i) {
         const CropRectSpec& spec = specs[i];
+        const CropRegionSpec& regionSpec = regionSpecs.at(static_cast<int>(i));
         QVariantMap row;
         row.insert(QStringLiteral("index"), static_cast<int>(i));
+        row.insert(QStringLiteral("region_id"), regionSpec.id);
+        row.insert(QStringLiteral("region_label"), regionSpec.label);
         row.insert(QStringLiteral("valid"), spec.valid);
         row.insert(QStringLiteral("center_x"), spec.cx);
         row.insert(QStringLiteral("center_y"), spec.cy);
@@ -327,6 +434,8 @@ bool CropImagePlugin::process(const ImageData& input, ImageData& output) {
         if (spec.valid) {
             const cv::Mat crop = src(cv::Rect(spec.x0, spec.y0, spec.w, spec.h)).clone();
             ImageData cropData(crop);
+            cropData.setData(QStringLiteral("region_id"), regionSpec.id);
+            cropData.setData(QStringLiteral("region_label"), regionSpec.label);
             if (inputHasProvenance) {
                 ImageCoordinateProvenance provenance = inputProvenance;
                 if (provenance.offsetLocalOrigin(QPointF(spec.x0, spec.y0)))
@@ -347,6 +456,9 @@ bool CropImagePlugin::process(const ImageData& input, ImageData& output) {
                 firstCropOrigin = QPoint(spec.x0, spec.y0);
                 firstCropCloudVariant = subCloudVar;
             }
+            const QVariant cropVariant = QVariant::fromValue(cropData);
+            namedRegionOutputs.append({QStringLiteral("region:%1").arg(regionSpec.id), cropData});
+            regionImages.append(cropVariant);
             row.insert(QStringLiteral("image"), QVariant::fromValue(std::move(cropData)));
             ++cropCount;
         }
@@ -382,7 +494,11 @@ bool CropImagePlugin::process(const ImageData& input, ImageData& output) {
     }
     output.setData("crop_count", static_cast<double>(cropCount));
     output.setData("crop_images", cropRows);
+    output.setData("regions", regionImages);
     output.setData("crop_mode", cropCloud ? QStringLiteral("3d") : QStringLiteral("2d"));
+    for (const auto& entry : namedRegionOutputs) {
+        output.setData(entry.first, QVariant::fromValue(entry.second));
+    }
     Logger::instance().debug(QString("图像裁剪: %1/%2 个矩形有效，首裁剪 %3x%4")
                                  .arg(cropCount)
                                  .arg(rects.size())

@@ -250,7 +250,11 @@ private:
                                  quint64 reservationOwner = 0);
     void releaseDiscoveryReservation(const QString& pluginId, quint64 reservationOwner);
     void startManagedDiscovery(const QString& pluginId);
-    bool pluginHasPendingDiscovery(const QString& pluginId) const;
+    // 测试构建公开（Phase 6 去抖观测点：注销前条件等待 pending-discovery 租约落定）。
+    // 非虚函数，不影响类布局/ABI；生产构建维持 private。
+    DEEPLUX_TEST_VISIBILITY : bool pluginHasPendingDiscovery(const QString& pluginId) const;
+
+private:
     bool applyAsyncDiscoveryResult(const QString& pluginId, const QJsonArray& cameras);
     void handleAgentDiscoveryChildResult(quint64 childRequestId, const QJsonObject& result);
     void handleAgentDiscoveryChildSettled(const QString& pluginId, quint64 childRequestId, const QString& status,

@@ -84,6 +84,39 @@ void ViewportWidget::setupUi() {
     m_toolbar->setIconSize(QSize(18, 18));
     m_toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly);
 
+    // 来源绑定入口（Phase 2）：紧凑下拉按钮置于工具栏最前，文案即当前绑定状态。
+    m_sourceButton = new QToolButton(m_toolbar);
+    m_sourceButton->setObjectName(QStringLiteral("ViewportSourceButton_") + m_viewportId);
+    m_sourceButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_sourceButton->setPopupMode(QToolButton::InstantPopup);
+    m_sourceButton->setText(tr("跟随"));
+    m_sourceButton->setToolTip(tr("视口来源绑定"));
+    m_sourceMenu = new QMenu(m_sourceButton);
+    m_sourceMenu->setObjectName(QStringLiteral("ViewportSourceMenu_") + m_viewportId);
+    m_sourceFollowAction = m_sourceMenu->addAction(tr("跟随选中"));
+    m_sourceFollowAction->setObjectName(QStringLiteral("ViewportSourceFollowAction"));
+    m_sourceFollowAction->setCheckable(true);
+    m_sourceFollowAction->setChecked(true);
+    m_sourceOverviewAction = m_sourceMenu->addAction(tr("全流概览"));
+    m_sourceOverviewAction->setObjectName(QStringLiteral("ViewportSourceOverviewAction"));
+    m_sourceOverviewAction->setCheckable(true);
+    m_sourceMenu->addSeparator();
+    m_sourcePinMenu = m_sourceMenu->addMenu(tr("固定模块/区域"));
+    m_sourcePinMenu->setObjectName(QStringLiteral("ViewportSourcePinMenu"));
+    m_sourceButton->setMenu(m_sourceMenu);
+    m_toolbar->addWidget(m_sourceButton);
+    connect(m_sourceFollowAction, &QAction::triggered, this, [this]() {
+        ViewportBinding binding = m_sourceBinding;
+        binding.sourceMode = ViewportSourceMode::FollowSelection;
+        emit bindingRequested(m_viewportId, binding);
+    });
+    connect(m_sourceOverviewAction, &QAction::triggered, this, [this]() {
+        ViewportBinding binding = m_sourceBinding;
+        binding.sourceMode = ViewportSourceMode::FlowOverview;
+        emit bindingRequested(m_viewportId, binding);
+    });
+    connect(m_sourceMenu, &QMenu::aboutToShow, this, [this]() { rebuildSourcePinMenu(); });
+
     m_zoomOutAction =
         new QAction(AppIconProvider::icon(AppIconProvider::Icon::ZoomOut, 18, QColor("#6B7280")), tr("缩小"), this);
     m_zoomOutAction->setObjectName("ViewportZoomOutAction");
@@ -167,6 +200,24 @@ void ViewportWidget::setupUi() {
     m_closeAction->setToolTip(tr("关闭"));
     m_toolbar->addAction(m_closeAction);
     connect(m_closeAction, &QAction::triggered, this, &ViewportWidget::onCloseClicked);
+
+    // 临时单格放大（Phase 3）：专用按钮，权威状态由 MainWindow 按 soloViewportChanged 回填。
+    m_soloButton = new QToolButton(m_toolbar);
+    m_soloButton->setObjectName(QStringLiteral("ViewportMaximizeBtn_") + m_viewportId);
+    m_soloButton->setIcon(AppIconProvider::icon(AppIconProvider::Icon::Pin, 18, QColor("#6B7280")));
+    m_soloButton->setToolTip(tr("放大此视口（再次点击或 Esc 恢复分屏）"));
+    m_soloButton->setCheckable(true);
+    connect(m_soloButton, &QToolButton::clicked, this, [this]() { emit soloRequested(m_viewportId); });
+    m_toolbar->addWidget(m_soloButton);
+
+    // 弹出独立窗口 / 归位（Phase 4）：文案随弹出状态切换，reparent 由 MainWindow 执行。
+    m_popOutBtn = new QToolButton(m_toolbar);
+    m_popOutBtn->setObjectName(QStringLiteral("ViewportPopOutBtn_") + m_viewportId);
+    m_popOutBtn->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_popOutBtn->setText(tr("弹出"));
+    m_popOutBtn->setToolTip(tr("把此视口弹出为独立窗口（可拖到副显示器）"));
+    connect(m_popOutBtn, &QToolButton::clicked, this, [this]() { emit popOutToggled(m_viewportId); });
+    m_toolbar->addWidget(m_popOutBtn);
 
     // 设计稿 v2.5 的视口面板没有独立标题栏：画布顶部的 .vp-meta（主视图 / 无图像）
     // + .vp-tools 就是唯一的标题区。旧的浅色标题栏和它重复显示两遍「主视图」，
@@ -521,6 +572,150 @@ void ViewportWidget::setTitle(const QString& title) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 来源绑定入口（Phase 2）：跟随选中 / 全流概览 / 固定模块·区域
+// ---------------------------------------------------------------------------
+
+void ViewportWidget::setSourceEntriesProvider(std::function<QList<ViewportSourceEntry>()> provider) {
+    m_sourceEntriesProvider = std::move(provider);
+    rebuildSourcePinMenu();
+}
+
+void ViewportWidget::rebuildSourcePinMenu() {
+    if (!m_sourcePinMenu) {
+        return;
+    }
+    m_sourcePinMenu->clear();
+    const QList<ViewportSourceEntry> entries =
+        m_sourceEntriesProvider ? m_sourceEntriesProvider() : QList<ViewportSourceEntry>();
+    // 每个条目捕获自己的 (nodeId, regionId)，触发时发出 PinnedNode 绑定请求。
+    const auto makePinHandler = [this](QString nodeId, QString regionId) {
+        return [this, nodeId, regionId]() {
+            ViewportBinding binding = m_sourceBinding;
+            binding.sourceMode = ViewportSourceMode::PinnedNode;
+            binding.pinnedNodeId = nodeId;
+            binding.pinnedRegionId = regionId;
+            emit bindingRequested(m_viewportId, binding);
+        };
+    };
+    for (const ViewportSourceEntry& entry : entries) {
+        if (entry.nodeId.isEmpty()) {
+            continue;
+        }
+        const QString nodeLabel = entry.nodeLabel.isEmpty() ? entry.nodeId : entry.nodeLabel;
+        if (entry.regions.isEmpty()) {
+            QAction* action = m_sourcePinMenu->addAction(nodeLabel);
+            action->setObjectName(QStringLiteral("ViewportSourcePinAction_") + entry.nodeId);
+            action->setData(QStringLiteral("pin:%1:").arg(entry.nodeId));
+            connect(action, &QAction::triggered, this, makePinHandler(entry.nodeId, QString()));
+            continue;
+        }
+        QMenu* regionMenu = m_sourcePinMenu->addMenu(nodeLabel);
+        QAction* wholeAction = regionMenu->addAction(tr("模块整体"));
+        wholeAction->setObjectName(QStringLiteral("ViewportSourcePinAction_") + entry.nodeId);
+        wholeAction->setData(QStringLiteral("pin:%1:").arg(entry.nodeId));
+        connect(wholeAction, &QAction::triggered, this, makePinHandler(entry.nodeId, QString()));
+        for (const QPair<QString, QString>& region : entry.regions) {
+            if (region.first.isEmpty()) {
+                continue;
+            }
+            const QString regionLabel = region.second.isEmpty() ? region.first : region.second;
+            QAction* regionAction = regionMenu->addAction(regionLabel);
+            regionAction->setObjectName(QStringLiteral("ViewportSourcePinAction_") + entry.nodeId + "_" + region.first);
+            regionAction->setData(QStringLiteral("pin:%1:%2").arg(entry.nodeId, region.first));
+            connect(regionAction, &QAction::triggered, this, makePinHandler(entry.nodeId, region.first));
+        }
+    }
+}
+
+void ViewportWidget::setSoloButtonChecked(bool checked) {
+    if (!m_soloButton) {
+        return;
+    }
+    m_soloButton->setChecked(checked);
+    m_soloButton->setToolTip(checked ? tr("恢复分屏布局") : tr("放大此视口（再次点击或 Esc 恢复分屏）"));
+}
+
+void ViewportWidget::setPoppedOut(bool poppedOut) {
+    m_poppedOut = poppedOut;
+    if (!m_popOutBtn) {
+        return;
+    }
+    m_popOutBtn->setText(poppedOut ? tr("归位") : tr("弹出"));
+    m_popOutBtn->setToolTip(poppedOut ? tr("把视口归位回主窗口网格") : tr("把此视口弹出为独立窗口（可拖到副显示器）"));
+}
+
+void ViewportWidget::refresh3DContentAfterReparent() {
+    // 跨顶层窗口 reparent 可能重建 GL 上下文：渲染器已按 aboutToBeDestroyed 释放旧
+    // VBO/Shader，此处按缓存点云显式重投递兜底（CPU 侧缓冲会在新上下文惰性重上传）。
+    if (!m_3dContent || !m_hasCachedCloud) {
+        return;
+    }
+    const PointCloudData* cloud = m_cachedCloudData.pointCloudData();
+    if (!cloud || cloud->isEmpty()) {
+        return;
+    }
+    m_3dDisplayedCloudGeneration = 0; // 失效世代去重，强制重新投递
+    m_3dContent->displayData(m_cachedCloudData);
+}
+
+void ViewportWidget::changeEvent(QEvent* event) {
+    QFrame::changeEvent(event);
+    if (event->type() == QEvent::ParentChange) {
+        refresh3DContentAfterReparent();
+    }
+}
+
+void ViewportWidget::updateSourceBindingUi(const ViewportBinding& binding) {
+    if (!m_sourceButton || !m_sourceFollowAction || !m_sourceOverviewAction) {
+        return;
+    }
+    m_sourceBinding = binding;
+    m_sourceFollowAction->setChecked(binding.sourceMode == ViewportSourceMode::FollowSelection);
+    m_sourceOverviewAction->setChecked(binding.sourceMode == ViewportSourceMode::FlowOverview);
+    rebuildSourcePinMenu();
+    // 按钮文案：紧凑展示当前绑定状态（跟随 / 概览 / 节点 (区域)）。
+    QString text;
+    switch (binding.sourceMode) {
+    case ViewportSourceMode::FlowOverview:
+        text = tr("概览");
+        break;
+    case ViewportSourceMode::PinnedNode: {
+        text = binding.pinnedNodeId;
+        const QList<ViewportSourceEntry> entries =
+            m_sourceEntriesProvider ? m_sourceEntriesProvider() : QList<ViewportSourceEntry>();
+        for (const ViewportSourceEntry& entry : entries) {
+            if (entry.nodeId != binding.pinnedNodeId) {
+                continue;
+            }
+            if (!entry.nodeLabel.isEmpty()) {
+                text = entry.nodeLabel;
+            }
+            if (!binding.pinnedRegionId.isEmpty()) {
+                QString regionLabel = binding.pinnedRegionId;
+                for (const QPair<QString, QString>& region : entry.regions) {
+                    if (region.first == binding.pinnedRegionId && !region.second.isEmpty()) {
+                        regionLabel = region.second;
+                        break;
+                    }
+                }
+                text += QStringLiteral(" · ") + regionLabel;
+            }
+            break;
+        }
+        break;
+    }
+    case ViewportSourceMode::FollowSelection:
+    default:
+        break;
+    }
+    if (text.isEmpty()) {
+        text = tr("跟随");
+    }
+    m_sourceButton->setText(text);
+    m_sourceButton->setToolTip(tr("视口来源：%1").arg(text));
+}
+
 void ViewportWidget::advanceContentGeneration() {
     ++m_contentGeneration;
     emit contentGenerationChanged(m_contentGeneration);
@@ -572,6 +767,26 @@ QImage ViewportWidget::currentImage() const {
     if (m_hasCachedImage)
         return m_cachedImage;
     return m_imageWidget ? m_imageWidget->currentImage() : QImage();
+}
+
+QImage ViewportWidget::captureRenderSnapshot() const {
+    if (m_displayMode == DisplayMode::Auto3D) {
+        if (m_3dContent && m_3dContent->isValid()) {
+            const QImage rendered = m_3dHost ? m_3dHost->composeSnapshot() : m_3dContent->grabFramebuffer();
+            if (!rendered.isNull())
+                return rendered;
+        }
+        if (m_imageWidget && m_imageWidget->hasImage()) {
+            const QImage grabbed = m_imageWidget->grab().toImage();
+            if (!grabbed.isNull())
+                return grabbed;
+        }
+    } else if (m_imageWidget && m_imageWidget->hasImage()) {
+        const QImage grabbed = m_imageWidget->grab().toImage();
+        if (!grabbed.isNull())
+            return grabbed;
+    }
+    return currentImage();
 }
 
 void ViewportWidget::displayImage(const QImage& image, bool preserveView, const ImageCoordinateProvenance& provenance) {

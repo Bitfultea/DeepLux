@@ -15,6 +15,7 @@
 #include <QGraphicsSceneHoverEvent>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsTextItem>
+#include <QHBoxLayout>
 #include <QHash>
 #include <QMenu>
 #include <QMetaMethod>
@@ -22,8 +23,12 @@
 #include <QPainter>
 #include <QPainterPathStroker>
 #include <QPolygonF>
+#include <QResizeEvent>
+#include <QScrollBar>
 #include <QSet>
+#include <QToolButton>
 #include <QToolTip>
+#include <QWheelEvent>
 #include <cmath>
 #include <limits>
 
@@ -122,9 +127,56 @@ FlowCanvas::FlowCanvas(QWidget* parent) : QGraphicsView(parent), m_scene(new QGr
 
     QPalette pal = viewport()->palette();
     bool isDark = pal.color(QPalette::Window).lightness() <= 128;
+    m_isDarkTheme = isDark;
     const QColor background = isDark ? QColor("#1e1e1e") : QColor("#f5f5f5");
     setBackgroundBrush(background);
     m_scene->setBackgroundBrush(background);
+
+    setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
+    setResizeAnchor(QGraphicsView::AnchorViewCenter);
+
+    m_overlayToolbar = new QWidget(viewport());
+    m_overlayToolbar->setObjectName(QStringLiteral("FlowCanvasOverlayToolbar"));
+    m_overlayToolbar->setAttribute(Qt::WA_StyledBackground, true);
+    auto* tbLayout = new QHBoxLayout(m_overlayToolbar);
+    tbLayout->setContentsMargins(4, 3, 4, 3);
+    tbLayout->setSpacing(4);
+
+    m_fitViewBtn = new QToolButton(m_overlayToolbar);
+    m_fitViewBtn->setObjectName(QStringLiteral("FlowCanvasFitViewBtn"));
+    m_fitViewBtn->setText(tr("适应"));
+    m_fitViewBtn->setToolTip(tr("缩放并居中显示全部流程节点"));
+    m_fitViewBtn->setAutoRaise(true);
+    connect(m_fitViewBtn, &QToolButton::clicked, this, &FlowCanvas::fitCanvasToView);
+
+    m_expandBtn = new QToolButton(m_overlayToolbar);
+    m_expandBtn->setObjectName(QStringLiteral("FlowCanvasExpandBtn"));
+    m_expandBtn->setCheckable(true);
+    m_expandBtn->setText(tr("展开画布"));
+    m_expandBtn->setToolTip(tr("加宽/还原流程画布编辑区域"));
+    m_expandBtn->setAutoRaise(true);
+    connect(m_expandBtn, &QToolButton::toggled, this, [this](bool checked) {
+        m_canvasExpanded = checked;
+        if (m_expandBtn) {
+            m_expandBtn->setText(checked ? tr("收起画布") : tr("展开画布"));
+        }
+        emit expandToggled(checked);
+    });
+
+    // 弹出独立窗口（Phase 4）：与「适应」「展开画布」并列；文案随弹出状态切换。
+    m_popOutBtn = new QToolButton(m_overlayToolbar);
+    m_popOutBtn->setObjectName(QStringLiteral("FlowCanvasPopOutBtn"));
+    m_popOutBtn->setText(tr("独立窗口"));
+    m_popOutBtn->setToolTip(tr("把流程画布弹出为独立窗口（可拖到副显示器）"));
+    m_popOutBtn->setAutoRaise(true);
+    connect(m_popOutBtn, &QToolButton::clicked, this, &FlowCanvas::popOutClicked);
+
+    tbLayout->addWidget(m_fitViewBtn);
+    tbLayout->addWidget(m_expandBtn);
+    tbLayout->addWidget(m_popOutBtn);
+    m_overlayToolbar->adjustSize();
+    applyTheme(isDark);
+    repositionOverlayToolbar();
 }
 
 FlowCanvas::~FlowCanvas() {
@@ -133,10 +185,103 @@ FlowCanvas::~FlowCanvas() {
 }
 
 void FlowCanvas::applyTheme(bool isDark) {
+    m_isDarkTheme = isDark;
     const QColor background = isDark ? QColor("#1e1e1e") : QColor("#f5f5f5");
     setBackgroundBrush(background);
     m_scene->setBackgroundBrush(background);
+    if (m_overlayToolbar) {
+        const QString bg =
+            isDark ? QStringLiteral("rgba(30, 41, 59, 220)") : QStringLiteral("rgba(255, 255, 255, 232)");
+        const QString border = isDark ? QStringLiteral("#475569") : QStringLiteral("#CBD5E1");
+        const QString fg = isDark ? QStringLiteral("#E2E8F0") : QStringLiteral("#1E293B");
+        const QString hoverBg = isDark ? QStringLiteral("#334155") : QStringLiteral("#E2E8F0");
+        const QString checkedBg = isDark ? QStringLiteral("#1D4ED8") : QStringLiteral("#DBEAFE");
+        m_overlayToolbar->setStyleSheet(
+            QStringLiteral(
+                "QWidget#FlowCanvasOverlayToolbar { background: %1; border: 1px solid %2; border-radius: 6px; }"
+                "QToolButton { color: %3; background: transparent; border: none; border-radius: 4px; "
+                "padding: 2px 6px; font-size: 11px; }"
+                "QToolButton:hover { background: %4; }"
+                "QToolButton:checked { background: %5; font-weight: 600; }")
+                .arg(bg, border, fg, hoverBg, checkedBg));
+    }
     viewport()->update();
+}
+
+void FlowCanvas::repositionOverlayToolbar() {
+    if (!m_overlayToolbar || !viewport()) {
+        return;
+    }
+    m_overlayToolbar->adjustSize();
+    const int margin = 8;
+    const int x = qMax(margin, viewport()->width() - m_overlayToolbar->width() - margin);
+    m_overlayToolbar->move(x, margin);
+    m_overlayToolbar->raise();
+}
+
+void FlowCanvas::fitCanvasToView() {
+    if (m_nodes.isEmpty()) {
+        resetTransform();
+        return;
+    }
+    QRectF bounds;
+    for (FlowNodeItem* item : m_nodes) {
+        if (item) {
+            bounds = bounds.isNull() ? item->sceneBoundingRect() : bounds.united(item->sceneBoundingRect());
+        }
+    }
+    if (bounds.isNull()) {
+        resetTransform();
+        return;
+    }
+    resetTransform();
+    fitInView(bounds.adjusted(-40, -40, 40, 40), Qt::KeepAspectRatio);
+    const qreal currentScale = transform().m11();
+    if (currentScale > 1.25) {
+        const qreal fix = 1.0 / currentScale;
+        scale(fix, fix);
+    }
+}
+
+void FlowCanvas::setCanvasExpanded(bool expanded) {
+    if (m_canvasExpanded == expanded) {
+        return;
+    }
+    m_canvasExpanded = expanded;
+    if (m_expandBtn) {
+        const QSignalBlocker blocker(m_expandBtn);
+        m_expandBtn->setChecked(expanded);
+        m_expandBtn->setText(expanded ? tr("收起画布") : tr("展开画布"));
+    }
+}
+
+void FlowCanvas::setPopOutActive(bool active) {
+    if (!m_popOutBtn) {
+        return;
+    }
+    m_popOutBtn->setText(active ? tr("归位") : tr("独立窗口"));
+    m_popOutBtn->setToolTip(active ? tr("把流程画布归位回主窗口") : tr("把流程画布弹出为独立窗口（可拖到副显示器）"));
+}
+
+void FlowCanvas::resizeEvent(QResizeEvent* event) {
+    QGraphicsView::resizeEvent(event);
+    repositionOverlayToolbar();
+}
+
+void FlowCanvas::wheelEvent(QWheelEvent* event) {
+    if (event->modifiers() & Qt::ControlModifier) {
+        const int delta = event->angleDelta().y();
+        if (delta != 0) {
+            const qreal step = delta > 0 ? 1.12 : (1.0 / 1.12);
+            const qreal nextScale = transform().m11() * step;
+            if (nextScale >= 0.35 && nextScale <= 2.2) {
+                scale(step, step);
+            }
+        }
+        event->accept();
+        return;
+    }
+    QGraphicsView::wheelEvent(event);
 }
 
 bool FlowCanvas::portsCompatible(const PortSpec& fromPort, const PortSpec& toPort) {
@@ -581,6 +726,17 @@ FlowNodeItem* FlowCanvas::nodeItem(const QString& nodeId) const {
     return m_nodes.value(nodeId, nullptr);
 }
 
+void FlowCanvas::refreshNodePorts(const QString& nodeId, const QList<PortSpec>& inputs,
+                                  const QList<PortSpec>& outputs) {
+    FlowNodeItem* item = m_nodes.value(nodeId, nullptr);
+    if (!item) {
+        return;
+    }
+    item->setPortSpecs(inputs, outputs);
+    item->refreshAfterConnectionChange();
+    updateConnectionsForNode(nodeId);
+}
+
 void FlowCanvas::selectNode(const QString& nodeId) {
     FlowNodeItem* item = m_nodes.value(nodeId, nullptr);
     if (!item) {
@@ -899,9 +1055,23 @@ QPainterPath FlowNodeItem::shape() const {
     return path;
 }
 
+namespace {
+
+qreal portSpacingForCount(int count) {
+    if (count <= 1) {
+        return 20.0;
+    }
+    if (count <= 5) {
+        return 48.0;
+    }
+    return 38.0;
+}
+
+} // namespace
+
 QPointF FlowNodeItem::inputPortPos(int index) const {
     const int count = qMax(1, m_inputPortSpecs.size());
-    const qreal spacing = 20.0;
+    const qreal spacing = portSpacingForCount(count);
     const qreal x = m_width / 2 + (index - (count - 1) / 2.0) * spacing;
     return QPointF(x, 0);
 }
@@ -909,7 +1079,7 @@ QPointF FlowNodeItem::inputPortPos(int index) const {
 QPointF FlowNodeItem::outputPortPos(int index) const {
     // item 3：按可见输出端口排布（收起时 secondary 结果不占位）
     const int count = qMax(1, visibleOutputSpecs().size());
-    const qreal spacing = 20.0;
+    const qreal spacing = portSpacingForCount(count);
     const qreal x = m_width / 2 + (index - (count - 1) / 2.0) * spacing;
     return QPointF(x, m_height);
 }
@@ -1024,10 +1194,13 @@ bool FlowNodeItem::hasResultsExpander() const {
 }
 
 void FlowNodeItem::recalcGeometry() {
+    const int inCount = m_inputPortSpecs.size();
     const int outCount = visibleOutputSpecs().size();
-    const int maxPorts = qMax(m_inputPortSpecs.size(), outCount);
-    // 端口多于 9 个时同步扩展卡片宽度，保证所有端口圆点与标签都落在 boundingRect/shape 内。
-    m_width = qMax<qreal>(220.0, maxPorts * 20.0 + 40.0);
+    const int maxPorts = qMax(inCount, outCount);
+    const qreal spanIn = (inCount > 1) ? ((inCount - 1) * portSpacingForCount(inCount) + 64.0) : 0.0;
+    const qreal spanOut = (outCount > 1) ? ((outCount - 1) * portSpacingForCount(outCount) + 64.0) : 0.0;
+    // 多端口按真实中文标签间距放宽节点卡片，单端口维持紧凑 220px 宽度。
+    m_width = qMax<qreal>(220.0, qMax(qMax(spanIn, spanOut), maxPorts * 20.0 + 40.0));
     // 有结果分组入口时保证最低高度 76px，使入口矩形与副标题（y<=49）及底边端口命中区（y>=m_height-6）均无重叠。
     const qreal minHeight = hasResultsExpander() ? 76.0 : 64.0;
     m_height = qMax<qreal>(minHeight, 32 + maxPorts * 18.0);
@@ -1232,21 +1405,25 @@ void FlowNodeItem::paint(QPainter* painter, const QStyleOptionGraphicsItem* opti
         painter->drawText(expanderRect, Qt::AlignCenter, expanderLabel);
     }
 
-    // P2-fix: 端口名称标签
+    // P2-fix: 端口名称标签（优先显示可读中文 displayName，避免 region:rect_* 被截成 regio…）
     font.setPointSize(7);
     painter->setFont(font);
     painter->setPen(secondaryTextColor);
+    const qreal inSlotWidth = qMax<qreal>(44.0, portSpacingForCount(m_inputPortSpecs.size()));
     for (int i = 0; i < m_inputPortSpecs.size(); ++i) {
         const QPointF pos = inputPortPos(i);
-        const QString& pid = m_inputPortSpecs[i].id;
-        const QString label = pid.length() > 6 ? pid.left(5) + QChar(0x2026) : pid;
-        painter->drawText(QRectF(pos.x() - 30, -14, 60, 12), Qt::AlignCenter, label);
+        const PortSpec& spec = m_inputPortSpecs[i];
+        const QString rawName = spec.displayName.trimmed().isEmpty() ? spec.id : spec.displayName.trimmed();
+        const QString label = painter->fontMetrics().elidedText(rawName, Qt::ElideRight, qRound(inSlotWidth));
+        painter->drawText(QRectF(pos.x() - inSlotWidth / 2.0, -14, inSlotWidth, 12), Qt::AlignCenter, label);
     }
+    const qreal outSlotWidth = qMax<qreal>(44.0, portSpacingForCount(visOut.size()));
     for (int i = 0; i < visOut.size(); ++i) {
         const QPointF pos = outputPortPos(i);
-        const QString& pid = visOut[i].id;
-        const QString label = pid.length() > 6 ? pid.left(5) + QChar(0x2026) : pid;
-        painter->drawText(QRectF(pos.x() - 30, m_height + 2, 60, 12), Qt::AlignCenter, label);
+        const PortSpec& spec = visOut[i];
+        const QString rawName = spec.displayName.trimmed().isEmpty() ? spec.id : spec.displayName.trimmed();
+        const QString label = painter->fontMetrics().elidedText(rawName, Qt::ElideRight, qRound(outSlotWidth));
+        painter->drawText(QRectF(pos.x() - outSlotWidth / 2.0, m_height + 2, outSlotWidth, 12), Qt::AlignCenter, label);
     }
 
     // B5.1：控制分支徽标（true/false/body/done/branch），绘制在节点上方，

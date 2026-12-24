@@ -2,6 +2,7 @@
 
 #include "core/common/Logger.h"
 #include "core/display/DisplayData.h"
+#include "core/display/ViewportBinding.h"
 #include "core/engine/DisplayFrame.h"
 #include "core/engine/FlowGraphAnalyzer.h"
 #include "core/model/ImageData.h"
@@ -45,6 +46,7 @@ class QDialog;
 class QMessageBox;
 class QVBoxLayout;
 class QFrame;
+class QKeyEvent;
 
 namespace DeepLux {
 class FlowCanvas;
@@ -52,6 +54,7 @@ class DisplayManager;
 class DataSourceDisplayController;
 class ImageRefreshCoalescer;
 class ViewportWidget;
+class DetachableHostWindow;
 class TerminalWidget;
 class AgentActionLogWidget;
 class AgentChatPanel;
@@ -69,6 +72,7 @@ class AgentSettingsDialog;
 class KnowledgeBaseDialog;
 class GlobalVarView;
 class ToolBox;
+class MeasurementResultsPanel;
 
 class IModule;
 struct PointCloudData;
@@ -214,6 +218,8 @@ private:
 protected:
     virtual bool openDesktopUrl(const QUrl& url) const;
     bool eventFilter(QObject* watched, QEvent* event) override;
+    // Esc：优先退出临时单格放大（Phase 3 solo 态）；其余情况透传基类。
+    void keyPressEvent(QKeyEvent* event) override;
     void beginPendingToolboxDrop(const QString& pluginName, int insertRow, const QPointF& canvasPosition = QPointF(),
                                  bool positionCanvasNode = false);
     void schedulePendingToolboxDrop(const QString& pluginName, const QString& instanceName, QTreeWidgetItem* item,
@@ -244,6 +250,9 @@ protected:
     bool m_isStepMode = false;
     bool m_closeWhenRunFinishes = false;
     bool m_closeAwaitingServiceJob = false;
+    // 检查点回滚期间抑制 Agent 会话自动恢复（checkpointRestored → onProjectOpened 链路）：
+    // 回滚自带对话状态，空检查点不得被最新 session.json 覆盖。
+    bool m_suppressAgentAutoRestore = false;
     QMetaObject::Connection m_deferredCloseJobFinishedConn;
     QMetaObject::Connection m_deferredCloseJobFailedConn;
     bool m_closeUnsavedChangesResolved = false;
@@ -277,11 +286,15 @@ protected:
     AgentActionLogWidget* m_agentActionLogWidget = nullptr;
     QPointer<AgentChatPanel> m_agentChatPanel;
     int m_agentChatTabIndex = -1;
+    QPointer<MeasurementResultsPanel> m_measurementResultsPanel;
+    int m_measurementResultsTabIndex = -1;
 
     // 顶部工程上下文与状态栏
     QLabel* m_userLabel = nullptr;
     QLabel* m_projectLabel = nullptr;
     QWidget* m_processTabContent = nullptr;
+    QWidget* m_flowSelectorBar = nullptr;
+    QComboBox* m_flowSelectorCombo = nullptr;
     QLabel* m_runStatusLabel = nullptr;
     QLabel* m_cameraStatusLabel = nullptr;
     QLabel* m_agentTokenLabel = nullptr; // §3.7 Agent token 用量
@@ -314,6 +327,36 @@ protected:
     void finishRunUi();
     // 后台执行（设计 §7.2/§7.3/§7.4/§7.5）：显示帧合并器、帧内快照叠加与降级开关。
     void renderDisplayFrame(const DisplayFrame& frame);
+    // 多视口绑定路由（Phase 1）：轮末快照帧按各视口 ViewportBinding 解析来源模块/区域并分别投递。
+    void renderDisplayFrameToBoundViewports(const DisplayFrame& frame);
+    // 解析视口绑定的来源模块/区域：FollowSelection→选中模块；PinnedNode→固定节点；
+    // FlowOverview→共享底图模块（当前帧模块或最早媒体条目）。
+    bool resolveViewportMediaSource(const ViewportBinding& binding, const DisplayFrame& frame,
+                                    const QMap<QString, DisplayMediaEntry>& media, QString& moduleId, QString& regionId,
+                                    bool allowExplicitViewportFrame = false) const;
+    // 按解析出的来源把底图/底云投递到指定视口（媒体表身份校验 + 快照点云回退）。
+    void renderViewportBaseMedia(const QString& viewportId, const QString& moduleId, const QString& regionId,
+                                 const DisplayFrame& frame, const QMap<QString, DisplayMediaEntry>& media);
+    // 切换选中后仅重渲 FollowSelection 视口（PinnedNode/FlowOverview 视口不被选择抢占）。
+    void refreshSelectionBoundViewports(const QString& instanceId);
+    // 多视口下中间帧（无快照）的目标视口：显式视口优先；"main" 落到第一个非固定视口。
+    QString midRoundFrameTargetViewport(const DisplayFrame& frame) const;
+    // 来源绑定入口（Phase 2）：视口菜单选择后统一更新绑定、持久化并立即重渲该视口。
+    void onViewportBindingRequested(const QString& viewportId, const ViewportBinding& binding);
+    // viewportBindingChanged 驱动：「主视口多区域概览」勾选态与所有视口按钮标签双向同步。
+    void syncViewportBindingUi(const ViewportBinding& changed);
+    // 立即从最近一次快照帧重渲指定视口（无需等待下次运行）。
+    void refreshViewportFromLatestFrame(const QString& viewportId);
+    // 当前工程的模块/区域清单（ViewportWidget「固定模块/区域」菜单数据源）。
+    QList<ViewportSourceEntry> currentViewportSourceEntries() const;
+
+    // 弹出独立窗口/归位（Phase 4）：视口与流程画布可 reparent 到 DetachableHostWindow；
+    // 占位卡片/宿主关闭按钮/主窗口关闭三条路径都收敛到同一归位入口。
+    void handleViewportPopOutToggled(const QString& viewportId);
+    void handleFlowCanvasPopOutToggled();
+    void reattachPoppedViewport(const QString& viewportId);
+    // 主窗口关闭/析构前把所有弹出内容归位并销毁宿主窗口（防悬空引用与退出残留）。
+    void restoreAllDetachedContent();
     void updateDisplayCaptureForVisibility();
     void clearExecutionHighlight(QTreeWidgetItem* item);
     void showProcessModuleOutput(QTreeWidgetItem* item, bool userInitiated = false);
@@ -369,8 +412,11 @@ protected:
     ViewportWidget* viewportShowingModuleOutput(const QString& upstreamId) const;
     ViewportWidget* pickableViewportForCrop(QString* reason) const;
     bool cropPickValid() const;
-    // 拟合模块（Plane3D 输出）驱动的 3D 叠加：只消费当前 DisplayFrame 的模块快照。
+    // 拟合模块（Plane3D 输出）驱动的 3D 叠加：通过 RunSnapshot::sceneItems 统一消费。
     void updateFitResultOverlay3D(const QMap<QString, QVariantMap>& snapshot);
+    void updateFitResultOverlay3DFromSnapshot(const RunSnapshot& snapshot);
+    RunSnapshot buildFallbackRunSnapshot(const Project* project, const QMap<QString, QVariantMap>& rawSnapshot) const;
+    RunSnapshot resolvedLatestRunSnapshot() const;
     void clearMeasurementOverlays();
 
     // 统一选择入口 — 同步流程树、画布和检查器
@@ -450,11 +496,13 @@ protected:
     // 测量叠加按模块身份绑定视口：模块实例 ID → 视口 ID（由 dataDisplayed 记录）。
     // 不使用"最近一次显示"的全局值，避免把叠加画到无关支路的视口。
     QHash<QString, QString> m_moduleViewportIds;
-    QString m_displayingModuleId;          // 正在显示图像的模块（用于记录视口归属）
-    QString m_displayRequestModuleId;      // displayImage/renderDisplayFrame 的请求者（含双数据路径）
-    QString m_fitOverlayAppliedViewportId; // 当前承载拟合叠加的视口；空表示无
-    // 已应用的云范围：同视口范围变化时重算，相同帧的重触发不重复重建。
-    std::optional<QRectF> m_fitOverlayAppliedCloudBounds;
+    // 反向归属：viewportId → 最近一次投递到该视口的来源模块（Phase 1 叠加资格判定用）。
+    QHash<QString, QString> m_viewportSourceModules;
+    QString m_displayingModuleId;     // 正在显示图像的模块（用于记录视口归属）
+    QString m_displayRequestModuleId; // displayImage/renderDisplayFrame 的请求者（含双数据路径）
+    // 每视口拟合叠加应用状态（Phase 1 多视口路由）：viewportId → 应用时的云范围。
+    // 同视口范围变化时重算，相同帧的重触发不重复重建；无叠加的视口不保留条目。
+    QHash<QString, std::optional<QRectF>> m_fitOverlayAppliedByViewport;
     bool m_displayingImage2D = false;
 
     // 模块输出所在视口 + 图像缓存键：框选会话用它定位并检查内容身份。
@@ -483,6 +531,15 @@ protected:
     QAction* m_viewProcessPanelAction = nullptr;
     QAction* m_viewBottomPanelAction = nullptr;
     QAction* m_focusModeAction = nullptr;
+    // 与 splitOptions 顺序一致：Single / Split2 / Split3 / Grid4。
+    QAction* m_viewportLayoutActions[4] = {};
+    QAction* m_viewportOverviewAction = nullptr;
+
+    // 弹出独立窗口（Phase 4）：宿主窗口按 key（viewportId / "flowcanvas"）管理；
+    // 画布弹出前记录原 Tab 序号与占位页，归位时原位恢复。
+    QHash<QString, DetachableHostWindow*> m_detachHosts;
+    QWidget* m_flowCanvasPlaceholder = nullptr;
+    int m_flowCanvasTabIndex = -1;
 
     // Agent 菜单动作
     QAction* m_agentPermissionAction = nullptr;
@@ -544,6 +601,14 @@ protected:
     // 上一次写进色点的颜色，用来避免每次刷新都重设样式（会触发子树 repolish）
     QString m_runStateDotColor;
     void updateRunStateChip();
+    void refreshFlowSelectorBar();
+    void onAddProjectFlow();
+    void syncFlowCanvasModeLayout();
+    void refreshInspectorInputSources(const QString& instanceId);
+    void onInspectorInputSourceChanged(const QString& instanceId, const QString& toPortId, const QString& fromModuleId,
+                                       const QString& fromPortId);
+    bool m_flowCanvasExpanded = false;
+    QString m_selectedRegionId;
 
     // ===== 阶段 5: 参数编辑撤销栈 =====
     // 仅服务手动 UI 编辑的撤销栈（不合并 Agent 自己的撤销栈）

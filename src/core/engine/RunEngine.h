@@ -145,6 +145,14 @@ class DEEPLUX_API RunEngine : public QObject {
 
 public:
     static RunEngine& instance();
+    /// 创建独立可实例化的运行引擎（供多工位 FlowRunner 与子流程隔离执行）
+    static std::unique_ptr<RunEngine> createInstance(const QString& flowId = QStringLiteral("main"));
+    ~RunEngine() override;
+
+    QString flowId() const {
+        return m_flowId;
+    }
+    void setFlowId(const QString& flowId);
 
     using ModuleFactory = std::function<ModuleBase*(const ModuleInstance&)>;
     enum class ProjectMutationResult { Busy, Applied, Rejected };
@@ -340,7 +348,7 @@ public:
                                                                ImageData& image) const;
     bool runOutputSnapshot(const QString& runId, const QString& moduleName, ImageData& image,
                            QMap<QString, QVariant>& values, PortValueMap& ports) const;
-    void invalidateModuleOutput(const QString& moduleName);
+    void invalidateModuleOutput(const QString& moduleName, bool markDirtyInStep = true);
 
     // 阶段 4.8：只读快照（前置条件：!isBusy()；GUI 线程调用）。
     // isBusy() 为真时返回空/默认值并 qWarning，禁止与工作线程写 m_nodeOutputs 竞争。
@@ -372,6 +380,13 @@ public:
     // 每视口最新帧槽位（只保留最新一帧；读出的帧是深拷贝后的不可变快照）。
     DisplayFrame latestDisplayFrame(const QString& viewportId = QStringLiteral("main")) const;
     void clearLatestDisplayFrames();
+    // 多视口绑定路由（Phase 1）：本轮按 moduleId / "moduleId::regionId" 索引的可展示媒体表。
+    // 返回互斥锁保护下的拷贝；条目携带身份戳，UI 渲染前须校验 (jobId, runId)。
+    QMap<QString, DisplayMediaEntry> latestDisplayMedia() const;
+    /// 媒体表键：regionId 为空时为 moduleId，否则为 "moduleId::regionId"。
+    static QString displayMediaKey(const QString& moduleId, const QString& regionId = QString());
+    RunSnapshot latestRunSnapshot() const;
+    RunSnapshot buildRunSnapshot(const QString& runId = QString()) const;
 
 #ifdef DEEPLUX_BUILD_TESTS
     friend class RunEngineTestAccess;
@@ -385,6 +400,10 @@ private:
     bool isParallelEligibleForTest(const QString& moduleName) const;
     void setFinalizeHookForTest(std::function<void()> hook);
     void clearFinalizeHookForTest();
+    // 单步游标/流水线数据/失效集观察（增量同步回归测试用）。
+    ImageData stepPipelineDataForTest() const;
+    QString stepCurrentModuleNameForTest() const;
+    QSet<QString> invalidatedInStepForTest() const;
     void setBeforeFinalDisplayFrameHookForTest(std::function<void()> hook);
     void clearBeforeFinalDisplayFrameHookForTest();
     void setExecutionFaultInjectionForTest(std::function<void()> hook);
@@ -463,7 +482,6 @@ public slots:
 
 private:
     RunEngine();
-    ~RunEngine();
 
     bool executeRun(RunIntent intent, const QString& expectedCycleSessionId = QString(),
                     const QString& expectedResumeRunId = QString(), int expectedLifecycleGeneration = 0,
@@ -499,11 +517,18 @@ private:
     void clearBreakpointPauseState();
     // 后台执行（设计 §7.1）：在执行线程内发布显示帧（含 QImage 深拷贝与最终快照）。
     // T2.9：runId 由调用线程快照后传入，本函数不再读 m_runId（池线程安全边界）。
+    // preferredViewport：展示型模块经 IDisplayPort::preferredViewport() 显式指定的目标视口
+    // （空 = 沿用 "main" 主显示流槽位）。
     void publishDisplayFrame(const QString& moduleId, const ImageData& image, quint64 frameId, const QString& runId,
-                             int delayMs);
+                             int delayMs, const QString& preferredViewport = QString());
     std::optional<DisplayFrame> snapshotFinalDisplayFrame(const QString& runId) const;
     void publishFinalDisplayFrame(std::optional<DisplayFrame> frame);
     QMap<QString, QVariantMap> displayModuleDataSnapshot() const;
+    // 多视口绑定路由（Phase 1）：模块成功结束时记录可展示媒体（受显示捕获开关门控）。
+    // regionOutputs：region:* 端口的 ImageData 输出（CropImage 多区域），键为 "moduleId::regionId"。
+    void recordDisplayMedia(const QString& moduleName, const ImageData& output, const PortValueMap& portOutputs,
+                            quint64 frameId, const QString& runId);
+    void storeDisplayMediaEntry(const QString& key, const DisplayMediaEntry& entry);
     void updateStatistics(bool success, int elapsedMs);
     // 阶段 4.8：记录/清理模块运行快照（写入点集中在模块执行结束与旁路分支）
     void recordModuleRuntime(const QString& moduleName, const ModuleRuntimeInfo& info);
@@ -658,6 +683,11 @@ private:
     std::atomic<quint64> m_displayJobId{0};
     mutable QMutex m_displayFrameMutex;
     QMap<QString, DisplayFrame> m_latestDisplayFrames;
+    // 多视口绑定路由（Phase 1）：本轮按 moduleId / "moduleId::regionId" 索引的媒体表；
+    // 与 m_latestDisplayFrames 同锁（m_displayFrameMutex），随新 job/清帧一并清空。
+    QMap<QString, DisplayMediaEntry> m_latestDisplayMedia;
+    RunSnapshot m_latestRunSnapshot;
+    QString m_flowId = QStringLiteral("main");
 
     // 模块树结构
     QMap<QString, ModuleTreeNode*> m_moduleTreeNodes;
@@ -707,6 +737,8 @@ private:
     QString m_cycleSessionId;
     QString m_stepCurrentModuleName;
     ImageData m_stepPipelineData;
+    // 单步编辑保护：记录单步期间因改参/改线被失效的模块，供同工程增量同步保留未失效缓存与单步游标。
+    QSet<QString> m_invalidatedInStep;
     bool m_lastExecuteResult = true;
     bool m_lastControlResult = true;
     QString m_lastModuleError;

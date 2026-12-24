@@ -36,6 +36,9 @@ set(CORE_SOURCES
     engine/RunEngineTopology.cpp
     engine/FlowGraphAnalyzer.cpp
     engine/FlowExecutionService.cpp
+    engine/FlowRunner.cpp
+    engine/TriggerGroup.cpp
+    engine/RunSnapshot.cpp
     device/CameraManager.cpp
     device/CameraParameterWrite.cpp
     device/CameraOperationSession.cpp
@@ -43,6 +46,7 @@ set(CORE_SOURCES
     communication/CommunicationManager.cpp
     config/SystemConfig.cpp
     display/DisplayData.cpp
+    display/ViewportBinding.cpp
     io/PlyLoader.cpp
     io/TiffLoader.cpp
     io/LabelMeExporter.cpp
@@ -72,7 +76,11 @@ set(CORE_SOURCES
     agent/AgentActorOutputs.cpp
     agent/AgentActorKnowledgeAndSam.cpp
     agent/AgentRunWaiter.cpp
+    agent/AgentMemoryStore.cpp
+    agent/AgentSessionStore.cpp
     agent/AgentToolImage.cpp
+    agent/PointCloudProjection.cpp
+    agent/VisualTuningHelpers.cpp
     agent/ToolSchema.cpp
     agent/ILLMClient.cpp
     agent/OpenAILLMClient.cpp
@@ -117,8 +125,11 @@ set(CORE_HEADERS
     engine/RunEngine.h
     engine/FlowGraphAnalyzer.h
     engine/FlowExecutionService.h
+    engine/FlowRunner.h
+    engine/TriggerGroup.h
     engine/ExecutionAffinity.h
     engine/DisplayFrame.h
+    engine/RunSnapshot.h
     device/CameraManager.h
     device/CameraParameterWrite.h
     device/CameraOperationSession.h
@@ -127,6 +138,7 @@ set(CORE_HEADERS
     config/SystemConfig.h
     display/DisplayData.h
     display/IDisplayPort.h
+    display/ViewportBinding.h
     agent/AgentBridge.h
     agent/AgentFileOutputAuthorization.h
     agent/AnnotationSessionExport.h
@@ -136,6 +148,10 @@ set(CORE_HEADERS
     agent/AgentObserver.h
     agent/AgentActor.h
     agent/AgentRunWaiter.h
+    agent/AgentMemoryStore.h
+    agent/AgentSessionStore.h
+    agent/PointCloudProjection.h
+    agent/VisualTuningHelpers.h
     agent/AgentToolImage.h
     agent/ToolSchema.h
     agent/ILLMClient.h
