@@ -3639,8 +3639,10 @@ void TestCameraManager::testAsyncCameraSessionLifecycleAndWindowShutdown() {
     QCOMPARE(detailsCounters.disconnectBeforeStartedSignal.load(), 0);
     shutdownLateDisconnectGate.release();
     // Phase 6 去抖（全量并行实测捕获）：第二个异步会话建立在 -j24 负载下可超 2s。
-    // 仅放宽等待上限（2s→10s）——断言语义不变：两会话必须最终并存。
-    QTRY_COMPARE_WITH_TIMEOUT(manager.cameraSessionCount(), 2, 10000);
+    // 放宽等待上限（2s→10s→30s：CI ubuntu-qt6 轮 4 实测事件链在满核负载下可饿超 10s，
+    // 已提交状态 Qt5 本地复跑通过 → 非跨平台回归，属 runner 极端饥饿）——断言语义不变：
+    // 两会话必须最终并存；若为真死锁，加宽上限只会更慢地红，不掩盖问题。
+    QTRY_COMPARE_WITH_TIMEOUT(manager.cameraSessionCount(), 2, 30000);
     QCOMPARE(lateDisconnectCounters.disconnectEntered.load(), 2);
     shutdownDisconnectGate.release();
     QTRY_COMPARE_WITH_TIMEOUT(shutdownSpy.count(), 1, 2000);
