@@ -1308,6 +1308,11 @@ void ModuleInspectorPanel::refreshResults(const ImageData& output) {
         QString valueText;
         if (value.canConvert<double>() && precision >= 0) {
             valueText = QString::number(value.toDouble(), 'f', precision);
+        } else if (value.userType() == qMetaTypeId<QString>()) {
+            // Qt6 实测：QString 的 QVariant 对 QVariantList 的 canConvert 误判为真，
+            // toList() 把字符串拆成逐字符列表 → 字符串值被错误渲染成「[N 项]」摘要
+            // （CI qt6 testLongResultValuesStayVisible 红）。字符串必须先按严格类型走 toString。
+            valueText = value.toString();
         } else if (value.canConvert<QVariantList>()) {
             // 复杂值（大数组）只显示摘要
             QVariantList list = value.toList();

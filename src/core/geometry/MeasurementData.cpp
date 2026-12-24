@@ -310,7 +310,13 @@ MeasurementSegmentDistance3D MeasurementData::closestPointsBetweenSegments(const
 // ---------------------------------------------------------------------------
 QVariant MeasurementData::makePointCloudVariant(PointCloudData&& cloud) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-    return QVariant::fromValue(std::move(cloud));
+    // Qt 6.2 实测：QVariant::fromValue 只有 const& 重载，直接传 std::move 会退化为拷贝、
+    // 源对象不排空（CI test pointCloudZeroCopyRefAndMoveSet 红）。先做结构体级 move——
+    // std::vector 成员的移动语义与 Qt 版本无关，必然排空源（与下方 Qt5 路径的
+    // move-assign 同一假设）；随后 fromValue 的内部拷贝不再影响「移动并排空源」契约。
+    PointCloudData drained;
+    drained = std::move(cloud);
+    return QVariant::fromValue(drained);
 #else
     QVariant var(qMetaTypeId<PointCloudData>(), nullptr);
     if (auto* target = static_cast<PointCloudData*>(var.data())) {
