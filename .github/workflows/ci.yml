@@ -147,6 +147,14 @@ jobs:
         if: always() && hashFiles('build/Testing/Temporary/LastTest.log') != ''
         run: python3 scripts/check_ctest_skips.py build/Testing/Temporary/LastTest.log
 
+      - name: Upload qt5 CTest diagnostics
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-qt5-ctest-diagnostics
+          path: build/Testing/Temporary/LastTest.log
+
   # 阶5: 格式门禁只检查 PR/提交变更的 C++ 文件（受控列表），避免整仓大规模改动。
   # 本轮修改文件已全部格式化，故对变更文件的检查可通过；不静默（set -e）。
   format-gate:
