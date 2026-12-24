@@ -8,6 +8,7 @@
 #include "PointCloudProjection.h"
 #include "SamPredictor.h"
 #include "ToolSchema.h"
+#include "VisualTuningHelpers.h"
 #include "base/ModuleBase.h"
 #include "common/Logger.h"
 #include "common/UserManager.h"
@@ -1298,14 +1299,28 @@ std::optional<PointCloudData> findPointCloudSource(Project* proj, RunEngine& eng
 }
 
 // 投影结果 → 结果 JSON（imagePath/source/pointCount/bounds/…）。写盘失败返回空对象。
-QJsonObject buildPointCloudProjectionJson(const PointCloudProjectionResult& rendered, const QString& regionId) {
-    const QString path = AgentToolImage::writeImage(rendered.image, QStringLiteral("capture_viewport_image"));
+QJsonObject buildPointCloudProjectionJson(const PointCloudProjectionResult& rendered, const QString& regionId,
+                                          const QRect& cropRect = QRect(), bool annotateGrid = false,
+                                          QString* outErrorCode = nullptr, QString* outErrorText = nullptr) {
+    QImage finalImage = rendered.image;
+    QRect appliedCrop;
+    if (cropRect.isValid() || annotateGrid) {
+        finalImage = VisualTuningHelpers::applyCropAndGrid(finalImage, cropRect, annotateGrid, 0, &appliedCrop);
+        if (finalImage.isNull()) {
+            if (outErrorCode)
+                *outErrorCode = QStringLiteral("invalid_param");
+            if (outErrorText)
+                *outErrorText = QStringLiteral("cropRect does not intersect projected image bounds");
+            return QJsonObject();
+        }
+    }
+    const QString path = AgentToolImage::writeImage(finalImage, QStringLiteral("capture_viewport_image"));
     if (path.isEmpty())
         return QJsonObject();
     QJsonObject result{
         {QStringLiteral("imagePath"), path},
-        {QStringLiteral("width"), rendered.image.width()},
-        {QStringLiteral("height"), rendered.image.height()},
+        {QStringLiteral("width"), finalImage.width()},
+        {QStringLiteral("height"), finalImage.height()},
         {QStringLiteral("source"), QStringLiteral("pointcloud_projection")},
         {QStringLiteral("projection"), projectionAxisName(ProjectionAxis::TopZ)},
         {QStringLiteral("pointCount"), rendered.pointCount},
@@ -1319,7 +1334,27 @@ QJsonObject buildPointCloudProjectionJson(const PointCloudProjectionResult& rend
     };
     if (!regionId.isEmpty())
         result.insert(QStringLiteral("regionId"), regionId);
+    if (annotateGrid)
+        result.insert(QStringLiteral("annotatedGrid"), true);
+    if (cropRect.isValid() && appliedCrop.isValid()) {
+        result.insert(QStringLiteral("appliedCropRect"),
+                      QJsonArray{appliedCrop.x(), appliedCrop.y(), appliedCrop.width(), appliedCrop.height()});
+    }
     return result;
+}
+
+QString formatCompactJsonValue(const QJsonValue& val) {
+    if (val.isString())
+        return val.toString().left(40);
+    if (val.isBool())
+        return val.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+    if (val.isDouble())
+        return QString::number(val.toDouble(), 'g', 6);
+    if (val.isArray())
+        return QString::fromUtf8(QJsonDocument(val.toArray()).toJson(QJsonDocument::Compact)).left(40);
+    if (val.isObject())
+        return QString::fromUtf8(QJsonDocument(val.toObject()).toJson(QJsonDocument::Compact)).left(40);
+    return QStringLiteral("null");
 }
 } // namespace
 
@@ -1328,24 +1363,79 @@ QJsonObject AgentActor::captureViewportImage(const QJsonObject& params) {
     // - viewportId：指定视口的合成画面（含 ROI/拟合叠加与 3D 渲染结果）；
     // - regionId：CropImage 区域——先解析固定到该区域的视口绑定，回退模块 region:<id> 端口输出图；
     // - 两者皆空：遗留路径（主数据源视口 → 上一帧流程输出）。
-    // Phase 2：projection 参数——显式轴走纯 CPU 点云正交投影（无 GL 依赖）；
-    // auto = GL 抓帧优先、无图回退 top_z 投影；viewport/空 = 遗留行为。
+    // Phase 2 + Phase A：projection 参数支持显式轴 / multi_view（2×2 四视图拼图）/ auto / viewport；
+    // 可选 cropRect（局部放大）与 annotateGrid（原图坐标网格与尺寸徽章）。
     const QString requestedViewportId = params.value(QStringLiteral("viewportId")).toString().trimmed();
     QString regionId = params.value(QStringLiteral("regionId")).toString().trimmed();
     if (regionId.startsWith(QStringLiteral("region:"))) {
         regionId = regionId.section(QLatin1Char(':'), 1); // 兼容端口 id 写法 region:rect_1
     }
+    QRect cropRect;
+    QString cropErr;
+    if (!VisualTuningHelpers::parseCropRect(params.value(QStringLiteral("cropRect")), &cropRect, &cropErr))
+        return errorObject(cropErr, QStringLiteral("invalid_param"));
+    const bool annotateGrid = params.value(QStringLiteral("annotateGrid")).toBool(false);
+
     Project* proj = ProjectManager::instance().currentProject();
     RunEngine& engine = RunEngine::instance();
 
     const QString projectionMode = params.value(QStringLiteral("projection")).toString().trimmed().toLower();
     ProjectionAxis explicitAxis = ProjectionAxis::TopZ;
     const bool hasExplicitAxis = parseProjectionAxis(projectionMode, &explicitAxis);
-    if (!projectionMode.isEmpty() && !hasExplicitAxis && projectionMode != QLatin1String("auto") &&
+    const bool isMultiView = (projectionMode == QLatin1String("multi_view"));
+    if (!projectionMode.isEmpty() && !hasExplicitAxis && !isMultiView && projectionMode != QLatin1String("auto") &&
         projectionMode != QLatin1String("viewport")) {
-        return errorObject(QString("Invalid projection mode: %1 (expected auto | viewport | top_z | front_y | side_x)")
-                               .arg(projectionMode),
-                           QStringLiteral("invalid_param"));
+        return errorObject(
+            QString("Invalid projection mode: %1 (expected auto | viewport | top_z | front_y | side_x | multi_view)")
+                .arg(projectionMode),
+            QStringLiteral("invalid_param"));
+    }
+
+    // 显式 multi_view：纯 CPU 2×2 四视图拼图（TopZ / FrontY / SideX / Z 统计卡）。
+    if (isMultiView) {
+        const std::optional<PointCloudData> cloud = findPointCloudSource(proj, engine, regionId);
+        if (!cloud.has_value()) {
+            return errorObject(
+                regionId.isEmpty()
+                    ? QString("No point cloud found in module outputs — run the flow first, or pass regionId "
+                              "to target a specific region")
+                    : QString("Region '%1' produced no point cloud output — run the flow or pin a viewport to it "
+                              "first")
+                          .arg(regionId),
+                QStringLiteral("no_point_cloud"));
+        }
+        QString errCode;
+        QString errText;
+        QImage multiImg = VisualTuningHelpers::composePointCloudMultiView(*cloud, 480, 360, &errCode, &errText);
+        if (multiImg.isNull())
+            return errorObject(errText.isEmpty() ? QStringLiteral("Failed to render point-cloud multi_view") : errText,
+                               errCode.isEmpty() ? QStringLiteral("invalid_point_cloud") : errCode);
+        QRect appliedCrop;
+        if (cropRect.isValid() || annotateGrid) {
+            multiImg = VisualTuningHelpers::applyCropAndGrid(multiImg, cropRect, annotateGrid, 0, &appliedCrop);
+            if (multiImg.isNull())
+                return errorObject(QStringLiteral("cropRect does not intersect image bounds"),
+                                   QStringLiteral("invalid_param"));
+        }
+        const QString path = AgentToolImage::writeImage(multiImg, QStringLiteral("capture_viewport_image"));
+        if (path.isEmpty())
+            return errorObject(QStringLiteral("Failed to write multi_view image: cannot save PNG"),
+                               QStringLiteral("image_write_failed"));
+        QJsonObject res{{QStringLiteral("imagePath"), path},
+                        {QStringLiteral("width"), multiImg.width()},
+                        {QStringLiteral("height"), multiImg.height()},
+                        {QStringLiteral("source"), QStringLiteral("pointcloud_multi_view")},
+                        {QStringLiteral("projection"), QStringLiteral("multi_view")},
+                        {QStringLiteral("bytes"), static_cast<double>(QFileInfo(path).size())}};
+        if (!regionId.isEmpty())
+            res.insert(QStringLiteral("regionId"), regionId);
+        if (annotateGrid)
+            res.insert(QStringLiteral("annotatedGrid"), true);
+        if (cropRect.isValid() && appliedCrop.isValid()) {
+            res.insert(QStringLiteral("appliedCropRect"),
+                       QJsonArray{appliedCrop.x(), appliedCrop.y(), appliedCrop.width(), appliedCrop.height()});
+        }
+        return res;
     }
 
     // 显式轴向：纯 CPU 正交投影高度图（offscreen/headless 可用），点云源严格限定。
@@ -1364,10 +1454,15 @@ QJsonObject AgentActor::captureViewportImage(const QJsonObject& params) {
         const PointCloudProjectionResult rendered = PointCloudProjection::project(*cloud, explicitAxis);
         if (!rendered.valid)
             return errorObject(rendered.errorText, rendered.errorCode);
-        QJsonObject projectedResult = buildPointCloudProjectionJson(rendered, regionId);
-        if (projectedResult.isEmpty())
-            return errorObject(QStringLiteral("Failed to write projected image: cannot save PNG"),
-                               QStringLiteral("image_write_failed"));
+        QString errCode;
+        QString errText;
+        QJsonObject projectedResult =
+            buildPointCloudProjectionJson(rendered, regionId, cropRect, annotateGrid, &errCode, &errText);
+        if (projectedResult.isEmpty()) {
+            return errorObject(errText.isEmpty() ? QStringLiteral("Failed to write projected image: cannot save PNG")
+                                                 : errText,
+                               errCode.isEmpty() ? QStringLiteral("image_write_failed") : errCode);
+        }
         // 显式轴：projection 字段用真实轴向（buildPointCloudProjectionJson 缺省填 top_z）。
         projectedResult.insert(QStringLiteral("projection"), projectionAxisName(explicitAxis));
         return projectedResult;
@@ -1383,7 +1478,7 @@ QJsonObject AgentActor::captureViewportImage(const QJsonObject& params) {
         const PointCloudProjectionResult rendered = PointCloudProjection::project(*cloud, ProjectionAxis::TopZ);
         if (!rendered.valid)
             return QJsonObject();
-        return buildPointCloudProjectionJson(rendered, regionId);
+        return buildPointCloudProjectionJson(rendered, regionId, cropRect, annotateGrid);
     };
 
     // regionId → 固定到该区域的视口（工程绑定，pinnedRegionId 兼容 region: 前缀）。
@@ -1484,6 +1579,13 @@ QJsonObject AgentActor::captureViewportImage(const QJsonObject& params) {
                                QStringLiteral("no_image"));
         }
     }
+    QRect appliedCrop;
+    if (cropRect.isValid() || annotateGrid) {
+        image = VisualTuningHelpers::applyCropAndGrid(image, cropRect, annotateGrid, 0, &appliedCrop);
+        if (image.isNull())
+            return errorObject(QStringLiteral("cropRect does not intersect image bounds"),
+                               QStringLiteral("invalid_param"));
+    }
     const QString path = AgentToolImage::writeImage(image, QStringLiteral("capture_viewport_image"));
     if (path.isEmpty())
         return errorObject(QStringLiteral("Failed to write image: cannot save PNG"),
@@ -1497,6 +1599,12 @@ QJsonObject AgentActor::captureViewportImage(const QJsonObject& params) {
         result.insert(QStringLiteral("viewportId"), effectiveViewportId);
     if (!regionId.isEmpty())
         result.insert(QStringLiteral("regionId"), regionId);
+    if (annotateGrid)
+        result.insert(QStringLiteral("annotatedGrid"), true);
+    if (cropRect.isValid() && appliedCrop.isValid()) {
+        result.insert(QStringLiteral("appliedCropRect"),
+                      QJsonArray{appliedCrop.x(), appliedCrop.y(), appliedCrop.width(), appliedCrop.height()});
+    }
     return result;
 }
 
@@ -1626,13 +1734,45 @@ QJsonObject AgentActor::inspectViewportOrPort(const QJsonObject& params) {
     const QString format = params.value(QStringLiteral("format")).toString(QStringLiteral("png")).toLower();
     if (format != QLatin1String("png") && format != QLatin1String("jpg"))
         return errorObject(QStringLiteral("Unsupported image format"), QStringLiteral("INVALID_PARAM"));
+    QRect cropRect;
+    QString cropErr;
+    if (!VisualTuningHelpers::parseCropRect(params.value(QStringLiteral("cropRect")), &cropRect, &cropErr))
+        return errorObject(cropErr, QStringLiteral("INVALID_PARAM"));
+    const bool annotateGrid = params.value(QStringLiteral("annotateGrid")).toBool(false);
 
     if (!viewportId.isEmpty()) {
-        const QJsonObject guiRes = AgentController::instance().executeDataSourceViewAction(
+        QJsonObject guiRes = AgentController::instance().executeDataSourceViewAction(
             QStringLiteral("__capture_viewport_image"),
             QJsonObject{{QStringLiteral("viewportId"), viewportId}, {QStringLiteral("format"), format}});
-        if (!guiRes.contains(QStringLiteral("error")))
+        if (!guiRes.contains(QStringLiteral("error"))) {
+            if (cropRect.isValid() || annotateGrid) {
+                const QString origPath = guiRes.value(QStringLiteral("imagePath")).toString();
+                QImage loaded(origPath);
+                QRect appliedCrop;
+                QImage transformed =
+                    VisualTuningHelpers::applyCropAndGrid(loaded, cropRect, annotateGrid, 0, &appliedCrop);
+                if (transformed.isNull())
+                    return errorObject(QStringLiteral("cropRect does not intersect viewport image bounds"),
+                                       QStringLiteral("INVALID_PARAM"));
+                const QString newPath = AgentToolImage::writeImage(transformed, QStringLiteral("inspect_port"), format);
+                if (newPath.isEmpty())
+                    return errorObject(QStringLiteral("Failed to write image"), QStringLiteral("image_write_failed"));
+                if (!origPath.isEmpty() && origPath != newPath)
+                    QFile::remove(origPath);
+                guiRes.insert(QStringLiteral("imagePath"), newPath);
+                guiRes.insert(QStringLiteral("width"), transformed.width());
+                guiRes.insert(QStringLiteral("height"), transformed.height());
+                guiRes.insert(QStringLiteral("bytes"), static_cast<double>(QFileInfo(newPath).size()));
+                if (annotateGrid)
+                    guiRes.insert(QStringLiteral("annotatedGrid"), true);
+                if (cropRect.isValid() && appliedCrop.isValid()) {
+                    guiRes.insert(
+                        QStringLiteral("appliedCropRect"),
+                        QJsonArray{appliedCrop.x(), appliedCrop.y(), appliedCrop.width(), appliedCrop.height()});
+                }
+            }
             return guiRes;
+        }
         if (nodeName.isEmpty())
             return guiRes;
     }
@@ -1673,17 +1813,32 @@ QJsonObject AgentActor::inspectViewportOrPort(const QJsonObject& params) {
         return errorObject(QString("Port '%1.%2' has no image output").arg(ref.runtimeName, port),
                            QStringLiteral("no_image_output"));
 
+    QRect appliedCrop;
+    if (cropRect.isValid() || annotateGrid) {
+        image = VisualTuningHelpers::applyCropAndGrid(image, cropRect, annotateGrid, 0, &appliedCrop);
+        if (image.isNull())
+            return errorObject(QStringLiteral("cropRect does not intersect image bounds"),
+                               QStringLiteral("INVALID_PARAM"));
+    }
+
     const QString path = AgentToolImage::writeImage(image, QStringLiteral("inspect_port"), format);
     if (path.isEmpty())
         return errorObject(QStringLiteral("Failed to write image"), QStringLiteral("image_write_failed"));
-    return QJsonObject{{QStringLiteral("imagePath"), path},
-                       {QStringLiteral("width"), image.width()},
-                       {QStringLiteral("height"), image.height()},
-                       {QStringLiteral("source"), QStringLiteral("module_port")},
-                       {QStringLiteral("node"), ref.runtimeName},
-                       {QStringLiteral("port"), port},
-                       {QStringLiteral("format"), format},
-                       {QStringLiteral("bytes"), static_cast<double>(QFileInfo(path).size())}};
+    QJsonObject res{{QStringLiteral("imagePath"), path},
+                    {QStringLiteral("width"), image.width()},
+                    {QStringLiteral("height"), image.height()},
+                    {QStringLiteral("source"), QStringLiteral("module_port")},
+                    {QStringLiteral("node"), ref.runtimeName},
+                    {QStringLiteral("port"), port},
+                    {QStringLiteral("format"), format},
+                    {QStringLiteral("bytes"), static_cast<double>(QFileInfo(path).size())}};
+    if (annotateGrid)
+        res.insert(QStringLiteral("annotatedGrid"), true);
+    if (cropRect.isValid() && appliedCrop.isValid()) {
+        res.insert(QStringLiteral("appliedCropRect"),
+                   QJsonArray{appliedCrop.x(), appliedCrop.y(), appliedCrop.width(), appliedCrop.height()});
+    }
+    return res;
 }
 
 namespace {
@@ -1758,6 +1913,64 @@ QJsonObject AgentActor::tuneNodeWithRollback(const QJsonObject& params) {
     const QJsonObject expectation = expectationVal.toObject();
     if (const QString shapeError = expectationRuleShapeError(expectation); !shapeError.isEmpty())
         return invalidParameter(shapeError, QStringLiteral("expectation"));
+
+    const bool captureComparison = params.value(QStringLiteral("captureComparison")).toBool(false);
+    const QJsonObject comparisonTarget = params.value(QStringLiteral("comparisonTarget")).toObject();
+    const bool rememberOnSuccess = params.value(QStringLiteral("rememberOnSuccess")).toBool(false);
+    if (captureComparison && comparisonTarget.contains(QStringLiteral("cropRect"))) {
+        QRect testCrop;
+        QString cropErr;
+        if (!VisualTuningHelpers::parseCropRect(comparisonTarget.value(QStringLiteral("cropRect")), &testCrop,
+                                                &cropErr)) {
+            return invalidParameter(cropErr, QStringLiteral("comparisonTarget.cropRect"));
+        }
+    }
+
+    auto captureForTarget = [this, &nodeName](const QJsonObject& target) -> QImage {
+        const QString viewportId = target.value(QStringLiteral("viewportId")).toString().trimmed();
+        const QString regionId = target.value(QStringLiteral("regionId")).toString().trimmed();
+        const QString port = target.value(QStringLiteral("port")).toString().trimmed();
+        const QString projection = target.value(QStringLiteral("projection")).toString().trimmed();
+        const bool annotateGrid = target.value(QStringLiteral("annotateGrid")).toBool(false);
+        const QJsonValue cropVal = target.value(QStringLiteral("cropRect"));
+
+        auto consumeImageResult = [](const QJsonObject& res) -> QImage {
+            const QString p = res.value(QStringLiteral("imagePath")).toString();
+            if (p.isEmpty())
+                return {};
+            QImage loaded(p);
+            QFile::remove(p);
+            return loaded;
+        };
+
+        if (!port.isEmpty() ||
+            (viewportId.isEmpty() && regionId.isEmpty() && projection.isEmpty() && !nodeName.isEmpty())) {
+            QJsonObject req{{QStringLiteral("nodeName"), target.value(QStringLiteral("nodeName")).toString(nodeName)},
+                            {QStringLiteral("port"), port.isEmpty() ? QStringLiteral("image") : port},
+                            {QStringLiteral("annotateGrid"), annotateGrid}};
+            if (!cropVal.isUndefined() && !cropVal.isNull())
+                req.insert(QStringLiteral("cropRect"), cropVal);
+            QImage img = consumeImageResult(inspectViewportOrPort(req));
+            if (!img.isNull())
+                return img;
+        }
+        QJsonObject capReq{{QStringLiteral("annotateGrid"), annotateGrid}};
+        if (!viewportId.isEmpty())
+            capReq.insert(QStringLiteral("viewportId"), viewportId);
+        if (!regionId.isEmpty())
+            capReq.insert(QStringLiteral("regionId"), regionId);
+        if (!projection.isEmpty())
+            capReq.insert(QStringLiteral("projection"), projection);
+        else if (viewportId.isEmpty())
+            capReq.insert(QStringLiteral("projection"), QStringLiteral("auto"));
+        if (!cropVal.isUndefined() && !cropVal.isNull())
+            capReq.insert(QStringLiteral("cropRect"), cropVal);
+        return consumeImageResult(captureViewportImage(capReq));
+    };
+
+    QImage beforeImage;
+    if (captureComparison)
+        beforeImage = captureForTarget(comparisonTarget);
 
     QJsonObject tuneParams = params;
     tuneParams.insert(QStringLiteral("runMode"), QStringLiteral("flow"));
@@ -1875,8 +2088,64 @@ QJsonObject AgentActor::tuneNodeWithRollback(const QJsonObject& params) {
         result.insert(QStringLiteral("expectationFailures"), expectationFailures);
     result.insert(QStringLiteral("expectationMet"), expectationMet);
 
-    if (!expectationMet && rollbackOnFailure) {
-        const QJsonObject patch = params.value(QStringLiteral("parameters")).toObject();
+    const QJsonObject patch = params.value(QStringLiteral("parameters")).toObject();
+    // Phase A：在回滚之前抓取试跑后画面并合成 Before/After 并排对比图，确保失败时模型也能看到原因。
+    if (captureComparison) {
+        const QImage afterImage = captureForTarget(comparisonTarget);
+        const bool includeDiff = comparisonTarget.value(QStringLiteral("includeDiff")).toBool(false);
+        const QString beforeLabel = QStringLiteral("Before (%1)").arg(preInst.name);
+        const QString patchCompact = QString::fromUtf8(QJsonDocument(patch).toJson(QJsonDocument::Compact)).left(60);
+        const QString afterLabel =
+            QStringLiteral("After %1 | %2")
+                .arg(patchCompact, expectationMet ? QStringLiteral("PASS") : QStringLiteral("ROLLBACK"));
+        const QImage comp = VisualTuningHelpers::composeBeforeAfterComparison(beforeImage, afterImage, beforeLabel,
+                                                                              afterLabel, includeDiff);
+        if (!comp.isNull()) {
+            const QString compPath = AgentToolImage::writeImage(comp, QStringLiteral("tune_comparison"));
+            if (!compPath.isEmpty()) {
+                result.insert(QStringLiteral("imagePath"), compPath);
+                result.insert(QStringLiteral("comparisonWidth"), comp.width());
+                result.insert(QStringLiteral("comparisonHeight"), comp.height());
+            }
+        }
+    }
+
+    const QString bestKey = QStringLiteral("%1:%2").arg(project->id(), targetInstanceId);
+    const QString pluginId = preInst.moduleId.isEmpty() ? preInst.name : preInst.moduleId;
+    QStringList patchKeys = patch.keys();
+    patchKeys.sort();
+
+    if (expectationMet) {
+        QJsonObject convergedParams = priorRawParams;
+        if (const std::optional<ModuleInstance> updatedInst = project->moduleById(targetInstanceId))
+            convergedParams = updatedInst->params;
+        else {
+            for (auto it = patch.constBegin(); it != patch.constEnd(); ++it)
+                convergedParams.insert(it.key(), it.value());
+        }
+        m_bestTunedParams.insert(bestKey, convergedParams);
+
+        if (rememberOnSuccess) {
+            AgentMemoryEntry pref;
+            pref.scope = MemoryScope::Project;
+            pref.kind = MemoryKind::Preference;
+            pref.status = MemoryStatus::Active;
+            pref.source = QStringLiteral("visual_tune_converged");
+            pref.conflictKey = QStringLiteral("%1:tuned:%2").arg(pluginId, patchKeys.join(QLatin1Char(',')));
+            if (!pluginId.isEmpty())
+                pref.plugins.append(pluginId);
+            pref.tools = QStringList{QStringLiteral("tune_node_with_rollback"), QStringLiteral("set_module_params")};
+            const QString patchJson = QString::fromUtf8(QJsonDocument(patch).toJson(QJsonDocument::Compact)).left(200);
+            pref.rule = QStringLiteral("模块 %1 视觉调参收敛推荐参数：%2").arg(pluginId, patchJson);
+            pref.rationale = QStringLiteral("Verified via tune_node_with_rollback (elapsedMs=%1)")
+                                 .arg(result.value(QStringLiteral("elapsedMs")).toDouble(), 0, 'f', 1);
+            QString memId;
+            const bool saved = AgentMemoryStore::upsertEntry(project, pref, &memId);
+            result.insert(QStringLiteral("memoryRecorded"), saved && !memId.isEmpty());
+            if (!memId.isEmpty())
+                result.insert(QStringLiteral("memoryId"), memId);
+        }
+    } else if (rollbackOnFailure) {
         QJsonObject restoreValues;
         QJsonArray keysToReset;
         for (auto it = patch.constBegin(); it != patch.constEnd(); ++it) {
@@ -1896,6 +2165,8 @@ QJsonObject AgentActor::tuneNodeWithRollback(const QJsonObject& params) {
         result.insert(QStringLiteral("parametersRolledBack"), true);
         result.insert(QStringLiteral("note"),
                       QStringLiteral("Verification failed or violated expectation; prior parameters restored."));
+        if (m_bestTunedParams.contains(bestKey))
+            result.insert(QStringLiteral("bestKnownParams"), m_bestTunedParams.value(bestKey));
 
         // Phase 1（自进化失败经验）：调参回滚自动沉淀 FailureLesson 候选记忆
         AgentMemoryEntry lesson;
@@ -1903,9 +2174,6 @@ QJsonObject AgentActor::tuneNodeWithRollback(const QJsonObject& params) {
         lesson.kind = MemoryKind::FailureLesson;
         lesson.status = MemoryStatus::Candidate;
         lesson.source = QStringLiteral("tune_rollback");
-        const QString pluginId = preInst.moduleId.isEmpty() ? preInst.name : preInst.moduleId;
-        QStringList patchKeys = patch.keys();
-        patchKeys.sort();
         lesson.conflictKey = QStringLiteral("%1:tune:%2").arg(pluginId, patchKeys.join(QLatin1Char(',')));
         if (!pluginId.isEmpty())
             lesson.plugins.append(pluginId);
@@ -1919,6 +2187,349 @@ QJsonObject AgentActor::tuneNodeWithRollback(const QJsonObject& params) {
         lesson.rationale = failDetail.isEmpty() ? QStringLiteral("tune_node_with_rollback verification failed")
                                                 : QStringLiteral("Rollback reason: %1").arg(failDetail);
         AgentMemoryStore::upsertEntry(project, lesson);
+    }
+    return result;
+}
+
+QJsonObject AgentActor::analyzeImageRegion(const QJsonObject& params) {
+    QRect roi;
+    QString rectErr;
+    if (!VisualTuningHelpers::parseCropRect(params.value(QStringLiteral("rect")), &roi, &rectErr))
+        return errorObject(rectErr, QStringLiteral("invalid_param"));
+
+    const QString viewportId = params.value(QStringLiteral("viewportId")).toString().trimmed();
+    const QString nodeName = params.value(QStringLiteral("nodeName")).toString().trimmed();
+    const QString port = params.value(QStringLiteral("port")).toString(QStringLiteral("image")).trimmed();
+    QString regionId = params.value(QStringLiteral("regionId")).toString().trimmed();
+    if (regionId.startsWith(QStringLiteral("region:")))
+        regionId = regionId.section(QLatin1Char(':'), 1);
+
+    Project* proj = ProjectManager::instance().currentProject();
+    RunEngine& engine = RunEngine::instance();
+
+    // 1) 显式指定 nodeName：按端口读取 2D 图像或 3D 点云
+    if (!nodeName.isEmpty()) {
+        if (!proj)
+            return errorObject(QStringLiteral("No project opened"), QStringLiteral("no_project"));
+        if (engine.isBusy())
+            return errorObject(QStringLiteral("Flow is running; stop it before analyzing node output"),
+                               QStringLiteral("engine_busy"));
+        QString loadError;
+        if (!ensureEngineLoaded(&loadError))
+            return errorObject(loadError, QStringLiteral("engine_load_failed"));
+        NodeRef ref;
+        if (!resolveNodeRef(proj, nodeName, &ref))
+            return errorObject(QString("Module not found: %1").arg(nodeName), QStringLiteral("node_not_found"));
+
+        const PortValueMap ports = engine.nodePortOutputs(ref.runtimeName);
+        const QVariant val = ports.value(port);
+        if (val.userType() == qMetaTypeId<PointCloudData>()) {
+            QJsonObject stats = VisualTuningHelpers::analyzePointCloudStats(val.value<PointCloudData>());
+            stats.insert(QStringLiteral("source"), QStringLiteral("module_port"));
+            stats.insert(QStringLiteral("node"), ref.runtimeName);
+            stats.insert(QStringLiteral("port"), port);
+            stats.insert(QStringLiteral("dataType"), QStringLiteral("point_cloud"));
+            return stats;
+        }
+        QImage image;
+        if (val.userType() == qMetaTypeId<ImageData>()) {
+            const ImageData data = val.value<ImageData>();
+            if (data.isValid()) {
+                QString pcErr;
+                const std::optional<PointCloudData> embeddedCloud = MeasurementData::pointCloud(data, &pcErr);
+                if (embeddedCloud.has_value() && !embeddedCloud->isEmpty() && !roi.isValid()) {
+                    QJsonObject stats = VisualTuningHelpers::analyzePointCloudStats(*embeddedCloud);
+                    stats.insert(QStringLiteral("source"), QStringLiteral("module_port"));
+                    stats.insert(QStringLiteral("node"), ref.runtimeName);
+                    stats.insert(QStringLiteral("port"), port);
+                    stats.insert(QStringLiteral("dataType"), QStringLiteral("point_cloud"));
+                    return stats;
+                }
+                image = data.toQImage();
+            }
+        }
+        if (image.isNull() && port == QLatin1String("image")) {
+            const ImageData fallback = engine.moduleOutput(ref.runtimeName);
+            if (fallback.isValid())
+                image = fallback.toQImage();
+        }
+        if (image.isNull())
+            return errorObject(QString("Port '%1.%2' has no image or point cloud output").arg(ref.runtimeName, port),
+                               QStringLiteral("no_image_output"));
+
+        QJsonObject stats = VisualTuningHelpers::analyzeImageRegionStats(image, roi);
+        stats.insert(QStringLiteral("source"), QStringLiteral("module_port"));
+        stats.insert(QStringLiteral("node"), ref.runtimeName);
+        stats.insert(QStringLiteral("port"), port);
+        stats.insert(QStringLiteral("dataType"), QStringLiteral("image"));
+        return stats;
+    }
+
+    // 2) 显式指定 viewportId
+    if (!viewportId.isEmpty()) {
+        QString providerError;
+        QImage img;
+        if (m_viewportImageProvider)
+            img = m_viewportImageProvider(viewportId, &providerError);
+        if (!img.isNull()) {
+            QJsonObject stats = VisualTuningHelpers::analyzeImageRegionStats(img, roi);
+            stats.insert(QStringLiteral("source"), QStringLiteral("viewport"));
+            stats.insert(QStringLiteral("viewportId"), viewportId);
+            stats.insert(QStringLiteral("dataType"), QStringLiteral("image"));
+            return stats;
+        }
+        const std::optional<PointCloudData> cloud = findPointCloudSource(proj, engine, regionId);
+        if (cloud.has_value()) {
+            QJsonObject stats = VisualTuningHelpers::analyzePointCloudStats(*cloud);
+            stats.insert(QStringLiteral("source"), QStringLiteral("point_cloud"));
+            stats.insert(QStringLiteral("viewportId"), viewportId);
+            stats.insert(QStringLiteral("dataType"), QStringLiteral("point_cloud"));
+            return stats;
+        }
+        return errorObject(providerError.isEmpty() ? QString("Viewport '%1' has no displayable content").arg(viewportId)
+                                                   : providerError,
+                           QStringLiteral("no_image"));
+    }
+
+    // 3) 显式指定 regionId
+    if (!regionId.isEmpty()) {
+        if (proj) {
+            for (const ModuleInstance& instance : proj->modules()) {
+                QString runtimeKey;
+                if (engine.getModule(instance.name))
+                    runtimeKey = instance.name;
+                else if (engine.getModule(instance.id))
+                    runtimeKey = instance.id;
+                else
+                    continue;
+                const QVariant val = engine.nodePortOutputs(runtimeKey).value(QStringLiteral("region:") + regionId);
+                if (val.userType() == qMetaTypeId<PointCloudData>()) {
+                    QJsonObject stats = VisualTuningHelpers::analyzePointCloudStats(val.value<PointCloudData>());
+                    stats.insert(QStringLiteral("source"), QStringLiteral("region_output"));
+                    stats.insert(QStringLiteral("regionId"), regionId);
+                    stats.insert(QStringLiteral("dataType"), QStringLiteral("point_cloud"));
+                    return stats;
+                }
+                if (val.userType() == qMetaTypeId<ImageData>()) {
+                    const ImageData data = val.value<ImageData>();
+                    if (data.isValid()) {
+                        QJsonObject stats = VisualTuningHelpers::analyzeImageRegionStats(data.toQImage(), roi);
+                        stats.insert(QStringLiteral("source"), QStringLiteral("region_output"));
+                        stats.insert(QStringLiteral("regionId"), regionId);
+                        stats.insert(QStringLiteral("dataType"), QStringLiteral("image"));
+                        return stats;
+                    }
+                }
+            }
+        }
+        const std::optional<PointCloudData> cloud = findPointCloudSource(proj, engine, regionId);
+        if (cloud.has_value()) {
+            QJsonObject stats = VisualTuningHelpers::analyzePointCloudStats(*cloud);
+            stats.insert(QStringLiteral("source"), QStringLiteral("region_output"));
+            stats.insert(QStringLiteral("regionId"), regionId);
+            stats.insert(QStringLiteral("dataType"), QStringLiteral("point_cloud"));
+            return stats;
+        }
+        return errorObject(QString("Region '%1' produced no image or point cloud output").arg(regionId),
+                           QStringLiteral("region_not_resolved"));
+    }
+
+    // 4) 缺省回退：主视口 → 流程最新输出 → 点云源
+    QString providerError;
+    if (m_viewportImageProvider) {
+        const QImage img = m_viewportImageProvider(QString(), &providerError);
+        if (!img.isNull()) {
+            QJsonObject stats = VisualTuningHelpers::analyzeImageRegionStats(img, roi);
+            stats.insert(QStringLiteral("source"), QStringLiteral("viewport"));
+            stats.insert(QStringLiteral("dataType"), QStringLiteral("image"));
+            return stats;
+        }
+    }
+    const ImageData last = engine.lastOutput();
+    if (last.isValid()) {
+        QJsonObject stats = VisualTuningHelpers::analyzeImageRegionStats(last.toQImage(), roi);
+        stats.insert(QStringLiteral("source"), QStringLiteral("last_output"));
+        stats.insert(QStringLiteral("dataType"), QStringLiteral("image"));
+        return stats;
+    }
+    const std::optional<PointCloudData> cloud = findPointCloudSource(proj, engine, QString());
+    if (cloud.has_value()) {
+        QJsonObject stats = VisualTuningHelpers::analyzePointCloudStats(*cloud);
+        stats.insert(QStringLiteral("source"), QStringLiteral("point_cloud"));
+        stats.insert(QStringLiteral("dataType"), QStringLiteral("point_cloud"));
+        return stats;
+    }
+    return errorObject(QStringLiteral("No image or point cloud available to analyze"), QStringLiteral("no_image"));
+}
+
+QJsonObject AgentActor::previewParameterSweep(const QJsonObject& params) {
+    Project* project = ProjectManager::instance().currentProject();
+    if (!project)
+        return QJsonObject{{"success", false}, {"error", "No project opened"}, {"code", "no_project"}};
+
+    const QString nodeName = params.value(QStringLiteral("nodeName")).toString().trimmed();
+    const QString paramKey = params.value(QStringLiteral("paramKey")).toString().trimmed();
+    if (nodeName.isEmpty())
+        return invalidParameter(QStringLiteral("nodeName must be non-empty"), QStringLiteral("nodeName"));
+    if (paramKey.isEmpty())
+        return invalidParameter(QStringLiteral("paramKey must be non-empty"), QStringLiteral("paramKey"));
+
+    const QJsonValue valuesVal = params.value(QStringLiteral("values"));
+    if (!valuesVal.isArray())
+        return invalidParameter(QStringLiteral("values must be an array of 2..6 candidate values"),
+                                QStringLiteral("values"));
+    const QJsonArray values = valuesVal.toArray();
+    if (values.size() < 2 || values.size() > 6)
+        return invalidParameter(QStringLiteral("values must contain between 2 and 6 items"), QStringLiteral("values"));
+
+    const QJsonObject captureTarget = params.value(QStringLiteral("captureTarget")).toObject();
+    if (captureTarget.contains(QStringLiteral("cropRect"))) {
+        QRect testCrop;
+        QString cropErr;
+        if (!VisualTuningHelpers::parseCropRect(captureTarget.value(QStringLiteral("cropRect")), &testCrop, &cropErr))
+            return invalidParameter(cropErr, QStringLiteral("captureTarget.cropRect"));
+    }
+
+    ModuleInstance preInst;
+    if (!resolveProjectModule(project, nodeName, &preInst)) {
+        return QJsonObject{
+            {"success", false}, {"error", QString("Module not found: %1").arg(nodeName)}, {"code", "node_not_found"}};
+    }
+    const QJsonObject priorRawParams = preInst.params;
+    const QString targetInstanceId = preInst.id;
+    const int timeoutMs = qBound(1000, params.value(QStringLiteral("timeoutMs")).toInt(30000), 120000);
+
+    // 无论任一候选成功或失败，退出函数前均强制还原原参数。
+    struct PriorParamGuard {
+        AgentActor* actor;
+        QString instanceId;
+        QString key;
+        bool hadPrior;
+        QJsonValue priorValue;
+        ~PriorParamGuard() {
+            if (hadPrior) {
+                actor->setModuleParams(QJsonObject{{QStringLiteral("instanceId"), instanceId},
+                                                   {QStringLiteral("values"), QJsonObject{{key, priorValue}}}});
+            } else {
+                actor->resetModuleParams(
+                    QJsonObject{{QStringLiteral("instanceId"), instanceId}, {QStringLiteral("keys"), QJsonArray{key}}});
+            }
+            actor->m_engineProjectDirty = true;
+        }
+    };
+
+    auto captureForSweep = [this, &nodeName, &captureTarget]() -> QImage {
+        const QString viewportId = captureTarget.value(QStringLiteral("viewportId")).toString().trimmed();
+        const QString regionId = captureTarget.value(QStringLiteral("regionId")).toString().trimmed();
+        const QString port = captureTarget.value(QStringLiteral("port")).toString().trimmed();
+        const QString projection = captureTarget.value(QStringLiteral("projection")).toString().trimmed();
+        const bool annotateGrid = captureTarget.value(QStringLiteral("annotateGrid")).toBool(false);
+        const QJsonValue cropVal = captureTarget.value(QStringLiteral("cropRect"));
+
+        auto consumeImage = [](const QJsonObject& res) -> QImage {
+            const QString p = res.value(QStringLiteral("imagePath")).toString();
+            if (p.isEmpty())
+                return {};
+            QImage loaded(p);
+            QFile::remove(p);
+            return loaded;
+        };
+
+        if (!port.isEmpty() || (viewportId.isEmpty() && regionId.isEmpty() && projection.isEmpty())) {
+            QJsonObject req{
+                {QStringLiteral("nodeName"), captureTarget.value(QStringLiteral("nodeName")).toString(nodeName)},
+                {QStringLiteral("port"), port.isEmpty() ? QStringLiteral("image") : port},
+                {QStringLiteral("annotateGrid"), annotateGrid}};
+            if (!cropVal.isUndefined() && !cropVal.isNull())
+                req.insert(QStringLiteral("cropRect"), cropVal);
+            QImage img = consumeImage(inspectViewportOrPort(req));
+            if (!img.isNull())
+                return img;
+        }
+        QJsonObject capReq{{QStringLiteral("annotateGrid"), annotateGrid}};
+        if (!viewportId.isEmpty())
+            capReq.insert(QStringLiteral("viewportId"), viewportId);
+        if (!regionId.isEmpty())
+            capReq.insert(QStringLiteral("regionId"), regionId);
+        if (!projection.isEmpty())
+            capReq.insert(QStringLiteral("projection"), projection);
+        else if (viewportId.isEmpty())
+            capReq.insert(QStringLiteral("projection"), QStringLiteral("auto"));
+        if (!cropVal.isUndefined() && !cropVal.isNull())
+            capReq.insert(QStringLiteral("cropRect"), cropVal);
+        return consumeImage(captureViewportImage(capReq));
+    };
+
+    QList<VisualTuningHelpers::SweepCell> cells;
+    QJsonArray candidatesArray;
+    {
+        PriorParamGuard guard{this, targetInstanceId, paramKey, priorRawParams.contains(paramKey),
+                              priorRawParams.value(paramKey)};
+        for (int i = 0; i < values.size(); ++i) {
+            const QJsonValue& candidateVal = values.at(i);
+            const QString valStr = formatCompactJsonValue(candidateVal);
+            QJsonObject trialParams{{QStringLiteral("nodeName"), nodeName},
+                                    {QStringLiteral("parameters"), QJsonObject{{paramKey, candidateVal}}},
+                                    {QStringLiteral("runMode"), QStringLiteral("flow")},
+                                    {QStringLiteral("timeoutMs"), timeoutMs}};
+            const QJsonObject runRes = tuneNodeAndVerify(trialParams);
+            const int applied = runRes.value(QStringLiteral("applied")).toInt();
+            const bool ok = applied > 0 && runRes.value(QStringLiteral("success")).toBool() &&
+                            runRes.value(QStringLiteral("lastStatus")).toString() == QLatin1String("success");
+
+            QStringList metricParts;
+            metricParts.append(ok ? QStringLiteral("OK") : QStringLiteral("FAIL"));
+            if (runRes.contains(QStringLiteral("elapsedMs")))
+                metricParts.append(
+                    QStringLiteral("%1ms").arg(runRes.value(QStringLiteral("elapsedMs")).toDouble(), 0, 'f', 0));
+            const QJsonObject outputs = runRes.value(QStringLiteral("outputs")).toObject();
+            int scalarShown = 0;
+            for (auto it = outputs.constBegin(); it != outputs.constEnd() && scalarShown < 2; ++it) {
+                if (it.value().isDouble() || it.value().isBool()) {
+                    metricParts.append(QStringLiteral("%1=%2").arg(it.key(), formatCompactJsonValue(it.value())));
+                    ++scalarShown;
+                }
+            }
+
+            const QImage img = captureForSweep();
+            VisualTuningHelpers::SweepCell cell;
+            cell.label = QStringLiteral("%1=%2").arg(paramKey, valStr);
+            cell.metricsText = metricParts.join(QStringLiteral(" | "));
+            cell.image = img;
+            cell.ok = ok;
+            cells.append(cell);
+
+            QJsonObject candObj{{QStringLiteral("index"), i},
+                                {QStringLiteral("value"), candidateVal},
+                                {QStringLiteral("success"), ok},
+                                {QStringLiteral("applied"), applied},
+                                {QStringLiteral("lastStatus"), runRes.value(QStringLiteral("lastStatus"))},
+                                {QStringLiteral("outputs"), outputs}};
+            if (runRes.contains(QStringLiteral("elapsedMs")))
+                candObj.insert(QStringLiteral("elapsedMs"), runRes.value(QStringLiteral("elapsedMs")));
+            if (runRes.contains(QStringLiteral("error")))
+                candObj.insert(QStringLiteral("error"), runRes.value(QStringLiteral("error")));
+            candidatesArray.append(candObj);
+        }
+    }
+
+    QJsonObject result{{QStringLiteral("success"), true},
+                       {QStringLiteral("node"), preInst.name},
+                       {QStringLiteral("instanceId"), targetInstanceId},
+                       {QStringLiteral("paramKey"), paramKey},
+                       {QStringLiteral("candidates"), candidatesArray},
+                       {QStringLiteral("parametersRestored"), true}};
+
+    const QImage sheet = VisualTuningHelpers::composeParameterSweepSheet(
+        cells, QStringLiteral("Sweep %1.%2 (%3 candidates)").arg(preInst.name, paramKey).arg(values.size()));
+    if (!sheet.isNull()) {
+        const QString sheetPath = AgentToolImage::writeImage(sheet, QStringLiteral("parameter_sweep"));
+        if (!sheetPath.isEmpty()) {
+            result.insert(QStringLiteral("imagePath"), sheetPath);
+            result.insert(QStringLiteral("width"), sheet.width());
+            result.insert(QStringLiteral("height"), sheet.height());
+            result.insert(QStringLiteral("bytes"), static_cast<double>(QFileInfo(sheetPath).size()));
+        }
     }
     return result;
 }

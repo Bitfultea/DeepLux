@@ -220,6 +220,8 @@ private:
     QJsonObject captureViewportImage(const QJsonObject& params);
     QJsonObject exportNodeOutput(const QJsonObject& params);
     QJsonObject inspectViewportOrPort(const QJsonObject& params);
+    QJsonObject analyzeImageRegion(const QJsonObject& params);
+    QJsonObject previewParameterSweep(const QJsonObject& params);
     QJsonObject searchTools(const QJsonObject& params);
     QJsonObject findPluginsByPort(const QJsonObject& params);
     QJsonObject updatePlan(const QJsonObject& params);
@@ -250,6 +252,8 @@ private:
     int m_confirmedResumeState = 0;
     int m_confirmedResumeLifecycleGeneration = 0;
     QMap<QString, QJsonObject> m_schemaCache; // 插件加载/卸载时失效（评审 P2-7）
+    // 视觉调参 best-so-far 参数缓存；键为 "<projectId>:<instanceId>"，工程切换天然隔离，不会跨工程泄漏。
+    QHash<QString, QJsonObject> m_bestTunedParams;
     QString m_stepProjectId;
     QByteArray m_stepProjectFingerprint;
     QHash<QString, ToolHandler> m_handlers;

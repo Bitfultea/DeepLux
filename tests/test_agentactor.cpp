@@ -5454,7 +5454,7 @@ private slots:
         QCOMPARE(fn.value(QStringLiteral("strict")).toBool(), true);
         const QJsonObject parameters = fn.value(QStringLiteral("parameters")).toObject();
         QCOMPARE(parameters.value(QStringLiteral("additionalProperties")).toBool(), false);
-        QCOMPARE(parameters.value(QStringLiteral("required")).toArray().size(), 5);
+        QCOMPARE(parameters.value(QStringLiteral("required")).toArray().size(), 8);
         const QJsonObject props = parameters.value(QStringLiteral("properties")).toObject();
         const QJsonArray expectationType =
             props.value(QStringLiteral("expectation")).toObject().value(QStringLiteral("type")).toArray();
@@ -5614,14 +5614,14 @@ private slots:
 
             RunEngine::instance().clearModules();
         }
-        // Schema：三参数 + strict 序列化形状
+        // Schema：五参数 + strict 序列化形状（viewportId/regionId/projection/annotateGrid/cropRect）
         const ToolDefinition tool = ToolSchema::instance().findTool(QStringLiteral("capture_viewport_image"));
-        QCOMPARE(tool.params.size(), 3);
+        QCOMPARE(tool.params.size(), 5);
         const QJsonObject fn = tool.toOpenAIFunction(true).value(QStringLiteral("function")).toObject();
         QCOMPARE(fn.value(QStringLiteral("strict")).toBool(), true);
         const QJsonObject parameters = fn.value(QStringLiteral("parameters")).toObject();
         QCOMPARE(parameters.value(QStringLiteral("additionalProperties")).toBool(), false);
-        QCOMPARE(parameters.value(QStringLiteral("required")).toArray().size(), 3);
+        QCOMPARE(parameters.value(QStringLiteral("required")).toArray().size(), 5);
     }
 
     void testTuneRejectsWhileEngineBusy() {

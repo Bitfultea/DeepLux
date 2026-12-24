@@ -1289,15 +1289,23 @@ void ToolSchema::registerDefaultTools() {
         "composited display, including ROI/fit overlays and 3D rendering. regionId (e.g. rect_1): the viewport "
         "pinned to that CropImage region, falling back to the module's region:<id> output image. projection: "
         "'top_z'/'front_y'/'side_x' render a CPU orthographic heightmap of a point cloud (regionId narrows the "
-        "source region); 'auto' prefers the viewport GL frame and falls back to a top_z projection when no image "
-        "is available; 'viewport' forces GL-only. Capture several viewports to compare an overview against a "
-        "pinned region result.",
+        "source region); 'multi_view' renders a 2x2 contact sheet (TopZ/FrontY/SideX/Z-stats); 'auto' prefers the "
+        "viewport GL frame and falls back to a top_z projection when no image is available; 'viewport' forces "
+        "GL-only. annotateGrid overlays a pixel coordinate grid and dimension badge in original image "
+        "coordinates; cropRect ([x,y,w,h]) zooms into a local region. Capture several viewports to compare an "
+        "overview against a pinned region result.",
         {{"viewportId", "string", "Target viewport id (viewport_1..viewport_4); empty = primary viewport", false},
          {"regionId", "string",
           "CropImage region id (rect_k or region:rect_k); resolved via viewport binding, else region output image",
           false},
          {"projection", "string",
-          "Point-cloud projection mode: top_z | front_y | side_x | auto | viewport (empty = legacy capture)", false}}));
+          "Point-cloud projection mode: top_z | front_y | side_x | multi_view | auto | viewport (empty = legacy "
+          "capture)",
+          false},
+         {"annotateGrid", "boolean",
+          "Overlay a pixel coordinate grid and dimension badge in original image coordinates", false,
+          QJsonValue(false)},
+         {"cropRect", "array", "Optional zoom-in crop rectangle [x, y, width, height] in source pixels", false}}));
 
     // export_node_output（readOnly：只写工具自命名的 temp 产物）
     registerTool(makeReadOnlyTool(
@@ -1358,14 +1366,20 @@ void ToolSchema::registerDefaultTools() {
          {"nodeName", "string", "Module instance name or ID when capturing a module output port", false},
          {"port", "string", "Output port name (default 'image', supports dynamic 'region:<id>' ports)", false,
           QJsonValue("image")},
-         {"format", "enum", "Image format", false, QJsonValue("png"), {"png", "jpg"}}}));
+         {"format", "enum", "Image format", false, QJsonValue("png"), {"png", "jpg"}},
+         {"annotateGrid", "boolean",
+          "Overlay a pixel coordinate grid and dimension badge in original image coordinates", false,
+          QJsonValue(false)},
+         {"cropRect", "array", "Optional zoom-in crop rectangle [x, y, width, height] in source pixels", false}}));
 
     registerTool(makeDangerousTool(
         "tune_node_with_rollback",
         "Atomically apply 1..32 validated parameters on one module, run verification, check optional expectations "
         "(requiredSuccess, requiredOutputs, numericBounds, arraySizeBounds, equals, maxElapsedMs), and automatically "
         "roll back parameters on failure or regression when rollbackOnFailure is true. Violated or unresolvable "
-        "rules are reported in expectationFailures; invalid rule shapes are rejected before the trial run.",
+        "rules are reported in expectationFailures; invalid rule shapes are rejected before the trial run. "
+        "captureComparison optionally captures Before/After images and composes a side-by-side comparison image; "
+        "rememberOnSuccess persists converged parameters into project memory when verification passes.",
         {{"nodeName", "string", "Module instance name (preferred) or instance id", true},
          {"parameters", "object", "Parameter patch: key -> value, 1..32 keys", true},
          {"rollbackOnFailure", "boolean", "Automatically restore prior params if verification fails (default true)",
@@ -1375,7 +1389,43 @@ void ToolSchema::registerDefaultTools() {
           "numericBounds?: {key: {min?, max?}}, arraySizeBounds?: {key: {min?, max?}}, equals?: {key: value}, "
           "maxElapsedMs?: number}",
           false},
-         {"timeoutMs", "integer", "Run wait timeout in ms, clamped to [1000,300000]", false, QJsonValue(60000)}},
+         {"timeoutMs", "integer", "Run wait timeout in ms, clamped to [1000,300000]", false, QJsonValue(60000)},
+         {"captureComparison", "boolean",
+          "Capture Before/After images and compose a side-by-side comparison PNG attached to the next turn", false,
+          QJsonValue(false)},
+         {"comparisonTarget", "object",
+          "Optional capture target when captureComparison=true: {viewportId?, regionId?, port?, projection?, "
+          "annotateGrid?, cropRect?, includeDiff?}",
+          false},
+         {"rememberOnSuccess", "boolean",
+          "Persist converged parameters into AgentMemoryStore (Project Preference) when verification passes", false,
+          QJsonValue(false)}},
+        300000));
+
+    registerTool(makeReadOnlyTool(
+        "analyze_image_region",
+        "Compute quantitative 2D image statistics (grayscale min/max/mean/stddev/p5..p95, Otsu suggested threshold, "
+        "histogram peaks, mean gradient, nonZeroRatio, RGB means) or 3D point-cloud statistics (finite count, bounds, "
+        "Z quantiles p1..p99, outlierRatio, Z histogram) for a viewport, module output port, or region. Use alongside "
+        "visual inspection to pick exact threshold/area/distance parameter values.",
+        {{"viewportId", "string", "Optional viewport id (viewport_1..viewport_4)", false},
+         {"nodeName", "string", "Optional module instance name or id", false},
+         {"port", "string", "Module output port name (default 'image')", false, QJsonValue(QStringLiteral("image"))},
+         {"regionId", "string", "Optional CropImage region id (rect_k or region:rect_k)", false},
+         {"rect", "array", "Optional 2D ROI rectangle [x, y, width, height] in image pixels", false}}));
+
+    registerTool(makeDangerousTool(
+        "preview_parameter_sweep",
+        "Trial 2..6 candidate values for one module parameter, capture each result into a labeled Contact Sheet grid "
+        "PNG (attached automatically to the next turn), return per-candidate metrics, and always restore the original "
+        "parameter values before returning.",
+        {{"nodeName", "string", "Module instance name (preferred) or instance id", true},
+         {"paramKey", "string", "Exact parameter key on the target module to sweep", true},
+         {"values", "array", "2..6 candidate values to trial for paramKey", true},
+         {"captureTarget", "object",
+          "Optional capture target: {viewportId?, regionId?, port?, projection?, annotateGrid?, cropRect?}", false},
+         {"timeoutMs", "integer", "Per-candidate run wait timeout in ms, clamped to [1000,120000]", false,
+          QJsonValue(30000)}},
         300000));
 
     registerTool(makeReadOnlyTool(
@@ -1523,6 +1573,8 @@ void ToolSchema::registerDefaultTools() {
         QStringLiteral("capture_viewport_image"),
         QStringLiteral("export_node_output"),
         QStringLiteral("inspect_viewport_or_port"),
+        QStringLiteral("analyze_image_region"),
+        QStringLiteral("preview_parameter_sweep"),
         QStringLiteral("read_documentation"),
         QStringLiteral("update_plan"),
         QStringLiteral("search_memory"),

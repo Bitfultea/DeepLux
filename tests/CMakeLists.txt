@@ -109,6 +109,7 @@ set(TEST_SOURCES
     test_agenteval.cpp
     test_agentmemory.cpp
     test_agentsession_history.cpp
+    test_agent_visual_tuning.cpp
     test_mcpbridge.cpp
     test_variable_system_plugins.cpp
     test_measurementdata.cpp
@@ -493,7 +494,7 @@ set(FAST_TESTS
     test_3d_batch3 test_agent_about_handoff test_agent_core_plugins_g8 test_agent_draft_restore
     test_agent_plccommunicate_execution_g5 test_agent_plcread_execution_g5 test_agent_plugin_g5 test_agent_recent_projects
     test_agent_tcpserver_execution_g5 test_agent_variable_plugins_g8 test_agent_visual_plugins_g8 test_agentaudit
-    test_agentbridge test_agentclosedloop test_agente2e test_agenteval test_agentmemory test_agentsession_history
+    test_agentbridge test_agentclosedloop test_agente2e test_agenteval test_agentmemory test_agentsession_history test_agent_visual_tuning
     test_agentobserver test_agentpermissions test_agentstream test_agentstreamui
     test_agenttoolcontract test_agentundo test_annotation_coordinate_mapping test_annotation_session
     test_annotationmaskops test_ansiparser test_batch4 test_camera_discovery_shutdown

@@ -1264,6 +1264,10 @@ QString AgentController::defaultSystemPrompt() {
         "to report progress on multi-step workflows, inspect_viewport_or_port(viewportId|nodeName, port) to inspect "
         "specific split viewports or CropImage region:<id> ports, and tune_node_with_rollback when tuning needs "
         "automatic rollback on failure.\n"
+        "For visual tuning, request annotateGrid/cropRect on visual captures (projection=\"multi_view\" for 3D "
+        "point-cloud plugins), use analyze_image_region for exact 2D/3D quantitative stats, preview_parameter_sweep "
+        "to compare 2..6 candidates in one Contact Sheet, and tune_node_with_rollback with captureComparison=true "
+        "and rememberOnSuccess=true for Before/After visual verification and tuning-memory capture.\n"
         "11. Be concise. Industrial users prefer direct answers.\n");
 }
 

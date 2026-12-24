@@ -79,6 +79,16 @@ Use `list_viewports` to inspect viewport IDs (`viewport_1`..`viewport_4`), `layo
 - **Multi-region CropImage & Auto-Map**: `CropImage` defaults to an empty `rectangles` list and pauses for `UserInput` if run with no rectangles configured. Defining `regionSpecs` (`id`, `label`) exports per-region output ports (`region:<id>`) that `connect_modules` can wire to separate downstream branches, as well as the `regions` (`Image2D`, `multiple: true`) collection port for engine Auto-Map fan-out.
 
 ---
+## Visual-in-the-Loop Parameter Tuning
+
+Prefer a closed multimodal loop over guessing numeric thresholds when tuning module parameters:
+
+1. **Inspect & Locate**: call `get_module_params_schema(instanceId)` (check its `tuningHints`) and capture the current display with `capture_viewport_image(annotateGrid=true, cropRect?)` or `inspect_viewport_or_port(nodeName, port, annotateGrid=true)`; use `projection="multi_view"` for 3D point-cloud plugins.
+2. **Measure Quantitatively**: call `analyze_image_region(viewportId|nodeName, rect?)` to obtain exact 2D grayscale/Otsu/gradient/non-zero stats or 3D Z-quantiles & outlier ratios instead of guessing numeric thresholds.
+3. **Rapid Sweep**: for 1D scalar parameters (threshold, kernel size, minArea, distance threshold), call `preview_parameter_sweep(nodeName, paramKey, values=[...])` with 2..6 candidates to inspect a labeled Contact Sheet grid in one turn without mutating the project.
+4. **Atomic Converge & Remember**: call `tune_node_with_rollback(nodeName, parameters, expectation?, captureComparison=true, rememberOnSuccess=true)` to apply, verify, inspect the Before/After comparison image, auto-rollback on failure (checking `bestKnownParams`), and persist converged tuning preferences into project memory.
+
+---
 ## Direct SAM Tools
 
 ### User-driven image selection

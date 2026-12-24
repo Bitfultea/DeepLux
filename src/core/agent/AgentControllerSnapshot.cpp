@@ -68,7 +68,9 @@ int takeElapsedMs(QJsonObject& result) {
 
 bool isImageProducingTool(const QString& toolName) {
     static const QSet<QString> tools{QStringLiteral("capture_viewport_image"), QStringLiteral("export_node_output"),
-                                     QStringLiteral("inspect_viewport_or_port")};
+                                     QStringLiteral("inspect_viewport_or_port"),
+                                     QStringLiteral("tune_node_with_rollback"),
+                                     QStringLiteral("preview_parameter_sweep")};
     return tools.contains(toolName);
 }
 

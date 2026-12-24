@@ -719,6 +719,10 @@ QJsonObject AgentActor::executeToolWithCameraTargetInternal(
         result = tuneNodeAndVerify(params);
     else if (toolName == QLatin1String("tune_node_with_rollback"))
         result = tuneNodeWithRollback(params);
+    else if (toolName == QLatin1String("analyze_image_region"))
+        result = analyzeImageRegion(params);
+    else if (toolName == QLatin1String("preview_parameter_sweep"))
+        result = previewParameterSweep(params);
     else if (toolName == QLatin1String("capture_viewport_image"))
         result = captureViewportImage(params);
     else if (toolName == QLatin1String("export_node_output"))

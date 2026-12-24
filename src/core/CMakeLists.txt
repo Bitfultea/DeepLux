@@ -80,6 +80,7 @@ set(CORE_SOURCES
     agent/AgentSessionStore.cpp
     agent/AgentToolImage.cpp
     agent/PointCloudProjection.cpp
+    agent/VisualTuningHelpers.cpp
     agent/ToolSchema.cpp
     agent/ILLMClient.cpp
     agent/OpenAILLMClient.cpp
@@ -150,6 +151,7 @@ set(CORE_HEADERS
     agent/AgentMemoryStore.h
     agent/AgentSessionStore.h
     agent/PointCloudProjection.h
+    agent/VisualTuningHelpers.h
     agent/AgentToolImage.h
     agent/ToolSchema.h
     agent/ILLMClient.h
