@@ -694,28 +694,30 @@ void AgentController::applyPlanUpdate(const QJsonArray& steps) {
     emit planUpdated(m_currentPlanSteps);
 }
 
-bool AgentController::saveSessionForCurrentProject() const {
-    Project* proj = ProjectManager::instance().currentProject();
-    if (!proj || proj->filePath().trimmed().isEmpty())
+bool AgentController::saveSessionForCurrentProject(bool allowGlobalFallback) const {
+    const Project* proj = ProjectManager::instance().currentProject();
+    const QString scopeKey = AgentSessionStore::scopeKeyFor(proj, allowGlobalFallback);
+    if (scopeKey.isEmpty())
         return false;
     AgentSessionStore::SessionData data;
     data.sessionId = m_conversationSessionId;
-    data.projectKey = AgentSessionStore::projectKeyFor(proj);
+    data.projectKey = scopeKey;
     data.messages = m_conversationHistory;
     data.planSteps = m_currentPlanSteps;
     data.promptTokens = m_sessionPromptTokens;
     data.cachedTokens = m_sessionCachedTokens;
     data.completionTokens = m_sessionCompletionTokens;
     AgentMemoryStore::flushToolUsage();
-    return AgentSessionStore::saveSession(proj, data);
+    return AgentSessionStore::saveSessionForKey(scopeKey, data);
 }
 
-bool AgentController::restoreSessionForCurrentProject() {
-    Project* proj = ProjectManager::instance().currentProject();
-    if (!proj || proj->filePath().trimmed().isEmpty())
+bool AgentController::restoreSessionForCurrentProject(bool allowGlobalFallback) {
+    const Project* proj = ProjectManager::instance().currentProject();
+    const QString scopeKey = AgentSessionStore::scopeKeyFor(proj, allowGlobalFallback);
+    if (scopeKey.isEmpty())
         return false;
     AgentSessionStore::SessionData data;
-    if (!AgentSessionStore::loadSession(proj, &data))
+    if (!AgentSessionStore::loadSessionForKey(scopeKey, &data))
         return false;
     m_conversationHistory = std::move(data.messages);
     repairOrphanToolGroups();
@@ -729,6 +731,80 @@ bool AgentController::restoreSessionForCurrentProject() {
     emit usageStatsUpdated(0, 0, 0, m_sessionPromptTokens, m_sessionCachedTokens);
     emit sessionRestored(m_conversationHistory);
     return true;
+}
+
+QList<AgentSessionStore::SessionSummary> AgentController::listSavedSessions(bool allowGlobalFallback) const {
+    const QString scopeKey =
+        AgentSessionStore::scopeKeyFor(ProjectManager::instance().currentProject(), allowGlobalFallback);
+    if (scopeKey.isEmpty())
+        return {};
+    return AgentSessionStore::listSessionsForKey(scopeKey, 20);
+}
+
+bool AgentController::switchToSavedSession(const QString& sessionId, bool allowGlobalFallback) {
+    const QString scopeKey =
+        AgentSessionStore::scopeKeyFor(ProjectManager::instance().currentProject(), allowGlobalFallback);
+    if (scopeKey.isEmpty() || sessionId.trimmed().isEmpty())
+        return false;
+
+    // 先将目标会话加载到内存：既避免无效 id 触发写盘，也避免切换前归档覆盖旧版 "latest" session.json。
+    AgentSessionStore::SessionData data;
+    if (!AgentSessionStore::loadSessionByIdForKey(scopeKey, sessionId, &data))
+        return false;
+
+    const QString targetSessionId = data.sessionId.isEmpty() ? sessionId : data.sessionId;
+    // 切走前归档当前会话（仅在持久化启用且确属另一会话时），避免当前对话丢失。
+    if (!m_conversationHistory.isEmpty() && m_conversationSessionId != targetSessionId &&
+        ConfigManager::instance().groupBool("agent", "sessionPersistence", true))
+        saveSessionForCurrentProject(allowGlobalFallback);
+
+    // 在途 LLM 请求 / 流式态 / 压缩 / 待确认批次不属于目标会话：先取消并复位，避免旧回调写入
+    // 切换后的对话（口径与 restoreProjectCheckpoint 一致）。
+    ++m_turnGeneration;
+    if (!m_activeLLMRequestId.isEmpty() && m_llmClient)
+        m_llmClient->cancelRequest();
+    m_activeLLMRequestId.clear();
+    if (m_streamActive) {
+        m_streamActive = false;
+        emit agentStreamAborted();
+    }
+    discardLlmCompactionState();
+    cancelPendingQueries(QStringLiteral("session_switched"));
+    ++m_waitGeneration;
+    m_pendingToolCalls = QJsonArray();
+    m_pendingConfirmationId.clear();
+    m_dispatchQueued = false;
+    m_pendingFileTargetPaths = QJsonObject();
+    m_pendingFileTargetsCaptured = false;
+    m_agentTurnCount = 0;
+    m_parameterCorrectionRetries = 0;
+    m_parameterFailureSignatures.clear();
+    m_activatedToolCategories.clear();
+    m_activatedToolNames.clear();
+
+    m_conversationHistory = std::move(data.messages);
+    repairOrphanToolGroups();
+    m_conversationSessionId = targetSessionId;
+    m_currentPlanSteps = data.planSteps;
+    m_sessionPromptTokens = data.promptTokens;
+    m_sessionCachedTokens = data.cachedTokens;
+    m_sessionCompletionTokens = data.completionTokens;
+
+    // 落盘为活动 session.json：下次打开工程即恢复所选会话。
+    saveSessionForCurrentProject(allowGlobalFallback);
+    transitionTo(AgentState::Idle);
+    emit planUpdated(m_currentPlanSteps);
+    emit usageStatsUpdated(0, 0, 0, m_sessionPromptTokens, m_sessionCachedTokens);
+    emit sessionRestored(m_conversationHistory);
+    return true;
+}
+
+bool AgentController::deleteSavedSession(const QString& sessionId, bool allowGlobalFallback) {
+    const QString scopeKey =
+        AgentSessionStore::scopeKeyFor(ProjectManager::instance().currentProject(), allowGlobalFallback);
+    if (scopeKey.isEmpty())
+        return false;
+    return AgentSessionStore::deleteSessionForKey(scopeKey, sessionId);
 }
 
 QString AgentController::createProjectCheckpoint(const QString& label) {
@@ -1016,6 +1092,9 @@ void AgentController::abortCurrentTurn() {
         if (previous == AgentState::Thinking)
             emit llmResponseReceived(QStringLiteral("Stopped by user."), {});
     }
+    // 中断即归档：只作用于已保存工程（allowGlobalFallback=false，未落盘/只读工程零磁盘副作用）。
+    if (ConfigManager::instance().groupBool("agent", "sessionPersistence", true) && hasConversationHistory())
+        saveSessionForCurrentProject(false);
     emit agentTurnAborted();
 }
 

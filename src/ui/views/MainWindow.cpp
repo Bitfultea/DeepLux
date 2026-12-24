@@ -657,6 +657,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), m_displayManager(
     connect(&ProjectManager::instance(), &ProjectManager::projectCreated, this, &MainWindow::onProjectOpened);
     connect(&ProjectManager::instance(), &ProjectManager::projectOpened, this, &MainWindow::onProjectOpened);
     connect(&ProjectManager::instance(), &ProjectManager::projectClosed, this, &MainWindow::onProjectClosed);
+    // 会话持久化：工程保存成功后自动归档当前 Agent 会话（不回退工作区，避免对未保存工程产生副作用）。
+    connect(&ProjectManager::instance(), &ProjectManager::projectSaved, this, [](Project* project) {
+        if (project && !project->filePath().trimmed().isEmpty() &&
+            ConfigManager::instance().groupBool("agent", "sessionPersistence", true) &&
+            AgentController::instance().hasConversationHistory()) {
+            AgentController::instance().saveSessionForCurrentProject(false);
+        }
+    });
 
     // Connect viewport creating to forward picking signals
     connect(m_displayManager, &DisplayManager::viewportCreated, this, &MainWindow::onViewportCreated);
@@ -2645,6 +2653,12 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         return;
     }
     m_cameraShutdownReady = true;
+    // 会话持久化：退出前归档当前 Agent 会话（仅作用于已保存工程，不回退工作区，
+    // 避免无工程或工程未保存时产生意外的工作区文件）。
+    if (ConfigManager::instance().groupBool("agent", "sessionPersistence", true) &&
+        AgentController::instance().hasConversationHistory()) {
+        AgentController::instance().saveSessionForCurrentProject(false);
+    }
     saveSettings();
     QMainWindow::closeEvent(event);
 }

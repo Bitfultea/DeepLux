@@ -1,6 +1,7 @@
 #ifndef DEEPLUX_AGENT_CONTROLLER_H
 #define DEEPLUX_AGENT_CONTROLLER_H
 
+#include "AgentSessionStore.h"
 #include "ILLMClient.h"
 
 #include <QDateTime>
@@ -108,8 +109,16 @@ public:
     bool isCompactionLlmMode() const;
     bool isCompactionInFlight() const;
     bool startLlmCompaction();
-    bool saveSessionForCurrentProject() const;
-    bool restoreSessionForCurrentProject();
+    /// 会话持久化：allowGlobalFallback=true 时未落盘工程回退到工作区级作用域（手动保存/
+    /// 恢复菜单）；默认 false 仅作用于已保存 .dproj（自动路径，保持零副作用与工程隔离）。
+    bool saveSessionForCurrentProject(bool allowGlobalFallback = false) const;
+    bool restoreSessionForCurrentProject(bool allowGlobalFallback = false);
+    QString currentSessionId() const {
+        return m_conversationSessionId;
+    }
+    QList<AgentSessionStore::SessionSummary> listSavedSessions(bool allowGlobalFallback = false) const;
+    bool switchToSavedSession(const QString& sessionId, bool allowGlobalFallback = false);
+    bool deleteSavedSession(const QString& sessionId, bool allowGlobalFallback = false);
     QString createProjectCheckpoint(const QString& label = QString());
     bool restoreProjectCheckpoint(const QString& checkpointId);
     /// Phase 2（隐式学习）：由检查器/GUI 上报用户参数编辑；仅在流程运行成功或保存工程时落盘记忆。

@@ -1,6 +1,7 @@
 #include "AgentChatPanel.h"
 
 #include "AppIconProvider.h"
+#include "core/agent/AgentSessionStore.h"
 #include "core/agent/ILLMClient.h"
 
 #include <QApplication>
@@ -21,6 +22,7 @@
 #include <QScrollBar>
 #include <QTextBlock>
 #include <QTextCursor>
+#include <QTextLayout>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -30,6 +32,8 @@ namespace DeepLux {
 AgentChatPanel::AgentChatPanel(QWidget* parent) : QWidget(parent) {
     setupUi();
     setAcceptDrops(true);
+    // 加载持久化输入历史（只读合并：↑/↓ 翻阅可回溯历史输入）
+    m_inputHistory = AgentSessionStore::loadInputHistory(kMaxInputHistory);
 }
 AgentChatPanel::~AgentChatPanel() = default;
 
@@ -174,7 +178,7 @@ void AgentChatPanel::setupUi() {
     m_inputEdit->setObjectName("AgentMessageInput");
     m_inputEdit->setPlaceholderText(tr("输入 Agent 指令（@模块、#流程、$变量、/compact）…"));
     m_inputEdit->setAccessibleName(tr("Agent 消息"));
-    m_inputEdit->setToolTip(tr("Enter 发送，Shift+Enter 换行；支持 @模块 / #流程 / $变量 补全"));
+    m_inputEdit->setToolTip(tr("Enter 发送，Shift+Enter 换行，↑/↓ 翻阅历史；支持 @模块 / #流程 / $变量 补全"));
 
     m_mentionPopup = new QListWidget(this);
     m_mentionPopup->setObjectName("AgentMentionPopup");
@@ -227,6 +231,10 @@ void AgentChatPanel::setupUi() {
 void AgentChatPanel::onInputChanged() {
     updateInputHeight();
     updateSendButton();
+    // 程序填充输入历史期间不弹 @补全、不复位历史索引
+    if (m_applyingHistory)
+        return;
+    m_historyIndex = -1;
     updateMentionPopup();
 }
 
@@ -578,6 +586,11 @@ void AgentChatPanel::onSendClicked() {
         return;
     }
     addMessage(AgentMessageBubble::Sender::User, text, images);
+    if (!text.isEmpty()) {
+        appendInputHistoryEntry(text, true);
+        m_historyIndex = -1;
+        m_pendingDraft.clear();
+    }
     // 批3 复核四轮（P2-5，隔离树实测）：先清空再 emit——控制器同步拒绝时
     // MainWindow 接线在 emit 返回前调用 restoreDraft 回填；若清空发生在
     // emit 之后，回填的草稿会被随即清掉（旧顺序在同步拒绝路径必然丢草稿）
@@ -641,6 +654,43 @@ bool AgentChatPanel::eventFilter(QObject* obj, QEvent* event) {
                                                   !(key->modifiers() & Qt::ShiftModifier))) {
                     if (applySelectedMention())
                         return true;
+                }
+            }
+            // ↑/↓ 翻阅输入历史（补全弹窗可见时优先走弹窗导航，见上）；
+            // 输入法和 Ctrl/Alt/Shift/Meta 组合键不拦截，保留原生行为
+            const bool noModifiers =
+                (key->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) ==
+                Qt::NoModifier;
+            if (!m_composing && noModifiers && key->key() == Qt::Key_Up) {
+                if (!m_inputHistory.isEmpty()) {
+                    const bool browsingHistory = m_historyIndex >= 0 && m_historyIndex < m_inputHistory.size() &&
+                                                 m_inputEdit->toPlainText() == m_inputHistory.at(m_historyIndex);
+                    if (browsingHistory || isCursorOnFirstVisualLine()) {
+                        if (m_historyIndex < 0) {
+                            m_pendingDraft = m_inputEdit->toPlainText();
+                            m_historyIndex = m_inputHistory.size() - 1;
+                        } else if (m_historyIndex > 0) {
+                            --m_historyIndex;
+                        }
+                        applyInputHistoryText(m_inputHistory.at(m_historyIndex));
+                        return true;
+                    }
+                }
+            } else if (!m_composing && noModifiers && key->key() == Qt::Key_Down) {
+                if (m_historyIndex >= 0 && m_historyIndex < m_inputHistory.size()) {
+                    const bool browsingHistory = m_inputEdit->toPlainText() == m_inputHistory.at(m_historyIndex);
+                    if (browsingHistory || isCursorOnLastVisualLine()) {
+                        if (m_historyIndex < m_inputHistory.size() - 1) {
+                            ++m_historyIndex;
+                            applyInputHistoryText(m_inputHistory.at(m_historyIndex));
+                        } else {
+                            m_historyIndex = -1;
+                            const QString draft = m_pendingDraft;
+                            m_pendingDraft.clear();
+                            applyInputHistoryText(draft);
+                        }
+                        return true;
+                    }
                 }
             }
             if (key->matches(QKeySequence::Paste)) {
@@ -861,6 +911,79 @@ bool AgentChatPanel::applySelectedMention() {
     return true;
 }
 
+// ---------- 输入历史（↑/↓ 翻阅） ----------
+
+void AgentChatPanel::setInputHistory(const QStringList& history) {
+    QStringList normalized;
+    for (const QString& raw : history) {
+        const QString trimmed = raw.trimmed();
+        if (trimmed.isEmpty() || (!normalized.isEmpty() && normalized.last() == trimmed))
+            continue;
+        normalized.append(trimmed);
+    }
+    while (normalized.size() > kMaxInputHistory)
+        normalized.removeFirst();
+    m_inputHistory = normalized;
+    m_historyIndex = -1;
+    m_pendingDraft.clear();
+}
+
+void AgentChatPanel::appendInputHistoryEntry(const QString& text, bool persist) {
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    if (m_inputHistory.isEmpty() || m_inputHistory.last() != trimmed) {
+        m_inputHistory.append(trimmed);
+        while (m_inputHistory.size() > kMaxInputHistory)
+            m_inputHistory.removeFirst();
+    }
+    if (persist && m_persistInputHistory)
+        AgentSessionStore::saveInputHistory(m_inputHistory, kMaxInputHistory);
+}
+
+void AgentChatPanel::applyInputHistoryText(const QString& text) {
+    if (m_mentionPopup)
+        m_mentionPopup->hide();
+    m_mentionStartPos = -1;
+    // 程序填充历史期间抑制 onInputChanged 的补全弹窗与索引复位
+    m_applyingHistory = true;
+    m_inputEdit->setPlainText(text);
+    QTextCursor c = m_inputEdit->textCursor();
+    c.movePosition(QTextCursor::End);
+    m_inputEdit->setTextCursor(c);
+    m_applyingHistory = false;
+}
+
+bool AgentChatPanel::isCursorOnFirstVisualLine() const {
+    if (!m_inputEdit)
+        return true;
+    const QTextCursor cursor = m_inputEdit->textCursor();
+    const QTextBlock block = cursor.block();
+    if (block.blockNumber() > 0)
+        return false;
+    if (const QTextLayout* layout = block.layout()) {
+        const QTextLine line = layout->lineForTextPosition(cursor.positionInBlock());
+        if (line.isValid())
+            return line.lineNumber() == 0;
+    }
+    return true;
+}
+
+bool AgentChatPanel::isCursorOnLastVisualLine() const {
+    if (!m_inputEdit)
+        return true;
+    const QTextCursor cursor = m_inputEdit->textCursor();
+    const QTextBlock block = cursor.block();
+    if (block.next().isValid())
+        return false;
+    if (const QTextLayout* layout = block.layout()) {
+        const QTextLine line = layout->lineForTextPosition(cursor.positionInBlock());
+        if (line.isValid())
+            return line.lineNumber() == layout->lineCount() - 1;
+    }
+    return true;
+}
+
 void AgentChatPanel::setPlanSteps(const QJsonArray& steps) {
     m_planSteps = steps;
     if (!m_planCard || !m_planStepsLayout || !m_planHeaderLabel)
@@ -955,12 +1078,17 @@ void AgentChatPanel::restoreMessages(const QList<AgentMessage>& history) {
             continue;
         if (msg.role == QLatin1String("user") && !msg.content.trimmed().isEmpty()) {
             addMessage(AgentMessageBubble::Sender::User, msg.content);
+            // 会话恢复只并入内存历史（persist=false）：恢复路径零磁盘写入
+            appendInputHistoryEntry(msg.content, false);
         } else if (msg.role == QLatin1String("assistant") && !msg.content.trimmed().isEmpty()) {
             addMessage(AgentMessageBubble::Sender::Agent, msg.content);
+            if (!msg.reasoningContent.trimmed().isEmpty())
+                setLastAgentReasoning(msg.reasoningContent);
         }
     }
     m_emptyLabel->setVisible(m_messageCount == 0);
     updateStatusStrip();
+    m_historyIndex = -1;
 }
 
 } // namespace DeepLux

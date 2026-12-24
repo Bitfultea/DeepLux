@@ -5,6 +5,7 @@
 #include <QList>
 #include <QPixmap>
 #include <QPointer>
+#include <QStringList>
 #include <QWidget>
 #include <functional>
 
@@ -91,6 +92,16 @@ public:
                        qint64 sessionCachedTokens);
     void restoreMessages(const QList<AgentMessage>& history);
 
+    // 输入历史（↑/↓ 翻阅）：内存 + 磁盘持久化（AgentSessionStore input_history.json）
+    static constexpr int kMaxInputHistory = 100;
+    QStringList inputHistory() const {
+        return m_inputHistory;
+    }
+    void setInputHistory(const QStringList& history);
+    void setInputHistoryPersistenceEnabled(bool enabled) {
+        m_persistInputHistory = enabled;
+    }
+
     struct MentionEntry {
         QString display;
         QString insertText;
@@ -128,6 +139,12 @@ private:
     void updateMentionPopup();
     bool applySelectedMention();
 
+    // 输入历史（↑/↓ 翻阅）
+    void appendInputHistoryEntry(const QString& text, bool persist);
+    void applyInputHistoryText(const QString& text);
+    bool isCursorOnFirstVisualLine() const;
+    bool isCursorOnLastVisualLine() const;
+
     bool eventFilter(QObject* obj, QEvent* event) override;
 
     QWidget* m_statusStrip = nullptr;
@@ -164,6 +181,12 @@ private:
     bool m_followTail = true;
     bool m_composing = false;
     QString m_error;
+
+    QStringList m_inputHistory;
+    int m_historyIndex = -1;
+    QString m_pendingDraft;
+    bool m_applyingHistory = false;
+    bool m_persistInputHistory = true;
 
     QPointer<AgentMessageBubble> m_lastAgentBubble;
     QPointer<AgentMessageBubble> m_streamBubble;

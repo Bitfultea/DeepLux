@@ -1296,24 +1296,73 @@ void MainWindow::setupMainLayout() {
 
         QAction* saveSessAction = menu.addAction(tr("保存当前会话"));
         connect(saveSessAction, &QAction::triggered, this, [this]() {
-            const bool saved = AgentController::instance().saveSessionForCurrentProject();
-            m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
-                                         saved ? tr("已保存当前工程的 Agent 会话。")
-                                               : tr("请先将工程保存到磁盘后再保存会话。"));
+            const bool saved = AgentController::instance().saveSessionForCurrentProject(true);
+            Project* p = ProjectManager::instance().currentProject();
+            const bool hasSavedProject = p && !p->filePath().trimmed().isEmpty();
+            if (saved) {
+                m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                             hasSavedProject ? tr("已保存当前工程的 Agent 会话。")
+                                                             : tr("已保存当前工作区的 Agent 会话。"));
+            } else {
+                m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System, tr("保存 Agent 会话失败。"));
+            }
         });
 
         QAction* restoreSessAction = menu.addAction(tr("恢复上次会话"));
         connect(restoreSessAction, &QAction::triggered, this, [this]() {
-            if (!AgentController::instance().restoreSessionForCurrentProject()) {
-                m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System, tr("未找到当前工程已保存的会话。"));
+            if (!AgentController::instance().restoreSessionForCurrentProject(true)) {
+                m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                             tr("未找到当前工程或工作区已保存的会话。"));
             }
         });
 
         QAction* clearAction = menu.addAction(tr("新建/清空对话"));
         connect(clearAction, &QAction::triggered, this, [this]() {
+            // 清空前先把当前对话归档进「历史会话」，避免开启新对话时丢失上下文。
+            if (AgentController::instance().hasConversationHistory() &&
+                ConfigManager::instance().groupBool("agent", "sessionPersistence", true)) {
+                AgentController::instance().saveSessionForCurrentProject(true);
+            }
             AgentController::instance().clearConversation();
             m_agentChatPanel->restoreMessages({});
         });
+
+        // 历史会话管理：切换 / 删除已归档会话（当前会话前缀 ✓ 标记）。
+        QMenu* sessionsSub = menu.addMenu(tr("历史会话"));
+        const QList<AgentSessionStore::SessionSummary> sessions = AgentController::instance().listSavedSessions(true);
+        const QString activeId = AgentController::instance().currentSessionId();
+        if (sessions.isEmpty()) {
+            QAction* emptyAct = sessionsSub->addAction(tr("暂无历史会话"));
+            emptyAct->setEnabled(false);
+        } else {
+            for (const AgentSessionStore::SessionSummary& s : sessions) {
+                const QString stamp = tr("%1 (%2条 · %3)").arg(s.title).arg(s.messageCount).arg(s.updatedAt.left(19));
+                const QString label = (s.sessionId == activeId ? QStringLiteral("✓ ") : QString()) + stamp;
+                QAction* act = sessionsSub->addAction(label);
+                const QString targetId = s.sessionId;
+                connect(act, &QAction::triggered, this, [this, targetId]() {
+                    if (!AgentController::instance().switchToSavedSession(targetId, true)) {
+                        m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System, tr("切换历史会话失败。"));
+                    }
+                });
+            }
+            sessionsSub->addSeparator();
+            QMenu* deleteSub = sessionsSub->addMenu(tr("删除历史会话"));
+            for (const AgentSessionStore::SessionSummary& s : sessions) {
+                const QString title = s.title;
+                const QString targetId = s.sessionId;
+                const QString delLabel =
+                    tr("%1 (%2条 · %3)").arg(s.title).arg(s.messageCount).arg(s.updatedAt.left(19));
+                QAction* act = deleteSub->addAction(delLabel);
+                connect(act, &QAction::triggered, this, [this, targetId, title]() {
+                    // 仅删除归档副本；即使目标是当前激活会话也不影响内存中的对话状态。
+                    if (AgentController::instance().deleteSavedSession(targetId, true)) {
+                        m_agentChatPanel->addMessage(AgentMessageBubble::Sender::System,
+                                                     tr("已删除历史会话：%1").arg(title));
+                    }
+                });
+            }
+        }
 
         menu.addSeparator();
         QAction* memoryDialogAction = menu.addAction(tr("Agent 记忆管理…"));
