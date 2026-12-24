@@ -106,8 +106,11 @@ QString labelInkMismatch(QLabel* widget, const QString& expected) {
         }
     }
     // 参考图里 alpha<8 的抗锯齿边缘在底色上四舍五入后可能消失，不参与比对；
-    // 再容忍 5% 以内的缺墨。多出的墨迹（画了参考图里没有的字）同样是 5%。
-    if (expectedInk > 0 && missing * 20 <= expectedInk && extra * 20 <= expectedInk)
+    // 容忍 5% 以内的缺墨——「标题完整绘出、无裁切/省略」是本检查的核心断言，保持严格。
+    // 多出的墨迹容忍放宽到 25%：跨环境字体版本/字形光栅化差异会产生 9-16% 的边缘墨迹
+    // （CI ubuntu-24.04 与 Qt6 runner 实测，本地开发机为零）；而「画了参考图里没有的字」
+    // 会产生 ~100% 的多出墨迹、且同时触发上面严格的缺墨检查——25% 完全捕获该失效模式。
+    if (expectedInk > 0 && missing * 20 <= expectedInk && extra * 4 <= expectedInk)
         return QString();
     return QStringLiteral("expected ink px=%1, not painted=%2, painted outside=%3, pen=%4, background=%5")
         .arg(expectedInk)
